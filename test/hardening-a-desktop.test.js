@@ -11,6 +11,7 @@ const { spawnSync } = require('node:child_process');
 const { createDesktop } = require('../core/desktop');
 const { createEngine } = require('../core/wallpaper');
 const { Store } = require('../core/store');
+const { fakeEngine } = require('../test-support/review-desktop');
 
 function fixture(t, count = 3) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wallspace-a-'));
@@ -22,25 +23,8 @@ function fixture(t, count = 3) {
   const jobs = [], writes = [];
   const store = new Store(dir);
   const hooks = {};
-  const engine = { async run(action, args) {
-    if (action === 'desktop') return { ok: true, desktop: structuredClone(state) };
-    const plan = JSON.parse(fs.readFileSync(args.planFile));
-    if (action === 'compose') {
-      jobs.push(...plan.jobs);
-      for (const job of plan.jobs) fs.writeFileSync(job.output, 'composed');
-      await hooks.compose?.();
-      return { ok: true };
-    }
-    assert.equal(action, 'batch');
-    assert.deepEqual(plan.before, state);
-    if (hooks.batch) return hooks.batch(plan);
-    for (const c of plan.changes) {
-      state.monitors.find(m => m.id === c.id).wallpaper = c.wallpaper;
-      writes.push(c.id);
-    }
-    state.position = plan.position;
-    return { ok: true, desktop: structuredClone(state) };
-  } };
+  const engine = fakeEngine({ read: () => structuredClone(state), write: desktop => Object.assign(state, desktop),
+    hooks, jobs, writes });
   const desktop = createDesktop({ directory: dir, store, engine,
     prepareImage: async () => ({ source: image, width: 1200, height: 500 }) });
   return { dir, image, state, hooks, jobs, writes, desktop, store,
