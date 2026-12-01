@@ -345,7 +345,6 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
   outline-offset: -1px;
   transition: outline-color 200ms var(--ease-out);
 }
-.preview-plane.is-multi .preview-monitor,
 #detail.is-framing .preview-monitor {
   outline-color: rgba(255, 255, 255, .62);
 }
@@ -367,15 +366,18 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
 }
 #detail.is-framing .preview-grid-thirds { opacity: 1; }
 .preview-monitor-tag {
-  position: absolute; left: calc(14px * var(--s)); bottom: calc(12px * var(--s));
   padding: calc(3px * var(--s)) calc(8px * var(--s));
   background: rgba(0, 0, 0, .72); border: 1px solid rgba(255, 255, 255, .28);
   color: #fff; font-size: calc(11px * var(--s)); font-weight: 800; letter-spacing: .12em;
-  pointer-events: none; opacity: 0; transition: opacity 200ms var(--ease-out);
+  pointer-events: auto; cursor: pointer;
 }
-#detail.is-framing .preview-monitor-tag,
-.preview-plane.is-lock-screen .preview-monitor-tag,
-.preview-plane.is-multi .preview-monitor-tag { opacity: .92; }
+.preview-monitor-tag:disabled { cursor: default; }
+.preview-monitor-tag:focus-visible, #btn-preview-retry:focus-visible { outline: 1px solid currentColor; outline-offset: 3px; }
+#preview-status {
+  position: absolute; top: 38%; left: 50%; transform: translate(-50%, -50%);
+  padding: .65em 1em; background: rgba(0,0,0,.82); color: white; text-align: center;
+}
+#btn-preview-retry { margin-left: 1em; text-decoration: underline; cursor: pointer; }
 #detail-veil {
   position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(to top, rgba(0, 0, 0, .58) 0%, rgba(0, 0, 0, .24) 45%, rgba(0, 0, 0, .28) 100%);
@@ -425,6 +427,8 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
 .detail-side > .side-sep { width: calc(36px * var(--s)); height: 1px; background: currentColor; opacity: .32; margin: calc(4px * var(--s)) 0; pointer-events: none; cursor: default; }
 .detail-side > .side-sep:hover { transform: none; }
 .detail-side > .is-muted { opacity: .38; }
+#btn-export-framed { font-size: calc(16px * var(--s)); opacity: .8; }
+#apply-bar:disabled, #btn-export-framed:disabled { opacity: .48; cursor: default; }
 .detail-side > .is-muted:hover { opacity: .9; }
 .detail-side button:focus-visible { outline: 1px solid currentColor; outline-offset: 3px; }
 
@@ -705,6 +709,10 @@ body.lang-zh .suggestion, body.lang-ja .suggestion { letter-spacing: 0; }
 @keyframes curtain-ready { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
 @media (prefers-reduced-motion: reduce) {
   #boot-curtain { display: none; }
+  #detail.is-open, #detail.is-closing, #settings.is-open, #settings.is-closing {
+    clip-path: inset(0); animation: none;
+  }
+  #detail-preview { transform: none !important; transition: none !important; }
 }
 
 /* Dragging belongs to the top edge + status strip. Keeping it off the

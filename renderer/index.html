@@ -77,7 +77,7 @@
     </div>
 
     <div id="ai-banner" hidden>
-      <span id="ai-banner-text"></span>
+      <span id="ai-banner-text" role="status"></span>
       <button type="button" id="btn-ai-cancel" data-i18n="cancelAi" hidden>取消搜索</button>
       <button type="button" id="btn-ai-exit" data-i18n="aiExitResults">退出 AI 结果 ×</button>
     </div>
@@ -88,6 +88,7 @@
       <span class="spacer"></span>
       <button class="strip-action" id="btn-back-to-top" data-i18n="backToTop" hidden>回顶部</button>
       <button class="strip-action" id="btn-wallhaven-more" data-i18n="moreWallhaven" hidden>更多壁纸</button>
+      <button class="strip-action" id="btn-wallhaven-auto" type="button" hidden>暂停自动加载</button>
       <span class="strip-action" id="btn-refresh" data-i18n="refresh">刷新</span>
       <button type="button" class="strip-action" id="btn-motion" data-i18n="motionLibrary">动态壁纸</button>
       <span class="strip-action" id="btn-settings" data-i18n="settings">设置</span>
@@ -99,13 +100,18 @@
   <div id="empty-state"><span data-i18n="nothing">这一版没有内容</span></div>
   <div id="fatal"><strong data-i18n="bootFailed">启动失败</strong><span id="fatal-detail"></span></div>
 
-  <section id="detail" aria-hidden="true">
+  <section id="detail" tabindex="-1" aria-hidden="true">
     <div id="detail-visual" aria-hidden="true"><div id="detail-preview" class="preview-plane"></div></div>
     <div id="detail-veil"></div>
+    <div id="preview-status" role="status" hidden>
+      <span></span>
+      <button id="btn-preview-retry" type="button" data-i18n="retryMore" hidden>重试加载</button>
+    </div>
     <div id="framing-hud" aria-hidden="true"></div>
     <div class="detail-chrome">
       <div class="detail-top">
         <span id="detail-index">01 / 000</span>
+        <button class="preview-monitor-tag" id="preview-monitor" type="button" hidden></button>
         <span id="detail-hint" data-i18n="detailPureHint">按住空格纯净预览 · 0 复位构图</span>
         <span id="btn-close" data-i18n="close">关闭</span>
       </div>
@@ -119,6 +125,7 @@
         <span id="btn-fav" data-i18n="save">收藏</span>
         <button id="btn-rename-favorite" type="button" data-i18n="renameFavorite" hidden>重命名</button>
         <span id="btn-save" data-i18n="saveImageAs">导出原图</span>
+        <button id="btn-export-framed" type="button" data-i18n="exportFramed">导出当前构图</button>
         <span id="btn-source" data-i18n="sourceLink">来源 ↗</span>
         <span class="side-sep" aria-hidden="true"></span>
         <button id="btn-monitor" type="button">显示器 / 全部</button>

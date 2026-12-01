@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('wsp', {
   wallhavenMore: (query, page, genre, filters, refresh = false) =>
     ipcRenderer.invoke('sources:wallhavenMore', { query, page, genre, filters, refresh }),
   apply: payload => ipcRenderer.invoke('item:apply', payload),
+  exportFramedWallpaper: payload => ipcRenderer.invoke('wallpaper:export-framed', payload),
   undoWallpaper: () => ipcRenderer.invoke('desktop:undo'),
   exportBackup: framings => ipcRenderer.invoke('backup:export', framings),
   importBackup: () => ipcRenderer.invoke('backup:import'),

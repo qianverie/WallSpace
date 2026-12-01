@@ -17,6 +17,11 @@ const ratioOf = (w, h) => {
 /* ---------------- i18n ---------------- */
 const I18N = {
   zh: {
+    previewDisplay: '预览屏', nextDisplay: '切换预览屏', disconnected: '目标已断开，请重新选择',
+    exportFramed: '导出当前构图', historyWriteFailed: '壁纸已应用，历史记录保存失败',
+    searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', allFailed: '全部图源均失败',
+    plannerFallback: 'AI 规划失败，已使用关键词搜索', pauseAuto: '暂停自动加载', resumeAuto: '继续自动加载',
+    previewLoading: '正在载入预览…', searchTimeout: '搜索超时', searchCooldown: '图源限流',
     scopeAll: '全部', scopeSaved: '收藏', scopeHistory: '历史',
     genreAll: '全部题材', genreAnime: '动漫 / 二次元', genreLandscape: '风景', genrePeople: '真人 / 明星', genreAnimals: '动物',
     genreArchitecture: '城市建筑', genreSpace: '太空', genreAbstract: '抽象极简', genreLabel: '题材',
@@ -93,6 +98,11 @@ const I18N = {
     aiTestOk: '连接成功', aiTestFailed: '连接失败', aiFallbackTag: '免 Key 全网聚合', aiModeOn: '已开启 AI 全网搜图', aiModeOff: '已切回常规搜索'
   },
   en: {
+    previewDisplay: 'Preview display', nextDisplay: 'Switch preview display', disconnected: 'Target disconnected. Select a target.',
+    exportFramed: 'Export current frame', historyWriteFailed: 'Wallpaper applied. History could not be saved.',
+    searchLoading: 'Searching…', searchEmpty: 'No matching results', allFailed: 'All sources failed',
+    plannerFallback: 'AI planning failed. Using keyword search.', pauseAuto: 'Pause auto-load', resumeAuto: 'Resume auto-load',
+    previewLoading: 'Loading preview…', searchTimeout: 'Search timed out', searchCooldown: 'Source rate limit',
     scopeAll: 'ALL', scopeSaved: 'SAVED', scopeHistory: 'HISTORY',
     genreAll: 'ALL THEMES', genreAnime: 'ANIME', genreLandscape: 'LANDSCAPE', genrePeople: 'REAL PEOPLE', genreAnimals: 'ANIMALS',
     genreArchitecture: 'ARCHITECTURE', genreSpace: 'SPACE', genreAbstract: 'ABSTRACT', genreLabel: 'Themes',
@@ -169,6 +179,11 @@ const I18N = {
     aiTestOk: 'CONNECTED', aiTestFailed: 'CONNECTION FAILED', aiFallbackTag: 'WEB AGGREGATION', aiModeOn: 'AI WEB SEARCH ON', aiModeOff: 'STANDARD SEARCH'
   },
   ja: {
+    previewDisplay: 'プレビュー画面', nextDisplay: 'プレビュー画面を切り替え', disconnected: '対象画面が切断されました。再選択してください',
+    exportFramed: '現在の構図を書き出す', historyWriteFailed: '壁紙を適用しましたが、履歴を保存できませんでした',
+    searchLoading: '検索中…', searchEmpty: '一致する結果はありません', allFailed: 'すべての画像ソースで検索に失敗しました',
+    plannerFallback: 'AI の計画に失敗したためキーワードで検索しました', pauseAuto: '自動読み込みを一時停止', resumeAuto: '自動読み込みを再開',
+    previewLoading: 'プレビューを読み込み中…', searchTimeout: '検索タイムアウト', searchCooldown: '画像ソースのレート制限',
     scopeAll: 'すべて', scopeSaved: 'お気に入り', scopeHistory: '履歴',
     genreAll: 'すべてのテーマ', genreAnime: 'アニメ', genreLandscape: '風景', genrePeople: '実写・有名人', genreAnimals: '動物',
     genreArchitecture: '街・建築', genreSpace: '宇宙', genreAbstract: '抽象・ミニマル', genreLabel: 'テーマ',
@@ -325,7 +340,12 @@ const S = {
 };
 
 let toastTimer = null, refreshing = false;
-let detailCloseTimer;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let detailCloseTimer, detailReturnFocus;
+let previewDisplayId = null, targetDisconnected = false;
+let cancelPreviewGesture = () => {};
+let pointerRect = null;
+let applyingPreview = null;
 let previewTurn = null;
 let previewLayout = null;
 let targetFraming = { ...DEFAULT_FRAMING };
@@ -340,7 +360,8 @@ let onlineRequest = 0, onlineSearchKey = '', onlineItems = new Map();
 const wallhavenBrowseFeeds = new Map();
 let wallhavenNextSearchPage, loadingMore = false;
 let autoLoadTimer = 0, wallhavenAutoAfter = 0;
-let autoLoadFailures = 0;
+let autoLoadFailures = 0, autoLoadPaused = false;
+let onlineStatus = '', onlineMeta = null;
 let refreshQueued = false;
 const PAGE_LOAD_INTERVAL = 2200;
 const MAX_AUTO_FAILURES = 2;
@@ -352,7 +373,7 @@ const cardBoxes = new WeakMap();
 let gridLayoutFrame = 0;
 const io = new IntersectionObserver(entries => {
   for (const e of entries) {
-    if (!e.isIntersecting) continue;
+    if (!e.isIntersecting || !e.target.isConnected) continue;
     loadCardImage(e.target);
     io.unobserve(e.target);
   }
@@ -403,12 +424,14 @@ async function boot() {
   queueWallhavenAutoLoad();
   layout();
   const startupPaperRevision = paperRevision;
-  requestAnimationFrame(() => {
+  const reveal = () => {
     $('#boot-curtain').classList.add('is-done');
     api.readStartupPaper().then(url => {
       if (url && startupPaperRevision === paperRevision) setPaper(url);
     }).catch(() => {});
-  });
+  };
+  if (reducedMotion.matches) reveal();
+  else requestAnimationFrame(reveal);
 
   if (S.settings.pendingFeedback) {
     const key = S.settings.pendingFeedback;
@@ -420,6 +443,7 @@ async function boot() {
 
 /* Uniform scale of the adaptive stage. No reflow, no per-element resizing. */
 function layout() {
+  pointerRect = null;
   const w = window.innerWidth, h = window.innerHeight;
   const s = Math.min(w / stageW, h / stageH);
   const x = (w - stageW * s) / 2, y = (h - stageH * s) / 2;
@@ -543,17 +567,33 @@ function bindFeedback() {
 function bindWindowDrag() {
   const m = $('#masthead');
   if (m) {
+    let pointerId = null;
+    function endDrag(event) {
+      if (pointerId === null || (event.pointerId != null && event.pointerId !== pointerId)) return;
+      const id = pointerId;
+      pointerId = null;
+      if (m.hasPointerCapture(id)) m.releasePointerCapture(id);
+      api.dragEnd();
+    }
     m.addEventListener('pointerdown', e => {
-      if (e.button !== 0 || e.target.closest('#window-controls')) return;
+      if (pointerId !== null || e.button !== 0 || e.target.closest('#window-controls')) return;
       if (S.settings.windowMode !== 'window') return;
+      m.setPointerCapture(e.pointerId);
+      pointerId = e.pointerId;
       api.dragStart();
-      const move = () => api.dragMove();
-      const up = () => { api.dragEnd(); window.removeEventListener('pointermove', move); };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up, { once: true });
     });
+    m.addEventListener('pointermove', e => { if (e.pointerId === pointerId) api.dragMove(); });
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) m.addEventListener(event, endDrag);
+    window.addEventListener('blur', endDrag);
   }
-  api.on('window:resized', layout);
+  api.on('window:resized', payload => {
+    if (['window', 'immersive'].includes(payload?.mode)) {
+      S.settings.windowMode = payload.mode;
+      paintModeWords();
+      toast(t(payload.mode === 'window' ? 'modeWindow' : 'modeFullscreen'));
+    }
+    layout();
+  });
   if (typeof ResizeObserver !== 'undefined') {
     try { new ResizeObserver(() => layout()).observe(document.documentElement); } catch (e) { /* ignore */ }
   }
@@ -758,6 +798,33 @@ function paintAiMode() {
   if (input) input.placeholder = t(S.aiMode ? 'aiSearchPlaceholder' : 'searchPlaceholder');
 }
 
+function searchOutcome(result, attempted = result.total) {
+  if (result.ok === false) return result.items?.length ? 'aiPartialFailure' : 'allFailed';
+  if (['failed', 'cooldown'].includes(result.status)) return 'allFailed';
+  if (result.status === 'partial') return 'aiPartialFailure';
+  const failures = result.issues?.length || result.failed?.length || 0;
+  if (failures) return failures >= attempted ? 'allFailed' : 'aiPartialFailure';
+  return result.items?.length ? '' : 'searchEmpty';
+}
+
+function searchReason(result) {
+  if (result?.status === 'timeout' || result?.issues?.some(i => i.code === 'TIMEOUT')) return t('searchTimeout');
+  if (result?.status === 'cooldown' || result?.issues?.some(i => i.code === 'COOLDOWN')) return t('searchCooldown');
+  return '';
+}
+
+function issueDetails(result) {
+  if (!result?.issues?.length) return result?.failed?.join(' / ') || '';
+  return result.issues.map(issue => [issue.channel, issue.code,
+    Number.isFinite(issue.retryAt) && new Date(issue.retryAt).toLocaleTimeString(lang)].filter(Boolean).join(' ')).join(' / ');
+}
+
+function aiStatus() {
+  if (S.aiBusy) return 'aiSearching';
+  if (S.aiMeta?.stopped) return 'aiStopped';
+  return searchOutcome(S.aiMeta || {});
+}
+
 function paintAiBanner() {
   const banner = $('#ai-banner');
   const text = $('#ai-banner-text');
@@ -775,11 +842,13 @@ function paintAiBanner() {
     ? `✦ AI (${(meta.model || meta.provider || 'API').toUpperCase()})`
     : `✦ ${t('aiFallbackTag')}`;
   const channels = (meta.channels || []).map(c => `${c.name} ${c.count}`).join(' · ');
-  const progress = S.aiBusy ? (meta.total ? t('aiSearching') + ' ' + meta.completed + '/' + meta.total : t('aiSearching')) : '';
-  const failed = meta.failed?.length ? t('aiPartialFailure') + ' · ' + meta.failed.join(' / ') : '';
-  const parts = [progress, meta.plan ? tag : '', meta.plan?.summary, channels, failed].filter(Boolean);
+  const status = aiStatus();
+  const progress = S.aiBusy && meta.total ? meta.completed + '/' + meta.total : '';
+  const planning = (meta.planningDegraded || meta.aiError) && t('plannerFallback');
+  const parts = [status && t(status), progress, searchReason(meta), planning, meta.plan && tag, meta.plan?.summary,
+    channels, meta.failed?.join(' / ')].filter(Boolean);
   text.textContent = parts.join(' · ');
-  text.title = text.textContent;
+  text.title = [text.textContent, issueDetails(meta)].filter(Boolean).join(' · ');
   banner.hidden = false;
   layout();
 }
@@ -790,7 +859,9 @@ function cancelAiSearch() {
   if (!S.aiBusy) return false;
   api.aiCancel(aiRequestId++);
   S.aiBusy = false;
+  S.aiMeta = { ...S.aiMeta, stopped: true };
   paintAiMode();
+  paintSearchCount();
   return true;
 }
 
@@ -818,6 +889,7 @@ async function submitAiSearch() {
   const prompt = $('#search').value.trim();
   if (!prompt) return;
   cancelAiSearch();
+  resetOnlineSearch();
   const id = ++aiRequestId;
   S.query = prompt;
   closeSuggestions();
@@ -841,10 +913,9 @@ async function submitAiSearch() {
   if (id !== aiRequestId) return;
   S.aiBusy = false;
   paintAiMode();
-  if (result?.ok) updateAiResults(result);
-  else paintAiBanner();
-  const failed = !result?.ok || (!result.items?.length && result.failed?.length);
-  toast(failed ? t('aiSearchFailed') : S.filtered.length ? '✦ ' + pad(S.filtered.length) + ' ' + t('images') : t('aiNoResults'));
+  updateAiResults(result?.ok ? result : { ...S.aiMeta, ...result, items: S.aiResults, ok: false });
+  const outcome = aiStatus();
+  toast(outcome ? t(outcome) : '✦ ' + pad(S.filtered.length) + ' ' + t('images'));
 }
 
 function setFavorites(favorites) {
@@ -947,12 +1018,17 @@ function renderSearch(append = false, preservePosition = append) {
 function paintSearchCount() {
   if (S.aiResults) {
     $('#search-result').textContent = `${pad(S.filtered.length)} / ${pad(S.aiResults.length)}`;
+    $('#search-result').title = '';
     $('#btn-wallhaven-more').hidden = true;
+    $('#btn-wallhaven-auto').hidden = true;
+    $('#empty-state span').textContent = t(aiStatus() || 'searchEmpty');
     paintBackToTop();
     return;
   }
   const additional = [...onlineItems.keys()].filter(id => !indexedItems.has(id)).length;
-  $('#search-result').textContent = `${pad(S.filtered.length)} / ${pad(Math.max(S.items.length + additional, S.filtered.length))}`;
+  const count = `${pad(S.filtered.length)} / ${pad(Math.max(S.items.length + additional, S.filtered.length))}`;
+  $('#search-result').textContent = [onlineStatus && t(onlineStatus), searchReason(onlineMeta), count].filter(Boolean).join(' · ');
+  $('#search-result').title = issueDetails(onlineMeta);
   paintWallhavenMore();
   paintBackToTop();
   queueWallhavenAutoLoad();
@@ -1088,7 +1164,7 @@ function render(appendFrom = 0, preservePosition = false) {
   }
   let cursor = appendFrom ? null : grid.firstElementChild;
   let staggerSlot = 0;
-  const allowStagger = !appendFrom && !preservePosition;
+  const allowStagger = !reducedMotion.matches && !appendFrom && !preservePosition;
   for (let index = appendFrom; index < list.length; index++) {
     const item = list[index];
     let card = cardsById.get(item.id);
@@ -1221,6 +1297,7 @@ function buildModes() {
       if (S.lockScreen) S.lockStyle = value;
       else {
         S.style = value;
+        if (value === 'span' && !targetDisconnected) S.monitorId = null;
         api.setSettings({ style: value });
         if (value === 'span') api.readStatus(true);
       }
@@ -1247,7 +1324,7 @@ function paintModeSelection() {
     const selected = button.dataset.value === style;
     button.classList.toggle('is-active', selected);
     button.setAttribute('aria-pressed', String(selected));
-    button.disabled = S.lockScreen && button.dataset.value === 'span';
+    button.disabled = (S.lockScreen || targetDisconnected) && button.dataset.value === 'span';
   }
 }
 
@@ -1255,8 +1332,26 @@ function previewMonitors() {
   return S.monitors.filter(m => m.active && m.width > 0 && m.height > 0);
 }
 
-function previewMonitorId() {
+function applyMonitorId() {
   return S.lockScreen || S.style === 'span' ? null : S.monitorId;
+}
+
+function previewMonitor() {
+  if (targetDisconnected) return null;
+  const monitors = previewMonitors();
+  const primary = monitors.find(m => m.x === 0 && m.y === 0) || monitors[0];
+  if (S.lockScreen) return primary;
+  const id = applyMonitorId() ?? previewDisplayId;
+  return monitors.find(m => m.id === id) || primary;
+}
+
+function previewReady() {
+  return Boolean(S.current && S.previewImage?.url && previewLayout && !previewTurn && !targetDisconnected);
+}
+
+function paintApplyControls() {
+  $('#apply-bar').disabled = S.busy || !previewReady();
+  $('#btn-export-framed').disabled = !previewReady() || !previewMonitor();
 }
 
 function readFraming(id) {
@@ -1310,19 +1405,15 @@ function isDefaultFraming(f = S.framing) {
 function applyFramingFrame() {
   const { zoom, x, y } = S.framing;
   if (previewLayout) {
-    const { width, height, baseX, baseY, baseW, baseH, tile, layers } = previewLayout;
-    const offsetX = (x + (1 - zoom) / 2) * width;
-    const offsetY = (y + (1 - zoom) / 2) * height;
-    for (let i = 0; i < layers.length; i++) {
-      const layer = layers[i];
-      const tx = baseX * zoom + offsetX - layer.monX;
-      const ty = baseY * zoom + offsetY - layer.monY;
-      if (tile && layer.tileEl) {
-        layer.tileEl.style.backgroundSize = `${baseW * zoom}px ${baseH * zoom}px`;
-        layer.tileEl.style.backgroundPosition = `${tx}px ${ty}px`;
-      } else if (layer.img) {
-        layer.img.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${zoom})`;
-      }
+    const { image, bounds, frame, style, monitor, scale, element } = previewLayout;
+    const placed = imagePlacement(image, bounds, style, { zoom, x, y }, frame);
+    const tx = (placed.x - monitor.x) * scale;
+    const ty = (placed.y - monitor.y) * scale;
+    if (placed.tile) {
+      element.style.backgroundSize = `${placed.width * scale}px ${placed.height * scale}px`;
+      element.style.backgroundPosition = `${tx}px ${ty}px`;
+    } else {
+      element.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${zoom})`;
     }
   }
   const pct = Math.round(zoom * 100);
@@ -1340,12 +1431,11 @@ function stepFramingAnimation(ts) {
   framingRaf = 0;
   const dt = framingLastTs ? Math.min(0.05, Math.max(0.001, (ts - framingLastTs) / 1000)) : 0.016;
   framingLastTs = ts;
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const alpha = reduced ? 1 : 1 - Math.exp(-22 * dt);
+  const alpha = 1 - Math.exp(-22 * dt);
   const dz = targetFraming.zoom - S.framing.zoom;
   const dx = targetFraming.x - S.framing.x;
   const dy = targetFraming.y - S.framing.y;
-  if (Math.abs(dz) < 0.0005 && Math.abs(dx) < 0.0002 && Math.abs(dy) < 0.0002) {
+  if (reducedMotion.matches || (Math.abs(dz) < 0.0005 && Math.abs(dx) < 0.0002 && Math.abs(dy) < 0.0002)) {
     S.framing = { ...targetFraming };
     framingLastTs = 0;
     applyFramingFrame();
@@ -1362,17 +1452,7 @@ function stepFramingAnimation(ts) {
 
 function setTargetFraming(next, immediate = false) {
   targetFraming = { zoom: next.zoom, x: next.x, y: next.y };
-  if (immediate) {
-    S.framing = { ...targetFraming };
-    if (!framingRaf) {
-      framingRaf = requestAnimationFrame(() => {
-        framingRaf = 0;
-        framingLastTs = 0;
-        applyFramingFrame();
-      });
-    }
-    return;
-  }
+  if (immediate) S.framing = { ...targetFraming };
   if (!framingRaf) {
     framingLastTs = 0;
     framingRaf = requestAnimationFrame(stepFramingAnimation);
@@ -1391,6 +1471,7 @@ function clearPreviewTurn() {
   previewTurn.exit?.cancel();
   previewTurn.previous.remove();
   previewTurn = null;
+  paintApplyControls();
 }
 
 function preparePreviewTurn(direction) {
@@ -1410,7 +1491,7 @@ function preparePreviewTurn(direction) {
 function playPreviewTurn(current) {
   const turn = previewTurn;
   if (!turn || turn.enter) return;
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (reducedMotion.matches) {
     clearPreviewTurn();
     return;
   }
@@ -1435,95 +1516,93 @@ function paintPreview() {
   const preview = $('#detail-preview');
   const previewW = preview.clientWidth || stageW;
   const previewH = preview.clientHeight || stageH;
-  if (!image?.url || !previewW || !previewH) return;
+  if (!image) return;
+  paintPreviewStatus();
+  if (targetDisconnected) {
+    clearPreviewTurn();
+    previewLayout = null;
+    preview.replaceChildren();
+    paintApplyControls();
+    return;
+  }
+  if (!image.url || !previewW || !previewH) return;
 
-  const monitors = previewMonitors();
-  const fallback = {
-    index: 0, x: 0, y: 0,
-    width: Math.round(screen.width * devicePixelRatio),
+  const monitor = previewMonitor() || {
+    index: 0, x: 0, y: 0, width: Math.round(screen.width * devicePixelRatio),
     height: Math.round(screen.height * devicePixelRatio)
   };
-  const primary = monitors.find(m => m.x === 0 && m.y === 0) || monitors[0] || fallback;
-  const id = previewMonitorId();
   const style = previewStyle();
-  const span = style === 'span';
-  const tile = style === 'tile';
-  const targets = span && monitors.length
-    ? monitors
-    : [monitors.find(m => m.id === id) || primary];
-  const bounds = monitorBounds(targets);
-  const viewport = framingViewport(bounds, previewW, previewH);
-  const { scale } = viewport;
-  const placement = imagePlacement(image, bounds, style, DEFAULT_FRAMING);
-  const imageWidth = placement.width * scale;
-  const imageHeight = placement.height * scale;
-  const imageX = (placement.x - viewport.x) * scale;
-  const imageY = (placement.y - viewport.y) * scale;
-  const layers = [];
-  preview.classList.toggle('is-multi', targets.length > 1);
-  preview.classList.toggle('is-lock-screen', S.lockScreen);
-  preview.replaceChildren(...targets.map((m, idx) => {
-    const layer = document.createElement('div');
-    const monX = (m.x - viewport.x) * scale;
-    const monY = (m.y - viewport.y) * scale;
-    layer.className = 'preview-monitor';
-    Object.assign(layer.style, {
-      left: `${monX}px`, top: `${monY}px`,
-      width: `${m.width * scale}px`, height: `${m.height * scale}px`
-    });
-    let imgEl = null, tileEl = null;
-    if (tile) {
-      tileEl = document.createElement('div');
-      tileEl.className = 'preview-tile';
-      tileEl.style.backgroundImage = `url(${JSON.stringify(image.url)})`;
-      layer.appendChild(tileEl);
-    } else {
-      imgEl = document.createElement('img');
-      imgEl.className = 'preview-img';
-      imgEl.alt = '';
-      imgEl.decoding = 'async';
-      imgEl.src = image.url;
-      imgEl.style.width = `${imageWidth}px`;
-      imgEl.style.height = `${imageHeight}px`;
-      layer.appendChild(imgEl);
-    }
-    const thirds = document.createElement('div');
-    thirds.className = 'preview-grid-thirds';
-    layer.appendChild(thirds);
-
-    const tag = document.createElement('span');
-    tag.className = 'preview-monitor-tag';
-    const ratioStr = formatAspectLabel(m.width, m.height);
-    const num = S.lockScreen ? t('lockScreen') : pad((Number.isFinite(m.index) ? m.index : idx) + 1, 2);
-    tag.textContent = `${num} · ${m.width}×${m.height}${ratioStr ? ' · ' + ratioStr : ''}`;
-    layer.appendChild(tag);
-
-    layers.push({ el: layer, img: imgEl, tileEl, monX, monY });
-    return layer;
-  }));
-  previewLayout = {
-    width: previewW, height: previewH,
-    baseX: imageX, baseY: imageY, baseW: imageWidth, baseH: imageHeight,
-    tile, layers
-  };
+  const monitors = previewMonitors();
+  const bounds = style === 'span' && monitors.length ? monitorBounds(monitors) : monitor;
+  // Compose in the same physical coordinate space as the desktop writer, then show this screen's crop.
+  const frame = framingViewport(bounds, previewW, previewH);
+  const view = framingViewport(monitor, previewW, previewH);
+  const scale = view.scale;
+  const placement = imagePlacement(image, bounds, style, DEFAULT_FRAMING, frame);
+  const layer = document.createElement('div');
+  layer.className = 'preview-monitor';
+  Object.assign(layer.style, {
+    left: (monitor.x - view.x) * scale + 'px', top: (monitor.y - view.y) * scale + 'px',
+    width: monitor.width * scale + 'px', height: monitor.height * scale + 'px'
+  });
+  const element = document.createElement(placement.tile ? 'div' : 'img');
+  if (placement.tile) {
+    element.className = 'preview-tile';
+    element.style.backgroundImage = `url(${JSON.stringify(image.url)})`;
+  } else {
+    element.className = 'preview-img';
+    element.alt = '';
+    element.src = image.url;
+    element.style.width = placement.width * scale + 'px';
+    element.style.height = placement.height * scale + 'px';
+  }
+  const thirds = document.createElement('div');
+  thirds.className = 'preview-grid-thirds';
+  layer.append(element, thirds);
+  preview.replaceChildren(layer);
+  previewLayout = { width: previewW, height: previewH, image, bounds, frame, view, style, monitor, scale, element };
   lastHudZoom = -1;
   applyFramingFrame();
   playPreviewTurn(preview);
+  paintApplyControls();
+}
+
+function paintPreviewStatus() {
+  const image = S.previewImage;
+  const missing = !image.url;
+  const retry = missing && !image.pending;
+  $('#preview-status').hidden = !missing && !targetDisconnected;
+  $('#btn-preview-retry').hidden = !retry;
+  $('#preview-status span').textContent = t(retry ? 'imageUnavailable' : targetDisconnected ? 'disconnected' : 'previewLoading');
 }
 
 function loadPreviewImage(item) {
-  const preview = S.previewImage = {};
+  const urls = [...new Set([thumbOf(item), item.fullUrl].filter(Boolean))];
+  const preview = S.previewImage = { pending: urls.length };
+  previewLayout = null;
   $('#detail-preview').replaceChildren();
-  const thumbUrl = thumbOf(item);
-  const fullUrl = item.fullUrl;
-  const hasThumbnail = Boolean(thumbUrl && thumbUrl !== fullUrl);
-  let pending = Number(hasThumbnail) + Number(Boolean(fullUrl));
-  if (!pending) clearPreviewTurn();
-  function load(url, original) {
-    if (!url) return;
+  function settle() {
+    if (!preview.pending && !preview.url) clearPreviewTurn();
+    paintPreviewStatus();
+    paintApplyControls();
+  }
+  settle();
+  for (const url of urls) {
+    const original = url === item.fullUrl;
     const img = new Image();
-    img.onload = () => {
+    const fail = () => {
+      if (S.previewImage !== preview) return;
+      preview.pending--;
+      settle();
+    };
+    img.onerror = fail;
+    img.onload = async () => {
+      img.onerror = null;
       if (S.previewImage !== preview || preview.original) return;
+      try { await img.decode(); } catch { fail(); return; }
+      if (S.previewImage !== preview || preview.original) return;
+      if (!img.naturalWidth || !img.naturalHeight) { fail(); return; }
+      preview.pending--;
       const knownSize = !item.sizeFromThumb && item.width > 0 && item.height > 0;
       Object.assign(preview, {
         url: img.src, original,
@@ -1532,14 +1611,8 @@ function loadPreviewImage(item) {
       });
       paintPreview();
     };
-    img.onerror = () => {
-      pending--;
-      if (!pending && S.previewImage === preview && !preview.url) clearPreviewTurn();
-    };
     img.src = url;
   }
-  if (hasThumbnail) load(thumbUrl, false);
-  load(fullUrl, true);
   return preview;
 }
 
@@ -1556,8 +1629,10 @@ function detailMetadata(item) {
 }
 
 function openDetail(item, card, direction = 0) {
+  if (!$('#detail').classList.contains('is-open')) detailReturnFocus = document.activeElement;
   clearTimeout(detailCloseTimer);
-  if (direction) preparePreviewTurn(direction);
+  cancelPreviewGesture();
+  if (direction && !reducedMotion.matches) preparePreviewTurn(direction);
   else clearPreviewTurn();
   $('#search').blur();
   S.current = item; S.currentCard = card;
@@ -1584,8 +1659,12 @@ function openDetail(item, card, direction = 0) {
 
   d.classList.remove('is-closing'); d.classList.add('is-open');
   d.setAttribute('aria-hidden', 'false');
-  if (!direction) api.readStatus();
-  if (direction) {
+  $('#chrome').inert = $('#grid').inert = true;
+  if (!direction) {
+    d.focus({ preventScroll: true });
+    api.readStatus();
+  }
+  if (direction || reducedMotion.matches) {
     img.style.transform = 'none';
     return;
   }
@@ -1612,12 +1691,13 @@ function openDetail(item, card, direction = 0) {
 function closeDetail() {
   const d = $('#detail');
   if (!d.classList.contains('is-open') || d.classList.contains('is-closing')) return;
+  cancelPreviewGesture();
   stopFramingAnimation();
   previewLayout = null;
   d.classList.remove('is-framing', 'is-pure');
   clearPreviewTurn();
   const img = $('#detail-preview'); const card = S.currentCard;
-  if (card && S.previewImage?.url) {
+  if (!reducedMotion.matches && card && S.previewImage?.url) {
     const src = card.querySelector('img'); const tRect = $('#detail-visual').getBoundingClientRect();
     if (src && src.naturalWidth) {
       const r = src.getBoundingClientRect();
@@ -1626,24 +1706,46 @@ function closeDetail() {
     }
   }
   S.previewImage = null;
+  paintApplyControls();
   toast(t('closed'));
   d.classList.add('is-closing');
-  detailCloseTimer = setTimeout(() => {
-    d.classList.remove('is-open', 'is-closing');
-    d.setAttribute('aria-hidden', 'true'); S.current = null;
-    img.replaceChildren();
-    queueWallhavenAutoLoad();
-  }, 460);
+  if (reducedMotion.matches) finishDetailClose();
+  else detailCloseTimer = setTimeout(finishDetailClose, 460);
+}
+
+function finishDetailClose() {
+  clearTimeout(detailCloseTimer);
+  detailCloseTimer = undefined;
+  const d = $('#detail');
+  d.classList.remove('is-open', 'is-closing');
+  d.setAttribute('aria-hidden', 'true');
+  $('#chrome').inert = $('#grid').inert = false;
+  S.current = null;
+  $('#detail-preview').replaceChildren();
+  if (detailReturnFocus?.isConnected) detailReturnFocus.focus({ preventScroll: true });
+  detailReturnFocus = null;
+  queueWallhavenAutoLoad();
 }
 
 function paintSide() {
   const monitors = previewMonitors();
-  const selected = monitors.find(m => m.id === previewMonitorId());
+  const selected = monitors.find(m => m.id === applyMonitorId());
+  const preview = previewMonitor();
+  const label = $('#preview-monitor');
+  label.hidden = !preview;
+  label.disabled = monitors.length < 2 || S.lockScreen || Boolean(selected) || targetDisconnected;
+  if (preview) {
+    const ratio = formatAspectLabel(preview.width, preview.height);
+    label.textContent = `${t('previewDisplay')} ${pad(preview.index + 1, 2)} · ${preview.width}×${preview.height} · ${ratio}${label.disabled ? '' : ' ›'}`;
+    label.title = label.disabled ? label.textContent : t('nextDisplay');
+  }
   let target;
-  if (S.lockScreen) target = t('lockScreen');
+  if (targetDisconnected) target = t('disconnected');
+  else if (S.lockScreen) target = t('lockScreen');
   else if (monitors.length < 2) target = t('oneDisplay');
   else target = selected ? pad(selected.index + 1, 2) : t('allDisplays');
   $('#btn-monitor').textContent = t('monitor') + ' / ' + target;
+  paintApplyControls();
   $('#btn-undo-wallpaper').hidden = S.lockScreen || !S.undoAvailable;
 }
 
@@ -1659,9 +1761,14 @@ function stepDetail(dir) {
 
 function bindPreviewControls() {
   const detail = $('#detail');
+  reducedMotion.addEventListener('change', event => {
+    if (!event.matches) return;
+    clearPreviewTurn();
+    if (detail.classList.contains('is-closing')) finishDetailClose();
+  });
   const visual = $('#detail-visual');
   let drag = null, didPan = false, zoomFadeTimer = 0;
-  let wheelRect = null, wheelRectAt = 0;
+  let wheelRectAt = 0;
   let lastWheelAt = -Infinity, wheelTravel = 0, wheelStepped = false;
 
   const endFraming = () => {
@@ -1671,12 +1778,14 @@ function bindPreviewControls() {
   };
 
   visual.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || !e.isPrimary) return;
+    if (e.button !== 0 || !e.isPrimary || drag) return;
     didPan = false;
-    if (!S.previewImage?.url) return;
+    if (!previewReady()) return;
     flushFraming();
     const rect = visual.getBoundingClientRect();
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, width: rect.width || stageW, height: rect.height || stageH, framing: { ...S.framing } };
+    const { frame, view } = previewLayout;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, width: rect.width * frame.width / view.width,
+      height: rect.height * frame.height / view.height, framing: { ...S.framing } };
     visual.setPointerCapture(e.pointerId);
   });
   visual.addEventListener('pointermove', e => {
@@ -1692,11 +1801,23 @@ function bindPreviewControls() {
       y: drag.framing.y + dy / drag.height
     }, true);
   });
-  visual.addEventListener('lostpointercapture', () => {
+  function releaseDrag() {
+    const id = drag?.id;
     drag = null;
+    if (id != null && visual.hasPointerCapture(id)) visual.releasePointerCapture(id);
     visual.classList.remove('is-panning');
     endFraming();
-  });
+  }
+  cancelPreviewGesture = () => {
+    didPan = true;
+    pointerRect = null;
+    releaseDrag();
+  };
+  visual.addEventListener('pointerup', e => { if (drag?.id === e.pointerId) releaseDrag(); });
+  for (const event of ['pointercancel', 'lostpointercapture']) {
+    visual.addEventListener(event, e => { if (drag?.id === e.pointerId) cancelPreviewGesture(); });
+  }
+  window.addEventListener('blur', cancelPreviewGesture);
   visual.addEventListener('click', () => {
     if (!didPan) closeDetail();
   });
@@ -1704,21 +1825,22 @@ function bindPreviewControls() {
   detail.addEventListener('wheel', e => {
     e.preventDefault();
     if (drag || !S.current || detail.classList.contains('is-closing')) return;
-    if (!wheelRect || e.timeStamp - wheelRectAt > 260) {
-      wheelRect = visual.getBoundingClientRect();
+    if (!pointerRect || e.timeStamp - wheelRectAt > 260) {
+      pointerRect = visual.getBoundingClientRect();
       wheelRectAt = e.timeStamp;
     }
-    const rect = wheelRect;
+    const rect = pointerRect;
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1;
     const delta = e.deltaY * unit;
     if (!delta) return;
     if (e.ctrlKey) {
-      if (!S.previewImage?.url) return;
+      if (!previewReady()) return;
+      const { view, frame } = previewLayout;
       const base = targetFraming;
       const next = Math.max(MIN_PREVIEW_ZOOM, Math.min(MAX_PREVIEW_ZOOM, base.zoom * Math.exp(-0.0018 * delta)));
       const ratio = next / base.zoom;
-      const cursorX = (e.clientX - rect.left) / rect.width - 0.5;
-      const cursorY = (e.clientY - rect.top) / rect.height - 0.5;
+      const cursorX = (view.x - frame.x + (e.clientX - rect.left) / rect.width * view.width) / frame.width - 0.5;
+      const cursorY = (view.y - frame.y + (e.clientY - rect.top) / rect.height * view.height) / frame.height - 0.5;
       detail.classList.add('is-framing');
       clearTimeout(zoomFadeTimer);
       zoomFadeTimer = setTimeout(endFraming, 760);
@@ -1741,6 +1863,19 @@ function bindPreviewControls() {
     wheelStepped = true;
     stepDetail(Math.sign(wheelTravel));
   }, { passive: false });
+  $('#btn-preview-retry').addEventListener('click', () => {
+    if (S.current && S.previewImage && !S.previewImage.url) loadPreviewImage(S.current);
+  });
+  $('#preview-monitor').addEventListener('click', () => {
+    if ($('#preview-monitor').disabled) return;
+    const monitors = previewMonitors();
+    const index = monitors.findIndex(m => m.id === previewMonitor()?.id);
+    previewDisplayId = monitors[(index + 1) % monitors.length].id;
+    cancelPreviewGesture();
+    flushFraming();
+    paintPreview();
+    paintSide();
+  });
   $('#btn-save-framing').addEventListener('click', () => saveFraming());
   $('#btn-reset-framing').addEventListener('click', () => saveFraming(true));
 }
@@ -1751,11 +1886,30 @@ function setApplyRetry(retry) {
   label.dataset.i18n = retry ? 'retryApply' : S.lockScreen ? 'applyLockScreen' : 'apply';
   label.textContent = t(label.dataset.i18n);
 }
-async function applyCurrent() {
-  if (!S.current || S.busy) return;
+function framedPayload() {
   flushFraming();
+  const topology = previewMonitors().map(({ id, x, y, width, height }) => ({ id, x, y, width, height }));
+  const { width, height } = previewLayout;
+  return { item: S.current, style: previewStyle(), monitorId: applyMonitorId(), lockScreen: S.lockScreen,
+    topology: topology.length ? topology : null, framing: { ...S.framing }, viewport: { width, height } };
+}
+
+async function exportFramedWallpaper() {
+  if (!previewReady() || !previewMonitor()) return;
+  const preview = S.previewImage;
+  const payload = { ...framedPayload(), previewDisplayId: previewMonitor().id };
+  let result;
+  try { result = await api.exportFramedWallpaper(payload); }
+  catch (error) { result = { error: error.message }; }
+  if (S.previewImage !== preview) return;
+  toast(result.ok ? t('imageSaved') : result.canceled ? t('cancelled') : [t('saveFailed'), result.error].filter(Boolean).join(' / '));
+}
+
+async function applyCurrent() {
+  if (!previewReady() || S.busy) return;
+  applyingPreview = S.previewImage;
   S.busy = true;
-  const itemId = S.current.id;
+  const preview = S.previewImage;
   const button = $('#apply-bar');
   button.classList.add('is-busy');
   button.disabled = true;
@@ -1763,19 +1917,15 @@ async function applyCurrent() {
   $('#receipt').textContent = t(S.lockScreen ? 'preparingWallpaper' : 'readDisplay');
   let r;
   try {
-    const topology = previewMonitors().map(({ id, x, y, width, height }) => ({ id, x, y, width, height }));
-    const viewport = { width: previewLayout?.width || stageW, height: previewLayout?.height || stageH };
-    r = await api.apply({
-      item: S.current, style: previewStyle(), monitorId: previewMonitorId(), lockScreen: S.lockScreen,
-      topology: topology.length ? topology : null, framing: S.framing, viewport
-    });
+    r = await api.apply(framedPayload());
   }
   catch (e) { r = { ok: false, error: String(e.message || e) }; }
   if (r.code === 'DESKTOP_CHANGED') await api.readStatus(true).catch(() => {});
   S.busy = false;
   button.classList.remove('is-busy');
-  button.disabled = false;
-  if (S.current?.id !== itemId) return;
+  applyingPreview = null;
+  paintApplyControls();
+  if (S.previewImage !== preview) return;
   const receipt = $('#receipt');
   if (!r.ok) {
     receipt.title = r.error || '';
@@ -1792,12 +1942,16 @@ async function applyCurrent() {
   receipt.title = '';
   receipt.textContent = r.lockScreen ? t('lockApplied') :
     t('okLabel') + ' / ' + r.style.toUpperCase() + ' / ' + t('display') + ' ' + r.targetCount;
+  if (r.history?.ok === false) {
+    receipt.textContent += ' · ' + t('historyWriteFailed');
+    receipt.title = r.history.error || '';
+  }
   const detail = $('#detail');
   detail.classList.remove('is-applied');
   void detail.offsetWidth;
   detail.classList.add('is-applied');
   setTimeout(() => detail.classList.remove('is-applied'), 500);
-  toast(t(r.lockScreen ? 'lockApplied' : 'applied'));
+  toast(t(r.history?.ok === false ? 'historyWriteFailed' : r.lockScreen ? 'lockApplied' : 'applied'));
 }
 
 async function desktopAction(action, success, selector) {
@@ -1875,7 +2029,7 @@ async function toggleWindowMode() {
   try {
     const r = await api.toggleWindowMode();
     if (r && r.mode) S.settings.windowMode = r.mode;
-  } catch (e) { /* this renderer is destroyed during rebuild */ }
+} catch (e) { toast(t('failedLabel')); }
 }
 
 /* ---------------- settings ---------------- */
@@ -1934,11 +2088,13 @@ function closeSettings() {
   if (!s.classList.contains('is-open')) return;
   toast(t('settingsClosed'));
   s.classList.add('is-closing');
-  setTimeout(() => {
+  const finish = () => {
     s.classList.remove('is-open', 'is-closing');
     s.setAttribute('aria-hidden', 'true');
     queueWallhavenAutoLoad();
-  }, 400);
+  };
+  if (reducedMotion.matches) finish();
+  else setTimeout(finish, 400);
 }
 
 /* ---------------- misc ---------------- */
@@ -1977,8 +2133,10 @@ async function refresh() {
   refreshing = true;
   paintWallhavenMore();
   toast(t('refreshing'));
+  const initialRequest = onlineRequest;
   try {
     updateCatalog(await api.refreshSources());
+    if (initialRequest !== onlineRequest || S.aiResults) return;
     if (S.scope === 'all' && S.resolution !== 'unknown') {
       if (wallpaperSearch.normalize(S.query)) await submitSearch(false, true);
       else if (filteredWallhaven()) {
@@ -2045,7 +2203,7 @@ function loadGenreFeed() {
     wallhavenNextSearchPage = previous.nextPage;
     renderSearch(false, true);
   } else {
-    loadMoreWallhaven();
+    queueWallhavenAutoLoad();
   }
 }
 
@@ -2053,17 +2211,24 @@ function paintWallhavenMore() {
   const button = $('#btn-wallhaven-more');
   const page = wallhavenMorePage();
   button.hidden = !page;
+  const toggle = $('#btn-wallhaven-auto');
+  toggle.hidden = !page && (!loadingMore || S.aiResults !== null || S.scope !== 'all');
+  toggle.textContent = t(autoLoadPaused ? 'resumeAuto' : 'pauseAuto');
+  toggle.setAttribute('aria-pressed', String(autoLoadPaused));
   button.disabled = refreshing || loadingMore;
   button.textContent = t(loadingMore ? 'loadingMore' : autoLoadFailures >= MAX_AUTO_FAILURES ? 'retryMore' : 'moreWallhaven');
   const empty = $('#empty-state span');
-  const label = t(loadingMore || (page && autoLoadFailures < MAX_AUTO_FAILURES) ? 'waitingForImages'
-    : page && autoLoadFailures >= MAX_AUTO_FAILURES ? 'loadingPaused' : 'nothing');
-  if (empty.textContent !== label) empty.textContent = label;
+  let message = S.query.trim() ? 'searchEmpty' : 'nothing';
+  if (page && autoLoadFailures >= MAX_AUTO_FAILURES) message = 'loadingPaused';
+  else if (loadingMore || (page && !autoLoadPaused)) message = 'waitingForImages';
+  if (onlineStatus) message = onlineStatus;
+  if (S.aiResults) message = aiStatus() || 'searchEmpty';
+  empty.textContent = t(message);
 }
 
 async function loadMoreWallhaven(automatic = false) {
   const page = wallhavenMorePage();
-  if (!page || loadingMore || refreshing) return;
+  if (!page || loadingMore || refreshing || (automatic && autoLoadPaused)) return;
   clearTimeout(autoLoadTimer);
   autoLoadTimer = 0;
   if (!automatic) {
@@ -2101,14 +2266,17 @@ async function loadMoreWallhaven(automatic = false) {
 
 function queueWallhavenAutoLoad() {
   if (autoLoadTimer || !canPrefetchWallhaven()) return;
-  autoLoadTimer = setTimeout(() => {
+  const timer = setTimeout(() => {
+    if (autoLoadTimer !== timer) return;
     autoLoadTimer = 0;
     if (canPrefetchWallhaven()) loadMoreWallhaven(true);
   }, Math.max(16, wallhavenAutoAfter - Date.now()));
+  autoLoadTimer = timer;
 }
 
 function canPrefetchWallhaven() {
-  return !loadingMore && !refreshing && !composingSearch && Boolean(wallhavenMorePage());
+  return !autoLoadPaused && autoLoadFailures < MAX_AUTO_FAILURES && !loadingMore && !refreshing &&
+    !composingSearch && onlineStatus !== 'searchLoading' && Boolean(wallhavenMorePage());
 }
 
 function resetOnlineSearch() {
@@ -2116,6 +2284,8 @@ function resetOnlineSearch() {
   autoLoadTimer = 0;
   autoLoadFailures = 0;
   onlineRequest++;
+  onlineStatus = '';
+  onlineMeta = null;
   onlineSearchKey = '';
   onlineItems = new Map();
   wallhavenNextSearchPage = undefined;
@@ -2130,11 +2300,7 @@ function syncSearchInput() {
   const value = $('#search').value;
   if (value !== S.query) {
     S.query = value;
-    if (S.aiResults) {
-      if (!value.trim()) exitAiResults();
-      else paintClearFilters();
-      return;
-    }
+    if (S.aiResults) exitAiResults();
     resetOnlineSearch();
     $('#grid').scrollTop = 0;
     paintClearFilters();
@@ -2161,10 +2327,17 @@ async function submitSearch(userSubmitted = true, force = false) {
   if (!force && key === onlineSearchKey) return;
   onlineSearchKey = key;
   const request = ++onlineRequest;
+  const attempted = S.sources.filter(entry => entry.configured && entry.searchable).length;
+  onlineStatus = 'searchLoading';
+  onlineMeta = null;
+  paintSearchCount();
   let result;
   try { result = await api.searchSources(query, genre, onlineFilters()); }
-  catch { result = { items: [], failed: ['online'] }; }
+  catch { result = { ok: false, items: [], failed: ['online'] }; }
   if (request !== onlineRequest) return;
+  onlineMeta = result;
+  onlineStatus = searchOutcome(result, attempted);
+  if (onlineStatus === 'searchEmpty' && S.filtered.length) onlineStatus = '';
   if (force) mergeOnlinePage({
     items: result.items,
     nextPage: result.failed.includes('wallhaven') ? wallhavenNextSearchPage : result.wallhavenNextPage
@@ -2174,9 +2347,9 @@ async function submitSearch(userSubmitted = true, force = false) {
     wallhavenNextSearchPage = result.wallhavenNextPage || null;
     renderSearch(false, true);
   }
-  if (result.failed.length) onlineSearchKey = '';
+  if (result.failed.length || result.issues?.length) onlineSearchKey = '';
   if (userSubmitted || result.failed.length) {
-    toast(`${pad(S.filtered.length)} ${t('images')}${result.failed.length ? ` / ${t('searchUnavailable')}` : ''}`);
+    toast(onlineStatus ? t(onlineStatus) : `${pad(S.filtered.length)} ${t('images')}`);
   }
 }
 async function toggleFav() {
@@ -2289,6 +2462,14 @@ function bind() {
   $('#btn-clear-filters')?.addEventListener('click', clearFilters);
   $('#btn-refresh').addEventListener('click', refresh);
   $('#btn-wallhaven-more').addEventListener('click', () => loadMoreWallhaven());
+  $('#btn-wallhaven-auto').addEventListener('click', () => {
+    autoLoadPaused = !autoLoadPaused;
+    clearTimeout(autoLoadTimer);
+    autoLoadTimer = 0;
+    if (!autoLoadPaused) autoLoadFailures = 0;
+    paintWallhavenMore();
+    queueWallhavenAutoLoad();
+  });
   $('#btn-back-to-top').addEventListener('click', backToTop);
   $('#grid').addEventListener('scroll', () => {
     paintBackToTop();
@@ -2317,13 +2498,21 @@ function bind() {
     if ($('#favorite-name-save').disabled) event.preventDefault();
   });
   $('#btn-save').addEventListener('click', saveImageAs);
+  $('#btn-export-framed').addEventListener('click', exportFramedWallpaper);
   $('#btn-source').addEventListener('click', () => {
     if (S.current && S.current.pageUrl) api.openExternal(S.current.pageUrl);
     else toast(t('noSourceLink'));
   });
   $('#btn-monitor').addEventListener('click', () => {
     if (S.busy) return;
-    if (S.lockScreen) {
+    if (targetDisconnected) {
+      const monitors = previewMonitors();
+      const next = monitors.find(m => m.id === S.monitorId) || monitors[0];
+      if (!next) return;
+      S.monitorId = next.id;
+      targetDisconnected = false;
+      S.lockScreen = false;
+    } else if (S.lockScreen) {
       S.lockScreen = false;
       if (S.style !== 'span') S.monitorId = null;
     } else {
@@ -2331,7 +2520,7 @@ function bind() {
       const position = monitors.findIndex(m => m.id === S.monitorId);
       const next = monitors.length > 1 && S.style !== 'span' ? monitors[position + 1] : null;
       if (next) S.monitorId = next.id;
-      else S.lockScreen = true;
+      else { S.monitorId = null; S.lockScreen = true; }
     }
     paintModeSelection();
     paintPreview();
@@ -2419,11 +2608,10 @@ function bind() {
     w.addEventListener('click', async () => {
       const cur = S.settings.windowMode === 'window' ? 'window' : 'immersive';
       if (w.dataset.mode === cur) { toast(t(cur === 'window' ? 'window' : 'immersive')); return; }
-      paintModeWords();
       try {
         const r = await api.setWindowMode(w.dataset.mode);
         if (r && r.mode) S.settings.windowMode = r.mode;
-      } catch (e) { /* this renderer is destroyed during rebuild */ }
+      } catch (e) { toast(t('failedLabel')); }
     }));
 
   document.addEventListener('keydown', e => {
@@ -2454,6 +2642,7 @@ function bind() {
       return;
     }
     if (e.key === 'Enter') {
+      if (e.repeat && (typing || detailOpen)) { e.preventDefault(); return; }
       if (detailOpen && e.target instanceof HTMLButtonElement && $('#detail').contains(e.target)) return;
       if (detailOpen) applyCurrent();
       else if (typing) {
@@ -2507,7 +2696,7 @@ function bindApiEvents() {
   });
   api.on('wallpaper:applyProgress', stage => {
     const key = { download: 'downloadingWallpaper', prepare: 'preparingWallpaper', compose: 'composeWallpaper', write: 'applying', lock: 'applyLock' }[stage];
-    if (S.busy && key) $('#receipt').textContent = t(key);
+    if (applyingPreview && applyingPreview === S.previewImage && key) $('#receipt').textContent = t(key);
   });
   api.on('wallhaven:updated', updateWallhavenIndex);
   api.on('bootstrap:ready', d => {
@@ -2531,20 +2720,20 @@ function bindApiEvents() {
     S.status = status;
     if (status.ok && Array.isArray(status.monitors)) {
       const active = status.monitors.filter(m => m.active && m.width > 0 && m.height > 0);
-      if (active.length) {
-        const sameLayout = active.length === S.monitors.length && active.every((monitor, index) => {
-          const previous = S.monitors[index];
-          return ['id', 'index', 'x', 'y', 'width', 'height'].every(key => monitor[key] === previous[key]);
-        });
-        S.monitors = active;
-        const primary = active.find(m => m.x === 0 && m.y === 0) || active[0];
-        const stageChanged = primary ? updateStageAspect(primary.width / primary.height) : false;
-        if (!active.some(m => m.id === S.monitorId)) S.monitorId = null;
-        if (stageChanged) layout();
-        if (!sameLayout || stageChanged) {
-          paintSide();
-          paintPreview();
-        }
+      const sameLayout = active.length === S.monitors.length && active.every((monitor, index) => {
+        const previous = S.monitors[index];
+        return ['id', 'index', 'x', 'y', 'width', 'height'].every(key => monitor[key] === previous[key]);
+      });
+      S.monitors = active;
+      const primary = active.find(m => m.x === 0 && m.y === 0) || active[0];
+      const stageChanged = primary ? updateStageAspect(primary.width / primary.height) : false;
+      if (S.monitorId != null && !active.some(m => m.id === S.monitorId)) targetDisconnected = true;
+      if (stageChanged) layout();
+      if (!sameLayout || stageChanged) {
+        cancelPreviewGesture();
+        paintModeSelection();
+        paintSide();
+        paintPreview();
       }
     }
     paintEngineStatus();
