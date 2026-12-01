@@ -13,6 +13,7 @@ const providers = require('./core/providers');
 const wallpaper = require('./core/wallpaper');
 const { createDesktop } = require('./core/desktop');
 const { createBackup } = require('./core/backup');
+const { exportImage } = require('./core/image-export');
 const { createMotion } = require('./core/motion');
 const aiSearch = require('./core/ai-search');
 const { download } = require('./core/fetch');
@@ -295,7 +296,7 @@ async function findImageSource(item, progress) {
       source = p;
     } else {
       const hash = crypto.createHash('sha1').update(url).digest('hex').slice(0, 18);
-      const ext = item.ext || extFor(url);
+      const ext = /^\.(?:jpe?g|png|webp|bmp|gif|avif)$/i.test(item.ext) ? item.ext : extFor(url);
       const dest = path.join(CACHE, hash + ext);
       if (!fs.existsSync(dest)) {
         progress?.('download');
@@ -411,8 +412,7 @@ async function pruneCaches(maxAgeMs = CACHE_TTL_MS) {
     }
   }
   // Only prune data/desktop/images when we have confirmed active monitor wallpapers
-  // (or on explicit manual clear where pinned still protects lastWallpaper/undo/profiles).
-  if (activeDesktop || maxAgeMs === 0) {
+  if (activeDesktop) {
     removed += desktop.pruneImages({ maxAgeMs, activeDesktop }).removed;
   }
   return Object.assign({ ok: true, removed }, cacheStats(activeDesktop));
@@ -451,11 +451,16 @@ async function applyItem(item, opts = {}) {
   if (opts.lockScreen === true) return result;
   motion.stop(style === 'span' ? null : opts.monitorId);
 
-  store.pushHistory(item);
-  store.setSettings({ style, lastWallpaper: item.id });
+  let history;
+  try {
+    store.pushHistory(item, { style });
+    history = { ok: true };
+  } catch (error) { history = { ok: false, error: error.message }; }
   lastAppliedId = item.id;
-  notifyDesktopChanged(result);
-  return { ok: true, item, style, targetCount: result.targetCount };
+  let notificationError;
+  try { notifyDesktopChanged(result); }
+  catch (error) { notificationError = error.message; }
+  return { ok: true, item, style, targetCount: result.targetCount, history, notificationError };
 }
 
 async function runDesktopAction(action) {
@@ -464,7 +469,8 @@ async function runDesktopAction(action) {
   try {
     const result = await action();
     if (result?.ok) notifyDesktopChanged(result);
-    return result && { ok: result.ok, error: result.error, undoAvailable: Boolean(store.state.desktop.undo) };
+    return result && { ok: result.ok, error: result.error, code: result.code, rollback: result.rollback,
+      observations: result.observations, undoAvailable: Boolean(store.state.desktop.undo) };
   } catch (error) {
     return { ok: false, error: error.message, undoAvailable: Boolean(store.state.desktop.undo) };
   } finally { applying = false; }
@@ -504,7 +510,7 @@ async function step(delta) {
   const at = items.findIndex(i => i.id === lastAppliedId);
   const next = ((at < 0 ? 0 : at + delta) + items.length) % items.length;
   applying = true;
-  try { await applyItem(items[next]); } finally { applying = false; }
+  try { await applyItem(items[next], { monitorId: null }); } finally { applying = false; }
 }
 
 async function favoriteCurrent() {
@@ -725,22 +731,25 @@ ipcMain.handle('backup:import', () => transferBackup(async () => {
   return { ok: true, ...await backup.importFrom(chosen.filePaths[0]) };
 }));
 
-ipcMain.handle('item:saveAs', async (_e, item) => {
-  let src;
-  try { ({ source: src } = await normalizeImage(await findImageSource(item))); }
-  catch (e) { return { ok: false, error: String(e.message || e) }; }
-  const ext = path.extname(src) || '.jpg';
-  const safe = String(item.title || 'wallpaper').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
-  let defaultPath = safe + ext;
-  try { defaultPath = path.join(app.getPath('pictures'), safe + ext); } catch (e) { /* fallback */ }
-  const r = await dialog.showSaveDialog(win, {
-    defaultPath,
-    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'bmp'] }]
-  });
-  if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-  fs.copyFileSync(src, r.filePath);
-  return { ok: true, path: r.filePath, bytes: fs.statSync(r.filePath).size };
-});
+async function saveImage(item, framing) {
+  try {
+    const original = !framing && item.originalUrl && item.originalUrl !== item.fullUrl
+      ? { ...item, fullUrl: item.originalUrl, ext: undefined } : item;
+    const { source } = await findImageSource(original);
+    return await exportImage({ item, source,
+      choose: async (filename, extension) => {
+        const result = await dialog.showSaveDialog(win, {
+          defaultPath: path.join(app.getPath('pictures'), filename),
+          filters: [{ name: 'Images', extensions: [extension] }]
+        });
+        return !result.canceled && result.filePath;
+      },
+      compose: framing && (output => desktop.exportFramed(item, framing, output))
+    });
+  } catch (error) { return { ok: false, code: error.code, error: error.message }; }
+}
+ipcMain.handle('item:saveAs', (_event, item) => saveImage(item));
+ipcMain.handle('wallpaper:export-framed', (_event, payload) => saveImage(payload.item, payload));
 
 ipcMain.handle('item:favorite', (_e, item) => store.toggleFavorite(item));
 ipcMain.handle('item:renameFavorite', (_e, { id, name }) => store.renameFavorite(id, name));
@@ -1060,7 +1069,7 @@ if (!gotLock) {
             try {
               if (!items.length) await loadSources();
               const item = items.find(i => i.source === 'bing') || items[0];
-              const r = item ? await applyItem(item, { style: 'fill' }) : { ok: false, error: 'no items' };
+              const r = item ? await applyItem(item, { style: 'fill', monitorId: null }) : { ok: false, error: 'no items' };
               fs.writeFileSync(path.join(DATA, 'selfcheck-receipt.json'), JSON.stringify(r, null, 2));
               console.log('[selfcheck] apply ok=' + r.ok + ' ' + (r.error || ''));
             } catch (e) {

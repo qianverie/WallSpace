@@ -68,16 +68,20 @@ public static class DesktopMonitors {
     var dw = (IDesktopWallpaper)new DesktopWallpaperClass();
     try {
       uint count;
-      if (dw.GetMonitorDevicePathCount(out count) != 0) return new Monitor[0];
+      if (dw.GetMonitorDevicePathCount(out count) != 0)
+        throw new InvalidOperationException("Cannot enumerate wallpaper displays.");
       var monitors = new System.Collections.Generic.List<Monitor>();
       for (uint index = 0; index < count; index++) {
         IntPtr pointer;
-        if (dw.GetMonitorDevicePathAt(index, out pointer) != 0) continue;
+        if (dw.GetMonitorDevicePathAt(index, out pointer) != 0)
+          throw new InvalidOperationException("Cannot identify wallpaper display.");
         string id;
         try { id = Marshal.PtrToStringUni(pointer); }
         finally { Marshal.FreeCoTaskMem(pointer); }
+        if (String.IsNullOrWhiteSpace(id)) throw new InvalidOperationException("Missing monitor ID.");
         WspNative.RECT bounds;
         int result = dw.GetMonitorRECT(id, out bounds);
+        Marshal.ThrowExceptionForHR(result);
         var monitor = new Monitor {
           Index = index, Id = id, Bounds = bounds,
           Active = result == 0 && bounds.Right > bounds.Left && bounds.Bottom > bounds.Top
@@ -110,9 +114,15 @@ public static class DesktopMonitors {
     } finally { Marshal.ReleaseComObject(dw); }
   }
 
-  public static void Write(string id, string path) {
+  public static void Write(string id, string previous, string path) {
     var dw = (IDesktopWallpaper)new DesktopWallpaperClass();
     try {
+      WspNative.RECT rect;
+      if (String.IsNullOrWhiteSpace(id) || dw.GetMonitorRECT(id, out rect) != 0 ||
+          rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+        throw new InvalidOperationException("Selected display is disconnected.");
+      if (!String.Equals(ReadPath(dw, id), previous, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("Wallpaper changed before write.");
       Marshal.ThrowExceptionForHR(dw.SetWallpaper(id, path));
       if (!String.Equals(ReadPath(dw, id), path, StringComparison.OrdinalIgnoreCase))
         throw new InvalidOperationException("Windows wallpaper read-back did not match the requested file.");
@@ -257,57 +267,42 @@ public static class DesktopMonitors {
         }
         'batch' {
           $planData = Read-Plan $Plan
-          $before = Get-Desktop
-          if (($before.flags -band 6) -ne 0) { throw 'Windows slideshow or remote-session wallpaper is active' }
-          $changed = $before.position -ne $planData.before.position -or $before.color -ne $planData.before.color -or
-            $before.monitors.Count -ne $planData.before.monitors.Count
-          foreach ($expected in $planData.before.monitors) {
-            $actual = $before.monitors | Where-Object { $_.id -eq $expected.id }
-            if (-not $actual -or $actual.wallpaper -ne $expected.wallpaper -or $actual.x -ne $expected.x -or
-                $actual.y -ne $expected.y -or $actual.width -ne $expected.width -or $actual.height -ne $expected.height) {
-              $changed = $true
-              break
+          $expected = $planData.before
+          function Assert-Desktop {
+            $actual = Get-Desktop
+            if (($actual.flags -band 6) -ne 0 -or $actual.position -ne $expected.position -or
+                $actual.color -ne $expected.color -or $actual.monitors.Count -ne $expected.monitors.Count) {
+              throw 'Desktop settings or display layout changed'
             }
-          }
-          if ($changed) {
-            return @{ ok = $false; code = 'DESKTOP_CHANGED'; error = 'Desktop settings changed before application' }
-          }
-          foreach ($change in $planData.changes) {
-            if ($change.wallpaper -and -not (Test-Path -LiteralPath $change.wallpaper -PathType Leaf)) {
-              throw 'Wallpaper file is no longer available'
+            foreach ($monitor in $expected.monitors) {
+              $matchesById = @($actual.monitors | Where-Object { $_.id -ceq $monitor.id })
+              if (-not $monitor.id -or $matchesById.Count -ne 1) { throw 'Display identity changed' }
+              $m = $matchesById[0]
+              if ($m.wallpaper -ne $monitor.wallpaper -or $m.x -ne $monitor.x -or $m.y -ne $monitor.y -or
+                  $m.width -ne $monitor.width -or $m.height -ne $monitor.height) { throw 'Desktop changed' }
             }
+            return $actual
           }
-          $attempted = @()
           try {
-            if ($before.position -ne $planData.position) { [DesktopMonitors]::SetPosition($planData.position) }
             foreach ($change in $planData.changes) {
-              $attempted += $change.id
-              [DesktopMonitors]::Write($change.id, $change.wallpaper)
-            }
-            $after = Get-Desktop
-            if ($after.position -ne $planData.position -or $after.monitors.Count -ne $before.monitors.Count) {
-              throw 'Windows wallpaper position or display layout changed during application'
-            }
-            foreach ($monitor in $before.monitors) {
-              $change = $planData.changes | Where-Object { $_.id -eq $monitor.id }
-              $expectedPath = if ($change) { $change.wallpaper } else { $monitor.wallpaper }
-              $actual = $after.monitors | Where-Object { $_.id -eq $monitor.id }
-              if (-not $actual -or $actual.wallpaper -ne $expectedPath -or $actual.x -ne $monitor.x -or
-                  $actual.y -ne $monitor.y -or $actual.width -ne $monitor.width -or $actual.height -ne $monitor.height) {
-                throw 'Wallpaper verification failed'
+              $target = @($expected.monitors | Where-Object { $_.id -ceq $change.id })
+              if ($target.Count -ne 1 -or -not $change.id) { throw 'Invalid target display' }
+              if ($change.wallpaper -and -not (Test-Path -LiteralPath $change.wallpaper -PathType Leaf)) {
+                throw 'Wallpaper file is no longer available'
               }
+              $null = Assert-Desktop
+              [DesktopMonitors]::Write($target[0].id, $target[0].wallpaper, $change.wallpaper)
+              $target[0].wallpaper = $change.wallpaper
             }
-            return @{ ok = $true; desktop = $after }
+            if ($expected.position -ne $planData.position) {
+              $null = Assert-Desktop
+              [DesktopMonitors]::SetPosition($planData.position)
+              $expected.position = $planData.position
+            }
+            return @{ ok = $true; desktop = (Assert-Desktop) }
           } catch {
-            $failure = $_.Exception.Message
-            $rollback = $true
-            foreach ($monitor in $before.monitors) {
-              if ($monitor.id -notin $attempted) { continue }
-              try { [DesktopMonitors]::Write($monitor.id, $monitor.wallpaper) } catch { $rollback = $false }
-            }
-            try { if ($before.position -ne $planData.position) { [DesktopMonitors]::SetPosition($before.position) } }
-            catch { $rollback = $false }
-            return @{ ok = $false; error = $failure; rollback = $rollback }
+            # The caller owns recovery, including when this process exits without a receipt.
+            return @{ ok = $false; code = 'DESKTOP_CHANGED'; error = $_.Exception.Message }
           }
         }
         'status' {

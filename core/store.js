@@ -3,6 +3,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { cleanState, salvage } = require('./state-recovery');
 
 const DEFAULTS = {
   favorites: [],
@@ -36,41 +38,66 @@ class Store {
   }
 
   _load() {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return Object.assign({}, structuredClone(DEFAULTS), parsed, {
-        settings: Object.assign({}, DEFAULTS.settings, parsed.settings || {}),
-        credentials: Object.assign({}, DEFAULTS.credentials, parsed.credentials || {}),
-        desktop: Object.assign({}, DEFAULTS.desktop, parsed.desktop || {})
-      });
-    } catch (e) {
-      return structuredClone(DEFAULTS);
+    let raw;
+    try { raw = fs.readFileSync(this.file); }
+    catch (error) {
+      if (error.code === 'ENOENT') return structuredClone(DEFAULTS);
+      throw error;
     }
+    const source = raw.toString('utf8').replace(/^\uFEFF/, '');
+    let parsed, malformed = false;
+    try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); }
+    catch { malformed = true; parsed = salvage(source); }
+    const { state, damaged } = cleanState(parsed, DEFAULTS);
+    if (malformed || damaged) {
+      this.original = raw;
+      try { this.backupOriginal(); }
+      catch { /* Keep recovered data readable; every save retries backup first. */ }
+    }
+    return state;
+  }
+
+  backupOriginal() {
+    if (!this.original) return;
+    const backup = this.file + '.corrupt-' + randomUUID() + '.bak';
+    const temp = backup + '.tmp';
+    try {
+      fs.writeFileSync(temp, this.original, { flag: 'wx', mode: 0o600, flush: true });
+      fs.renameSync(temp, backup);
+      this.original = null;
+    } finally { fs.rmSync(temp, { force: true }); }
   }
 
   save() {
-    const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tmp, this.file);
+    this.backupOriginal();
+    const tmp = this.file + '.' + randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), { flag: 'wx', mode: 0o600, flush: true });
+      fs.renameSync(tmp, this.file);
+    } finally { fs.rmSync(tmp, { force: true }); }
+  }
+
+  update(patch) {
+    const previous = this.state;
+    this.state = { ...previous, ...patch };
+    try { this.save(); }
+    catch (error) { this.state = previous; throw error; }
   }
 
   snapshot() { return structuredClone(this.state); }
 
   setSettings(patch) {
-    Object.assign(this.state.settings, patch || {});
-    this.save();
+    this.update({ settings: { ...this.state.settings, ...patch } });
     return this.state.settings;
   }
 
   setCredentials(patch) {
-    Object.assign(this.state.credentials, patch || {});
-    this.save();
+    this.update({ credentials: { ...this.state.credentials, ...patch } });
     return { ok: true };
   }
 
   setFolders(list) {
-    this.state.customFolders = Array.isArray(list) ? list : [];
-    this.save();
+    this.update({ customFolders: Array.isArray(list) ? list : [] });
   }
 
   setDesktop(patch) {
@@ -110,9 +137,8 @@ class Store {
 
   toggleFavorite(item) {
     const i = this.state.favorites.findIndex(f => f.id === item.id);
-    if (i >= 0) this.state.favorites.splice(i, 1);
-    else this.state.favorites.unshift(pick(item));
-    this.save();
+    const favorites = i >= 0 ? this.state.favorites.filter((_, index) => index !== i) : [pick(item), ...this.state.favorites];
+    this.update({ favorites });
     return { favorited: i < 0, favorites: this.state.favorites };
   }
 
@@ -136,11 +162,10 @@ class Store {
 
   favorites() { return this.state.favorites; }
 
-  pushHistory(item) {
-    this.state.history = [Object.assign({ at: Date.now() }, pick(item))]
+  pushHistory(item, settings = {}) {
+    const history = [Object.assign({ at: Date.now() }, pick(item))]
       .concat(this.state.history.filter(h => h.id !== item.id)).slice(0, 60);
-    this.state.settings.lastWallpaper = item.id;
-    this.save();
+    this.update({ history, settings: { ...this.state.settings, ...settings, lastWallpaper: item.id } });
     return this.state.history;
   }
 }
@@ -150,7 +175,7 @@ function pick(i) {
     id: i.id, source: i.source, title: i.title, author: i.author,
     sourceLabel: i.sourceLabel, description: i.description, license: i.license, tone: i.tone,
     tags: i.tags, tagsCn: i.tagsCn, genres: i.genres, medium: i.medium, date: i.date, stats: i.stats,
-    thumbUrl: i.thumbUrl, fullUrl: i.fullUrl, localPath: i.localPath,
+    thumbUrl: i.thumbUrl, fullUrl: i.fullUrl, originalUrl: i.originalUrl, localPath: i.localPath,
     pageUrl: i.pageUrl, width: i.width, height: i.height, ratio: i.ratio,
     sizeFromThumb: i.sizeFromThumb, ext: i.ext
   };

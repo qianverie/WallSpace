@@ -26,7 +26,7 @@ function touchFile(file) {
 
 function sameDesktop(a, b) {
   return a.position === b.position && a.color === b.color && topologyKey(a.monitors) === topologyKey(b.monitors) &&
-    a.monitors.every(m => samePath(m.wallpaper, b.monitors.find(n => n.id === m.id)?.wallpaper));
+    a.monitors.every(m => b.monitors.some(n => n.id === m.id && samePath(m.wallpaper, n.wallpaper)));
 }
 
 function validateFraming(framing = DEFAULT_FRAMING) {
@@ -44,9 +44,44 @@ function placementFor(image, bounds, style, framing, viewport) {
   return imagePlacement(image, bounds, style, framing, frame);
 }
 
+function displayError() {
+  return Object.assign(new Error('所选显示器或布局已改变，请重新选择显示器。'), { code: 'DESKTOP_CHANGED' });
+}
+
+function selectTargets(before, options) {
+  const id = options.monitorId;
+  const monitors = before.monitors;
+  if (options.topology != null && (!Array.isArray(options.topology) ||
+      options.topology.some(m => typeof m?.id !== 'string') ||
+      topologyKey(options.topology) !== topologyKey(monitors))) throw displayError();
+  if (id === null) return monitors;
+  const monitor = monitors.find(m => m.id === id);
+  if (!monitor || options.style === 'span') throw displayError();
+  return [monitor];
+}
+
+function frameJob(image, monitor, bounds, options, framing) {
+  const p = placementFor(image, bounds, options.style, framing, options.viewport);
+  return { source: image.source, width: monitor.width, height: monitor.height, color: 0,
+    x: p.x - monitor.x, y: p.y - monitor.y, imageWidth: p.width, imageHeight: p.height, tile: p.tile };
+}
+
 function createDesktop({ directory, store, engine, decode, prepareImage }) {
   const images = path.join(directory, 'images');
   const managedImage = file => samePath(path.dirname(file), images);
+
+  let busy = false;
+  function exclusive(action) {
+    return async (...args) => {
+      if (busy) return { ok: false, code: 'DESKTOP_BUSY', error: '另一个桌面操作正在进行。' };
+      busy = true;
+      try { return await action(...args); }
+      catch (error) {
+        if (error.code === 'DESKTOP_CHANGED') return { ok: false, code: error.code, error: error.message };
+        throw error;
+      } finally { busy = false; }
+    };
+  }
 
   async function runPlan(action, plan) {
     fs.mkdirSync(directory, { recursive: true });
@@ -60,6 +95,12 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   async function read() {
     const result = await engine.run('desktop');
     if (!result.ok) throw new Error(result.error);
+    const monitors = result.desktop?.monitors;
+    if (!Array.isArray(monitors) || !monitors.length ||
+        monitors.some(m => !m || m.active === false || typeof m.id !== 'string' || !m.id.trim() ||
+          ![m.x, m.y, m.width, m.height].every(Number.isSafeInteger) || m.width <= 0 || m.height <= 0 ||
+          typeof m.wallpaper !== 'string') ||
+        new Set(monitors.map(m => m.id.toLowerCase())).size !== monitors.length) throw displayError();
     return result.desktop;
   }
 
@@ -86,7 +127,54 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     return monitor.backup;
   }
 
-  async function change(before, position, changes) {
+  async function batch(before, position, changes) {
+    try { return await runPlan('batch', { before, position, changes }); }
+    catch (error) { return { ok: false, error: error.message }; }
+  }
+
+  // Only operation-private wallpaper paths prove ownership. A profile or an
+  // undo can point at a file independently chosen by the user.
+  async function recover(prior, after, changes, owned) {
+    const observations = [];
+    const inspect = () => read().catch(() => null);
+    let current = await inspect();
+    if (prior.position !== after.position && current && sameDesktop(current, after) && owned && changes.length) {
+      await batch(current, prior.position, []);
+    }
+    for (const change of changes) {
+      current = await inspect();
+      const observed = current?.monitors.find(m => m.id === change.id);
+      const original = prior.monitors.find(m => m.id === change.id);
+      const row = { id: change.id, before: original.wallpaper, expected: change.wallpaper,
+        current: observed?.wallpaper ?? null, status: 'unverified' };
+      observations.push(row);
+      if (!observed) continue;
+      if (samePath(observed.wallpaper, original.wallpaper)) { row.status = 'original'; continue; }
+      if (!samePath(observed.wallpaper, change.wallpaper)) { row.status = 'external'; continue; }
+      if (!owned) continue;
+      const restore = originalOrBackup(original);
+      await batch(current, current.position, [{ id: change.id, wallpaper: restore }]);
+      const checked = (await inspect())?.monitors.find(m => m.id === change.id);
+      row.current = checked?.wallpaper ?? null;
+      if (checked && samePath(checked.wallpaper, restore)) row.status = 'restored';
+      else if (checked && !samePath(checked.wallpaper, change.wallpaper)) row.status = 'external';
+    }
+    current = await inspect();
+    for (const row of observations) {
+      const final = current?.monitors.find(m => m.id === row.id);
+      if (!final) row.status = 'unverified';
+      else if (!samePath(final.wallpaper, row.current)) {
+        if (samePath(final.wallpaper, row.before)) row.status = 'original';
+        else row.status = samePath(final.wallpaper, row.expected) ? 'unverified' : 'external';
+      }
+      row.current = final?.wallpaper ?? null;
+    }
+    const complete = current?.position === prior.position && observations.every(row => row.status !== 'unverified');
+    const rollback = complete && observations.every(row => row.status !== 'external');
+    return { rollback, complete, observations, current };
+  }
+
+  async function change(before, position, changes, owned = false) {
     changes = changes.filter(change => !samePath(change.wallpaper, before.monitors.find(m => m.id === change.id).wallpaper));
     if (!changes.length && before.position === position) return { ok: true, desktop: before };
     const existingUndo = store.state.desktop.undo;
@@ -96,24 +184,24 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     }) };
     const prior = backup(before, new Set(changes.map(m => m.id)));
     store.setDesktop({ undo: { before: prior, after, ids: changes.map(m => m.id) } });
-    let result;
-    try { result = await runPlan('batch', { before, position, changes }); }
-    catch (error) { result = { ok: false, error: error.message }; }
-    if (result.code === 'DESKTOP_CHANGED') {
-      // The engine rejected the plan before writing any desktop settings.
-      store.setDesktop({ undo: existingUndo });
-    } else if (!result.ok) {
-      const current = await read().catch(() => null);
-      if (current && sameDesktop(current, before)) {
-        store.setDesktop({ undo: existingUndo });
-      } else if (result.rollback === false && current && topologyKey(current.monitors) === topologyKey(before.monitors) &&
-          [before.position, position].includes(current.position) && current.color === before.color &&
-          current.monitors.every(m => [before, after].some(snapshot =>
-            samePath(m.wallpaper, snapshot.monitors.find(entry => entry.id === m.id)?.wallpaper)))) {
-        store.setDesktop({ undo: { ...store.state.desktop.undo, after: current } });
+    const result = await batch(before, position, changes);
+    if (result.ok) return result;
+    if (result.quiet === false) return { ...result, rollback: false };
+    const { rollback, complete, observations, current } = await recover(prior, after, changes, owned);
+    if (complete) store.setDesktop({ undo: existingUndo });
+    else if (owned && current) {
+      const remaining = observations.filter(row => row.status === 'unverified' &&
+        current.monitors.some(m => m.id === row.id && samePath(m.wallpaper, row.expected)));
+      if (remaining.length) {
+        const ids = remaining.map(row => row.id);
+        const beforeRetry = { ...current, monitors: current.monitors.map(m => ids.includes(m.id)
+          ? prior.monitors.find(old => old.id === m.id) : m) };
+        store.setDesktop({ undo: { before: beforeRetry, after: current, ids } });
       }
     }
-    return result;
+    return { ...result, rollback, observations, position: {
+      before: prior.position, expected: after.position, current: current?.position ?? null
+    } };
   }
 
   async function apply(item, options) {
@@ -122,12 +210,8 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     const framing = validateFraming(options.framing || DEFAULT_FRAMING);
     const before = await read();
     if (before.flags & 6) throw new Error('Windows slideshow or remote-session wallpaper is active');
-    const selected = style === 'span' ? null : options.monitorId;
-    const targets = selected ? before.monitors.filter(m => m.id === selected) : before.monitors;
-    if (!targets.length) return { ok: false, code: 'DESKTOP_CHANGED', error: 'The selected display is no longer connected' };
-    if (options.topology && topologyKey(options.topology) !== topologyKey(before.monitors)) {
-      return { ok: false, code: 'DESKTOP_CHANGED', error: 'Display layout changed. Review the preview and try again.' };
-    }
+    const targets = selectTargets(before, options);
+    const selected = options.monitorId;
     const image = await prepareImage(item, options.progress);
     const { source } = image;
     options.progress?.('compose');
@@ -137,26 +221,15 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     const position = normalizePosition ? 4 : before.position;
     const jobs = [];
     const changes = [];
-    const fingerprints = new Map();
     fs.mkdirSync(images, { recursive: true });
-
-    async function add(monitor, file, placement, color) {
-      if (file && !fingerprints.has(file)) {
-        fingerprints.set(file, createHash('sha256').update(await fs.promises.readFile(file)).digest('hex'));
-      }
-      const job = {
-        width: monitor.width, height: monitor.height, x: placement.x - monitor.x, y: placement.y - monitor.y,
-        imageWidth: placement.width, imageHeight: placement.height, tile: placement.tile, color
-      };
-      const output = path.join(images, 'frame-' + keyOf([fingerprints.get(file), job]) + '.png');
-      if (fs.existsSync(output)) touchFile(output);
-      else if (!jobs.some(j => j.output === output)) jobs.push({ ...job, source: file, output });
+    function add(monitor, job) {
+      const output = path.join(images, 'frame-' + randomUUID() + '.png');
+      jobs.push({ ...job, output });
       changes.push({ id: monitor.id, wallpaper: output });
     }
 
     for (const monitor of targets) {
-      const bounds = span ? allBounds : monitor;
-      await add(monitor, source, placementFor(image, bounds, style, framing, options.viewport), 0);
+      add(monitor, frameJob(image, monitor, span ? allBounds : monitor, options, framing));
     }
     if (selected && normalizePosition) {
       for (const monitor of before.monitors.filter(m => m.id !== selected)) {
@@ -164,7 +237,9 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
         const placement = old
           ? imagePlacement(await decode(old), allBounds, WINDOWS_STYLES[before.position], DEFAULT_FRAMING)
           : { x: monitor.x, y: monitor.y, width: 1, height: 1, tile: false };
-        await add(monitor, old, placement, before.color);
+        add(monitor, { source: old, width: monitor.width, height: monitor.height, color: before.color,
+          x: placement.x - monitor.x, y: placement.y - monitor.y, imageWidth: placement.width,
+          imageHeight: placement.height, tile: placement.tile });
       }
     }
     if (jobs.length) {
@@ -178,11 +253,25 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       }
     }
     options.progress?.('write');
-    const result = await change(before, position, changes);
+    if (!sameDesktop(before, await read())) throw displayError();
+    const result = await change(before, position, changes, true);
     return { ...result, source, targetCount: targets.length };
   }
 
+  async function exportFramed(item, options, output) {
+    if (!WINDOWS_STYLES.includes(options.style)) throw new Error('Unknown wallpaper style');
+    const before = await read();
+    const targets = selectTargets(before, options);
+    const preview = targets.find(m => m.id === options.previewDisplayId);
+    if (!preview) throw displayError();
+    const image = await prepareImage(item);
+    const bounds = options.style === 'span' ? monitorBounds(before.monitors) : preview;
+    const job = frameJob(image, preview, bounds, options, validateFraming(options.framing || DEFAULT_FRAMING));
+    return runPlan('compose', { jobs: [{ ...job, output }] });
+  }
+
   async function applyLockScreen(item, options) {
+    if (options.monitorId !== null) throw displayError();
     const { width, height } = options;
     const style = options.style === 'span' ? 'fill' : options.style;
     if (!WINDOWS_STYLES.includes(style)) throw new Error('Unknown wallpaper style');
@@ -280,7 +369,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   function pruneImages({ maxAgeMs = 0, activeDesktop = null } = {}) {
-    if (!fs.existsSync(images)) return { removed: 0, freedBytes: 0 };
+    if (busy || !activeDesktop || !fs.existsSync(images)) return { removed: 0, freedBytes: 0 };
     const pinned = pinnedFiles(activeDesktop);
     const now = Date.now();
     let removed = 0, freedBytes = 0;
@@ -314,7 +403,11 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     return { bytes, count };
   }
 
-  return { read, apply, applyLockScreen, undo, saveProfile, restoreProfile, resolveWallpaper: originalOrBackup, pinnedFiles, pruneImages, reclaimableImageStats };
+  return {
+    read, apply: exclusive(apply), exportFramed, applyLockScreen: exclusive(applyLockScreen),
+    undo: exclusive(undo), saveProfile: exclusive(saveProfile), restoreProfile: exclusive(restoreProfile),
+    resolveWallpaper: originalOrBackup, pinnedFiles, pruneImages, reclaimableImageStats
+  };
 }
 
 module.exports = { createDesktop, topologyKey, matchDisplayLayout };

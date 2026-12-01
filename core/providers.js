@@ -373,7 +373,7 @@ async function unsplash(cred, query, _genre, { signal } = {}) {
     title: i.alt_description || i.description || 'Untitled', author: (i.user && i.user.name) || 'Unknown',
     description: i.description || '', tags: (i.tags || []).map(t => t.title || t).slice(0, 8), tagsCn: [],
     width: i.width, height: i.height, ratio: ratioOf(i.width, i.height), tone: null,
-    thumbUrl: i.urls.small, fullUrl: i.urls.regular,
+    thumbUrl: i.urls.small, fullUrl: i.urls.regular, originalUrl: i.urls.raw || i.urls.full,
     pageUrl: i.links.html, license: 'Unsplash License', date: (i.created_at || '').slice(0, 10)
   }));
 }
@@ -387,7 +387,7 @@ async function pexels(cred, query, _genre, { signal } = {}) {
     title: i.alt || `Photograph ${i.id}`, author: i.photographer || 'Unknown', description: '',
     tags: (i.alt || '').toLowerCase().split(/\s+/).slice(0, 8), tagsCn: [],
     width: i.width, height: i.height, ratio: ratioOf(i.width, i.height), tone: null,
-    thumbUrl: i.src.medium, fullUrl: i.src.large2x || i.src.original,
+    thumbUrl: i.src.medium, fullUrl: i.src.large2x || i.src.original, originalUrl: i.src.original,
     pageUrl: i.url, license: 'Pexels License', date: ''
   }));
 }

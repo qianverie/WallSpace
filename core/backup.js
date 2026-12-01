@@ -127,6 +127,7 @@ function createBackup({ store, desktop, imageDirectory }) {
       if (item.localPath) {
         favorite.asset = await collect(item.localPath);
         delete favorite.fullUrl;
+        delete favorite.originalUrl;
         delete favorite.thumbUrl;
         delete favorite.pageUrl;
         delete favorite.description;
@@ -186,8 +187,10 @@ function createBackup({ store, desktop, imageDirectory }) {
         favorite.localPath = resolveAsset(item.asset);
         favorite.thumbUrl = favorite.fullUrl = 'wsp://local/' + encodeURIComponent(favorite.localPath);
         delete favorite.pageUrl;
+        delete favorite.originalUrl;
       } else {
         check(validHttps(favorite.fullUrl));
+        if (!validHttps(favorite.originalUrl)) delete favorite.originalUrl;
         if (!validHttps(favorite.thumbUrl)) favorite.thumbUrl = favorite.fullUrl;
         if (!validHttps(favorite.pageUrl)) delete favorite.pageUrl;
       }
@@ -225,4 +228,4 @@ function createBackup({ store, desktop, imageDirectory }) {
   return { exportTo, importFrom };
 }
 
-module.exports = { createBackup };
+module.exports = { createBackup, imageExtension };
