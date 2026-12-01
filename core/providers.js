@@ -12,7 +12,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { json } = require('./fetch');
+const { json, deadline, within, searchStatus } = require('./fetch');
 
 const GH_API = 'https://api.github.com';
 const GH_OWNER = 'DenverCoder1';
@@ -60,6 +60,7 @@ async function retry(fn, times = 2, gap = 300) {
   for (let i = 0; i <= times; i++) {
     try { return await fn(); }
     catch (e) {
+      if (e.code === 'COOLDOWN') throw e;
       last = e;
       if (i < times) await new Promise(r => setTimeout(r, gap * (i + 1)));
     }
@@ -337,7 +338,7 @@ function readIndex(cacheDir, file) {
   } catch { return null; }
 }
 
-async function commonsCollection(cacheDir, request = json) {
+async function commonsCollection(cacheDir, request = json, signal) {
   const cached = readIndex(cacheDir, COMMONS_CACHE);
   if (cached && Date.now() - cached.at < 24 * 60 * 60 * 1000) return cached.data;
   const params = new URLSearchParams({
@@ -346,7 +347,7 @@ async function commonsCollection(cacheDir, request = json) {
     gcmtype: 'file', gcmlimit: '40', prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata',
     iiurlwidth: '500', iiextmetadatafilter: 'Artist|LicenseShortName|ImageDescription'
   });
-  const fetchIndex = () => request(`${COMMONS}/w/api.php?${params}`, { timeout: 8000 });
+  const fetchIndex = () => request(`${COMMONS}/w/api.php?${params}`, { timeout: 8000, signal });
   const response = await fetchIndex().catch(async error => {
     if (signal?.aborted || error.code !== 'ECONNRESET') throw error;
     await new Promise(resolve => setTimeout(resolve, 300));
@@ -546,7 +547,7 @@ async function loadAll({ cacheDir, credentials = {}, folders, onWallhaven }) {
       const cached = readIndex(cacheDir, source.cache);
       const items = cached?.data || [];
       return sourceRow(source, items, { ...pageStatus(source, cached), ok: false,
-        stale: items.length > 0, error: String(error.message || error) });
+        stale: items.length > 0, code: error.code, retryAt: error.retryAt, error: String(error.message || error) });
     }
   });
   if (onWallhaven) {
@@ -564,15 +565,26 @@ function loadCached(cacheDir, credentials = {}, folders) {
   }));
 }
 
-async function searchOnline(credentials, query, selectedSource = 'all', genre = 'all', filters) {
-  if (typeof query !== 'string' || !query.trim()) return { items: [], failed: [] };
+async function searchOnline(credentials, query, selectedSource = 'all', genre = 'all', filters = {}, { sources: catalog = SOURCES, timeoutMs = 12000, clock } = {}) {
+  if (typeof query !== 'string' || !query.trim()) return { items: [], failed: [], issues: [], status: 'empty' };
   const term = query.trim().slice(0, 120);
-  const sources = SOURCES.filter(source => source.search && (!source.needsKey || credentials[source.id]) &&
+  const sources = catalog.filter(source => source.search && (!source.needsKey || credentials[source.id]) &&
     (selectedSource === 'all' || selectedSource === source.id));
-  const results = await Promise.allSettled(sources.map(source => source.search(credentials, term, genre, filters)));
+  const limit = deadline(timeoutMs, filters?.signal, clock);
+  let results;
+  try {
+    limit.signal.throwIfAborted();
+    results = await Promise.allSettled(sources.map(source => within(
+      Promise.resolve().then(() => source.search(credentials, term, genre, { ...filters, signal: limit.signal })), limit.signal)));
+    filters?.signal?.throwIfAborted();
+  } finally { limit.close(); }
+  const issues = results.flatMap((r, index) => r.status === 'rejected'
+    ? [{ channel: sources[index].id, code: r.reason?.name === 'TimeoutError' ? 'TIMEOUT' : r.reason?.code || 'FAILED',
+      retryAt: r.reason?.retryAt }] : []);
+  const items = results.flatMap(result => result.status === 'fulfilled' ? result.value.items || result.value : []);
   const paged = results[sources.findIndex(source => source.paged)]?.value;
   return {
-    items: results.flatMap(result => result.status === 'fulfilled' ? result.value.items || result.value : []),
+    items, issues, status: searchStatus(items, issues, sources.length),
     wallhavenNextPage: paged?.nextPage || null,
     failed: sources.filter((_source, index) => results[index].status === 'rejected').map(source => source.id)
   };

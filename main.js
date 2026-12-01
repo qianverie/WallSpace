@@ -55,7 +55,6 @@ let sourcesState = [];
 let wallhavenPending = null, wallhavenSeedTimer = null, wallhavenSeedsStarted = false;
 const wallhavenFirstPages = new Map();
 const wallhavenFirstRequests = new Map();
-let wallhavenRetryAt = 0;
 let sourcesRevision = 0;
 let lastAppliedId = null;
 let applying = false;
@@ -553,18 +552,9 @@ function wallhavenSource() {
   return sourcesState.find(entry => entry.id === 'wallhaven');
 }
 
-async function requestWallhaven(options) {
-  if (Date.now() < wallhavenRetryAt) throw new Error('HTTP 429 from wallhaven.cc');
-  try { return await providers.wallhavenPage(options); }
-  catch (error) {
-    if (/HTTP 429\b/.test(error.message)) wallhavenRetryAt = Date.now() + 60000;
-    throw error;
-  }
-}
-
 function appendWallhavenPage(source) {
   if (wallhavenPending?.source === source) return wallhavenPending.promise;
-  const promise = requestWallhaven({ page: source.nextPage }).then(result => {
+  const promise = providers.wallhavenPage({ page: source.nextPage }).then(result => {
     if (!sourcesState.includes(source)) return null;
     const ids = new Set(items.map(item => item.id));
     const added = result.items.filter(item => !ids.has(item.id) && ids.add(item.id));
@@ -580,13 +570,13 @@ function appendWallhavenPage(source) {
 }
 
 function browseWallhaven(options, reuseFirstPage = true) {
-  if (options.page !== 1 || options.query) return requestWallhaven(options);
+  if (options.page !== 1 || options.query) return providers.wallhavenPage(options);
   const key = JSON.stringify([options.genre || 'all', options.ratio || 'any', options.resolution || 'any',
     options.sort === 'popular' ? 'popular' : 'newest']);
   const cached = wallhavenFirstPages.get(key);
   if (reuseFirstPage && cached && Date.now() - cached.at < 5 * 60 * 1000) return Promise.resolve(cached.result);
   if (wallhavenFirstRequests.has(key)) return wallhavenFirstRequests.get(key);
-  const pending = requestWallhaven(options).then(result => {
+  const pending = providers.wallhavenPage(options).then(result => {
     if (wallhavenFirstPages.size >= 48) wallhavenFirstPages.clear();
     wallhavenFirstPages.set(key, { at: Date.now(), result });
     return result;
@@ -610,9 +600,9 @@ function seedWallhavenGenres() {
       let interval = 1300;
       try { await browseWallhaven({ ...filters, genre: next, page: 1 }); }
       catch (error) {
-        if (/HTTP 429\b/.test(error.message)) {
+        if (error.code === 'COOLDOWN') {
           genres.unshift(next);
-          interval = 60000;
+          interval = Math.max(1300, Math.min(2147483647, error.retryAt - Date.now()));
         }
       }
       schedule(interval);
@@ -682,8 +672,23 @@ ipcMain.on('sources:start', ({ sender }) => {
 ipcMain.handle('wallpaper:startupPaper', () => loadStartupPaper());
 
 ipcMain.handle('sources:refresh', () => loadSources());
-ipcMain.handle('sources:search', (_e, { query, genre, filters } = {}) =>
-  providers.searchOnline(store.state.credentials, query, 'all', genre, filters));
+const sourceJobs = new Map();
+ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = {}) => {
+  sourceJobs.get(sender.id)?.abort();
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  sourceJobs.set(sender.id, controller);
+  sender.once('destroyed', abort);
+  try {
+    return await providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) return { canceled: true, items: [], failed: [], issues: [] };
+    throw error;
+  } finally {
+    sender.removeListener('destroyed', abort);
+    if (sourceJobs.get(sender.id) === controller) sourceJobs.delete(sender.id);
+  }
+});
 
 ipcMain.handle('sources:wallhavenMore', async (_e, { query, page, genre, filters, refresh } = {}) => {
   const term = typeof query === 'string' ? query.trim().slice(0, 120) : '';
@@ -827,7 +832,7 @@ ipcMain.handle('ai:search', async ({ sender }, { id, prompt, context } = {}) => 
         ...options, signal: options?.signal ? AbortSignal.any([options.signal, signal]) : signal
       }),
       onProgress(result) {
-        if (!sender.isDestroyed()) sender.send('ai:progress', { id, result });
+        if (!signal.aborted && aiJobs.get(senderId) === job && !sender.isDestroyed()) sender.send('ai:progress', { id, result });
       }
     });
   } catch (error) {

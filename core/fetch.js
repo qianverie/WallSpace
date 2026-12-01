@@ -13,10 +13,57 @@ const { URL } = require('node:url');
 
 const UA = 'Wallscape/0.1 (Windows desktop wallpaper client)';
 
+function createCooldown(now = Date.now) {
+  const until = new Map();
+  function error(channel, retryAt) {
+    return Object.assign(new Error(channel + ': HTTP 429'), { code: 'COOLDOWN', status: 429, retryAt });
+  }
+  return {
+    check(channel) {
+      const expiry = until.get(channel);
+      if (expiry > now()) throw error(channel, expiry);
+      until.delete(channel);
+    },
+    limited(channel, header) {
+      const value = String(header ?? '').trim();
+      const time = now();
+      const expiry = /^\d+$/.test(value) ? time + Number(value) * 1000 : Date.parse(value);
+      const retryAt = Math.max(until.get(channel) || 0, Number.isFinite(expiry) ? expiry : time + 60000);
+      until.set(channel, retryAt);
+      return error(channel, retryAt);
+    }
+  };
+}
+const sourceCooldown = createCooldown();
+
+function deadline(ms, parent, clock = { setTimeout, clearTimeout }) {
+  const controller = new AbortController();
+  const timer = clock.setTimeout(() => controller.abort(new DOMException('Search timed out', 'TimeoutError')), ms);
+  const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
+  return { signal, close: () => clock.clearTimeout(timer) };
+}
+
+function within(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+function searchStatus(items, errors, total) {
+  if (errors.some(e => e.code === 'TIMEOUT')) return 'timeout';
+  if (total && errors.length === total) return errors.every(e => e.code === 'COOLDOWN') ? 'cooldown' : 'failed';
+  if (errors.length) return 'partial';
+  return items.length ? 'ok' : 'empty';
+}
+
 function get(url, options = {}) {
   return new Promise((resolve, reject) => {
     let u;
     try { u = new URL(url); } catch (e) { return reject(e); }
+    sourceCooldown.check(u.origin);
     const mod = u.protocol === 'http:' ? http : https;
     const redirects = options.followRedirects == null ? 4 : options.followRedirects;
 
@@ -33,6 +80,10 @@ function get(url, options = {}) {
       timeout: options.timeout || 20000,
       signal: options.signal
     }, res => {
+      if (res.statusCode === 429) {
+        res.destroy();
+        return reject(sourceCooldown.limited(u.origin, res.headers['retry-after']));
+      }
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
         res.resume();
         const next = new URL(res.headers.location, u).toString();
@@ -53,7 +104,7 @@ function get(url, options = {}) {
       stream.on('error', reject);
       res.on('aborted', () => reject(options.signal?.reason || new Error('Response interrupted: ' + u.host)));
     });
-    req.on('timeout', () => req.destroy(new Error('timeout ' + u.host)));
+    req.on('timeout', () => req.destroy(new DOMException('Timeout ' + u.host, 'TimeoutError')));
     req.on('error', reject);
     if (options.body) req.write(options.body);
     req.end();
@@ -73,6 +124,7 @@ async function getImage(url, fetchImage) {
   const source = new URL(url);
   const sourceError = message => Object.assign(new Error(message), { code: 'IMAGE_SOURCE' });
   if (source.protocol !== 'https:' || source.username || source.password) throw sourceError('Invalid image URL');
+  sourceCooldown.check(source.origin);
   const timeout = AbortSignal.timeout(30000);
   const limit = 128 * 1024 * 1024;
   let response;
@@ -85,6 +137,7 @@ async function getImage(url, fetchImage) {
     throw Object.assign(new Error(`${source.host}: ${error.message}`, { cause: error }), { code: 'IMAGE_NETWORK' });
   }
   try {
+    if (response.status === 429) throw sourceCooldown.limited(source.origin, response.headers.get('retry-after'));
     if (!response.ok || response.status === 206) throw sourceError(`${source.host}: HTTP ${response.status}`);
     const contentType = response.headers.get('content-type') || '';
     if (contentType && !/^(image\/|application\/(?:octet-stream|binary)\b)/i.test(contentType)) {
@@ -132,4 +185,4 @@ async function download(url, dest, fetchImage) {
   }
 }
 
-module.exports = { get, json, download, UA };
+module.exports = { get, json, download, UA, createCooldown, sourceCooldown, deadline, within, searchStatus };

@@ -6,7 +6,7 @@
 // Stage 3: Filter watermarks/tiny images, deduplicate, and rank for desktop framing.
 
 const crypto = require('node:crypto');
-const { get, json } = require('./fetch');
+const { get, json, sourceCooldown, deadline, within, searchStatus } = require('./fetch');
 
 const BLOCKED_HOSTS = [
   'shutterstock.com', 'gettyimages.com', 'istockphoto.com', 'alamy.com',
@@ -338,7 +338,8 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     return {
       plan: fallbackPlan(prompt, context),
       aiUsed: false,
-      aiError: String(error.message || error)
+      aiError: String(error.message || error),
+      planningIssue: { code: error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'FAILED', retryAt: error.retryAt }
     };
   }
 }
@@ -651,13 +652,65 @@ function scoreItem(item, plan, preferredRatio) {
   return score;
 }
 
-async function search({ prompt, credentials = {}, context = {}, providers = null, fetchFn = null, signal, onProgress }) {
+function resourceKey(item) {
+  if (!item.fullUrl) return item.id;
+  try {
+    const url = new URL(item.fullUrl);
+    url.hash = '';
+    // On these image CDNs the path identifies the photo and these parameters
+    // only select its encoded rendition. Other origins may use any query as ID.
+    if (['images.unsplash.com', 'images.pexels.com'].includes(url.hostname)) {
+      for (const key of ['w', 'h', 'q', 'auto', 'fit', 'dpr', 'fm', 'cs']) url.searchParams.delete(key);
+    }
+    return url.href;
+  } catch { return item.fullUrl; }
+}
+
+function scopedFetch(fetchFn, signal, cooldown) {
+  return async (url, options) => {
+    const channel = new URL(url).origin;
+    const combined = options.signal ? AbortSignal.any([signal, options.signal]) : signal;
+    combined.throwIfAborted();
+    cooldown.check(channel);
+    const req = { ...options, signal: combined };
+    if (!fetchFn) {
+      const r = await get(url, req);
+      return { ok: r.status < 400, status: r.status, text: async () => r.body.toString('utf8') };
+    }
+    const response = await fetchFn(url, req);
+    combined.throwIfAborted();
+    if (response.status === 429) {
+      response.body?.cancel().catch(() => {});
+      throw cooldown.limited(channel, response.headers?.get?.('retry-after'));
+    }
+    return response;
+  };
+}
+
+async function search({ prompt, credentials = {}, context = {}, providers = null, fetchFn = null,
+  signal: parent, onProgress, timeoutMs = 20000, clock, cooldown = sourceCooldown }) {
   const cleanPrompt = String(prompt || '').trim().slice(0, 200);
   if (!cleanPrompt) return { ok: false, error: 'Empty search prompt', items: [] };
+  parent?.throwIfAborted();
+  const limit = deadline(timeoutMs, parent, clock);
+  try {
+    // Reserve time for channels when a configured planner hangs.
+    const planning = deadline(Math.min(8000, Math.max(1, Math.floor(timeoutMs / 2))), limit.signal, clock);
+    let planned;
+    try {
+      planned = await within(planIntent(cleanPrompt, credentials, context,
+        scopedFetch(fetchFn, planning.signal, cooldown)), planning.signal);
+    } catch (error) {
+      parent?.throwIfAborted();
+      planned = { plan: fallbackPlan(cleanPrompt, context), aiUsed: false, aiError: error.message,
+        planningIssue: { code: 'TIMEOUT' } };
+    } finally { planning.close(); }
+    return await searchChannels({ planned, cleanPrompt, credentials, context, providers, parent,
+      fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal, onProgress });
+  } finally { limit.close(); }
+}
 
-  signal?.throwIfAborted();
-  const planned = await planIntent(cleanPrompt, credentials, context, fetchFn);
-  signal?.throwIfAborted();
+async function searchChannels({ planned, cleanPrompt, credentials, context, providers, fetchFn, signal, parent, onProgress }) {
   const { plan } = planned;
   const primaryWebQuery = plan.webQueries[0] || `${cleanPrompt} wallpaper 4k`;
   const secondaryWebQuery = plan.webQueries[1] || '';
@@ -694,10 +747,11 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
 
   if (enReady && providers && typeof providers.wallhavenPage === 'function') {
     const options = { page: 1, genre: activeGenre, useQueryGenre: false, resolution: 'any', sort: 'relevance', signal };
-    const first = providers.wallhavenPage({ ...options, query: whQuery, ratio: targetRatio }).then(r => r.items || []);
-    addTask('Wallhaven', () => first);
+    let pendingFirst;
+    const first = () => pendingFirst ||= providers.wallhavenPage({ ...options, query: whQuery, ratio: targetRatio }).then(r => r.items || []);
+    addTask('Wallhaven', first);
     addTask('Wallhaven', async () => {
-      const list = await first.catch(() => []);
+      const list = await first();
       signal?.throwIfAborted();
       if (list.length >= 12) return [];
       const query = whQuery2 && !hasCjk(whQuery2) ? whQuery2 : whQuery;
@@ -710,7 +764,7 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
       if (!credentials[source]) continue;
       addTask(label, async () => {
         const result = await providers.searchOnline(credentials, whQuery, source, activeGenre, { signal });
-        if (result.failed?.length) throw new Error(label + ' search failed');
+        if (result.failed?.length) throw Object.assign(new Error(label + ' search failed'), result.issues?.[0]);
         return result.items || [];
       });
     }
@@ -724,7 +778,7 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
     const countByLabel = new Map();
     for (const bucket of settled) {
       for (const item of bucket.items) {
-        const key = String(item.fullUrl || item.id).split('?')[0].toLowerCase();
+        const key = resourceKey(item);
         if (!key || seen.has(key)) continue;
         seen.add(key);
         merged.push(item);
@@ -733,8 +787,10 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
     }
     merged.sort((a, b) => scoreItem(b, plan, preferredRatio) - scoreItem(a, plan, preferredRatio));
     const succeeded = new Set(settled.filter(bucket => bucket.ok).map(bucket => bucket.label));
+    const issues = settled.filter(b => !b.ok).map(b => ({ channel: b.label, code: b.code, retryAt: b.retryAt }));
     return {
-      ok: true, items: merged.slice(0, 120), plan,
+      status: searchStatus(merged, issues, tasks.length), issues, planningDegraded: Boolean(planned.aiError),
+      planningIssue: planned.planningIssue, ok: true, items: merged.slice(0, 120), plan,
       aiUsed: planned.aiUsed, aiError: planned.aiError,
       model: planned.model || null, provider: planned.provider || null,
       channels: [...countByLabel].map(([name, count]) => ({ name, count })),
@@ -745,14 +801,16 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
 
   await Promise.all(tasks.map(async ({ label, run }, index) => {
     try {
-      const list = await run();
+      signal.throwIfAborted();
+      const list = await within(Promise.resolve().then(run), signal);
       buckets[index] = { label, ok: true, items: Array.isArray(list) ? list : [] };
-    } catch {
-      buckets[index] = { label, ok: false, items: [] };
+    } catch (error) {
+      buckets[index] = { label, ok: false, items: [],
+        code: error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'FAILED', retryAt: error.retryAt };
     }
     if (!signal?.aborted) onProgress?.(snapshot());
   }));
-  signal?.throwIfAborted();
+  parent?.throwIfAborted();
   return snapshot();
 }
 
