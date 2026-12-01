@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { normalPlacement, WindowMode } = require('../core/window-mode');
+const { harness, source } = require('../test-support/renderer');
 
 const primary = { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 },
   workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1 };
@@ -306,4 +307,62 @@ test('missing native event resolves from actual state and an ignored transition 
   win.fullscreen = true;
   t.mock.timers.tick(3000);
   assert.deepEqual(await retry, { ok: true, mode: 'immersive' });
+});
+
+test('the first F after a timed-out automatic exit requests window mode on the same window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { win, windows, invoke, settings } = await launch({ windowMode: 'window', windowBounds: secondaryBounds });
+  const contents = win.webContents;
+  win.emit('ready-to-show');
+  const entering = invoke('window:setMode', { mode: 'immersive' });
+  t.mock.timers.tick(2500);
+  assert.deepEqual(await entering, { ok: false, mode: 'window' });
+  assert.deepEqual(await invoke('window:setMode', { mode: 'window' }), { ok: true, mode: 'window' });
+
+  win.complete(true); // Late entry starts the automatic exit.
+  await Promise.resolve();
+  assert.deepEqual(win.requests, [true, false]);
+  t.mock.timers.tick(2500);
+  assert.equal(win.isFullScreen(), true);
+  assert.equal(settings.windowMode, 'window');
+
+  let bridge, reply;
+  vm.runInNewContext(source('preload.js'), { require: () => ({
+    contextBridge: { exposeInMainWorld(_name, api) { bridge = api; } },
+    ipcRenderer: { invoke(channel) { reply = invoke(channel); return reply; } }
+  }) });
+  const renderer = harness({ toggleWindowMode: bridge.toggleWindowMode });
+  renderer.document.fire('keydown', { key: 'f' });
+  assert.deepEqual(win.requests, [true, false, false]);
+  let acknowledged = false;
+  reply.then(() => { acknowledged = true; });
+  await Promise.resolve();
+  assert.equal(acknowledged, false);
+  win.complete(false);
+  assert.deepEqual(await reply, { ok: true, mode: 'window' });
+  assert.equal(win.isFullScreen(), false);
+  assert.deepEqual(win.bounds, secondaryBounds);
+
+  win.emit('leave-full-screen'); // Delayed acknowledgement of the automatic exit.
+  await Promise.resolve();
+  assert.deepEqual(win.events.filter(([, data]) => data).map(([, data]) => data.mode), ['window']);
+  assert.equal(invoke('window:mode').mode, 'window');
+  assert.equal(settings.windowMode, 'window');
+  assert.deepEqual(win.requests, [true, false, false]);
+  assert.equal(windows.length, 1);
+  assert.equal(win.loads.length, 1);
+  assert.equal(win.webContents, contents);
+});
+
+test('F samples a native exit before its notification updates the saved mode', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { win, invoke, settings } = await launch({ windowMode: 'immersive' });
+  win.emit('ready-to-show');
+  win.complete(false);
+  assert.equal(settings.windowMode, 'immersive');
+  const reenter = invoke('window:toggleMode');
+  assert.deepEqual(win.requests, [true]);
+  win.complete(true);
+  assert.deepEqual(await reenter, { ok: true, mode: 'immersive' });
+  assert.equal(settings.windowMode, 'immersive');
 });

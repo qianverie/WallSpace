@@ -105,10 +105,11 @@ class WindowMode {
     return this.win.isFullScreen() ? 'immersive' : 'window';
   }
 
-  // Once a failed IPC has returned, a toggle retries from the displayed mode.
-  // Keep desired separately so a delayed completion can honor the last choice.
+  // A correction can time out with the window still in the superseded mode.
+  // Sample it at keypress time. Keep desired for reversals and late events.
   get toggleBase() {
-    return this.ready && !this.pending ? this.mode : this.desired;
+    if (!this.ready || this.pending || this.win.isDestroyed()) return this.desired;
+    return this.nativeMode();
   }
 
   get normal() {
