@@ -216,6 +216,8 @@ test('detail export and apply carry the displayed physical crop through preload 
   h.state.filtered = [item];
   h.run('openDetail')(item, null);
   await h.images.at(-1).onload();
+  await new Promise(setImmediate);
+  assert.equal(h.$('#apply-bar').disabled, false);
   h.$('#preview-monitor').fire('click');
   h.state.style = 'span';
   h.run('paintPreview(); setTargetFraming({ zoom: 1.3, x: 0.11, y: -0.19 }); flushFraming();');
