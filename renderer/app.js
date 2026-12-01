@@ -19,7 +19,13 @@ const I18N = {
   zh: {
     previewDisplay: '预览屏', nextDisplay: '切换预览屏', disconnected: '目标已断开，请重新选择',
     confirmDisplays: '正在确认显示器', measuringSource: '正在读取原图尺寸', measureFailed: '无法读取原图尺寸',
-    continueRecovery: '继续恢复', lockSaveFailed: '锁屏设置保存失败', undoSaveFailed: '桌面撤销记录保存失败',
+    continueRecovery: '继续恢复', finishRecovery: '保留当前桌面并结束恢复', archiveDamaged: '归档损坏日志并解锁',
+    pendingDesktop: '桌面恢复未完成，已暂停应用', damagedDesktop: '桌面恢复日志损坏，已暂停应用',
+    finishExplanation: '结束后会归档这份恢复记录，各屏幕将保留当前壁纸。',
+    backupReady: '已备份损坏日志。', backupNeeded: '损坏日志仍需备份。', archiveExplanation: '只有成功备份并归档后，才能重新应用壁纸。',
+    finishedRecovery: '已保留当前桌面并结束恢复', rollbackComplete: '已恢复原桌面', rollbackPartial: '尚未确认完整恢复',
+    screenRestored: '已恢复原壁纸', screenOriginal: '已是原壁纸，无需恢复', screenExternal: '已保留外部修改', screenUnverified: '恢复结果未确认',
+    lockSaveFailed: '锁屏设置保存失败', undoSaveFailed: '桌面撤销记录保存失败',
     exportFramed: '导出当前构图', historyWriteFailed: '壁纸已应用，历史记录保存失败',
     searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', allFailed: '全部图源均失败',
     plannerFallback: 'AI 规划失败，已使用关键词搜索', pauseAuto: '暂停自动加载', resumeAuto: '继续自动加载',
@@ -102,7 +108,13 @@ const I18N = {
   en: {
     previewDisplay: 'Preview display', nextDisplay: 'Switch preview display', disconnected: 'Target disconnected. Select a target.',
     confirmDisplays: 'Confirming displays', measuringSource: 'Reading original image dimensions', measureFailed: 'Could not read original image dimensions',
-    continueRecovery: 'Continue recovery', lockSaveFailed: 'Lock screen settings could not be saved.', undoSaveFailed: 'Desktop undo record could not be saved.',
+    continueRecovery: 'Continue recovery', finishRecovery: 'Keep current desktop and end recovery', archiveDamaged: 'Archive damaged log and unlock',
+    pendingDesktop: 'Desktop recovery pending. Wallpaper changes paused.', damagedDesktop: 'Desktop recovery log damaged. Wallpaper changes paused.',
+    finishExplanation: 'Ending recovery archives this record and keeps the current wallpaper on each display.',
+    backupReady: 'The damaged log has a backup.', backupNeeded: 'The damaged log still needs a backup.', archiveExplanation: 'Wallpaper changes resume once the log is backed up and archived.',
+    finishedRecovery: 'Current desktop kept. Recovery ended.', rollbackComplete: 'Original desktop restored', rollbackPartial: 'Full desktop restoration unconfirmed',
+    screenRestored: 'Original wallpaper restored', screenOriginal: 'Already on original wallpaper', screenExternal: 'External change preserved', screenUnverified: 'Recovery unverified',
+    lockSaveFailed: 'Lock screen settings could not be saved.', undoSaveFailed: 'Desktop undo record could not be saved.',
     exportFramed: 'Export current frame', historyWriteFailed: 'Wallpaper applied. History could not be saved.',
     searchLoading: 'Searching…', searchEmpty: 'No matching results', allFailed: 'All sources failed',
     plannerFallback: 'AI planning failed. Using keyword search.', pauseAuto: 'Pause auto-load', resumeAuto: 'Resume auto-load',
@@ -185,7 +197,13 @@ const I18N = {
   ja: {
     previewDisplay: 'プレビュー画面', nextDisplay: 'プレビュー画面を切り替え', disconnected: '対象画面が切断されました。再選択してください',
     confirmDisplays: 'ディスプレイを確認しています', measuringSource: '元画像のサイズを確認しています', measureFailed: '元画像のサイズを取得できません',
-    continueRecovery: '復元を続ける', lockSaveFailed: 'ロック画面設定を保存できませんでした', undoSaveFailed: 'デスクトップの取り消し記録を保存できませんでした',
+    continueRecovery: '復元を続ける', finishRecovery: '現在のデスクトップを保持して復元を終了', archiveDamaged: '破損したログを保管してロックを解除',
+    pendingDesktop: 'デスクトップの復元が未完了のため、適用を停止中', damagedDesktop: '復元ログが破損したため、適用を停止中',
+    finishExplanation: '終了すると復元記録を保管し、各画面の現在の壁紙を保持します。',
+    backupReady: '破損したログはバックアップ済みです。', backupNeeded: '破損したログのバックアップが必要です。', archiveExplanation: 'バックアップと保管が完了すると壁紙を適用できます。',
+    finishedRecovery: '現在のデスクトップを保持して復元を終了しました', rollbackComplete: '元のデスクトップに復元しました', rollbackPartial: '完全な復元は未確認',
+    screenRestored: '元の壁紙に復元済み', screenOriginal: '元の壁紙のため復元不要', screenExternal: '外部の変更を保持', screenUnverified: '復元結果未確認',
+    lockSaveFailed: 'ロック画面設定を保存できませんでした', undoSaveFailed: 'デスクトップの取り消し記録を保存できませんでした',
     exportFramed: '現在の構図を書き出す', historyWriteFailed: '壁紙を適用しましたが、履歴を保存できませんでした',
     searchLoading: '検索中…', searchEmpty: '一致する結果はありません', allFailed: 'すべての画像ソースで検索に失敗しました',
     plannerFallback: 'AI の計画に失敗したためキーワードで検索しました', pauseAuto: '自動読み込みを一時停止', resumeAuto: '自動読み込みを再開',
@@ -350,6 +368,11 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let detailCloseTimer, detailReturnFocus;
 let displayQuery = null, displayState = 'pending';
 let recoveryRevision = 0;
+let recoveryConfirmation = null;
+let recoveryError = '';
+let desktopRecovery = { kind: 'none' };
+let refreshMotionRecovery = () => {};
+let apiEventsBound = false;
 let previewDisplayId = null, targetDisconnected = false;
 let cancelPreviewGesture = () => {};
 let pointerRect = null;
@@ -391,6 +414,8 @@ const io = new IntersectionObserver(entries => {
 let paperRevision = 0;
 
 async function boot() {
+  bindApiEvents();
+  const snapshot = desktopRecovery;
   const d = await api.bootstrap();
   S.items = d.items || [];
   S.sources = d.sources || [];
@@ -402,7 +427,7 @@ async function boot() {
   S.status = d.status || null;
   S.style = MODES.some(([value]) => value === S.settings.style) ? S.settings.style : 'fill';
   if (d.display?.aspect) updateStageAspect(d.display.aspect);
-  updateRecovery(d);
+  if (snapshot === desktopRecovery) updateRecovery(d);
   lang = ['zh', 'en', 'ja'].includes(S.settings.language) ? S.settings.language : 'zh';
 
   S.scope = S.settings.scope || 'all';
@@ -424,7 +449,6 @@ async function boot() {
   bind();
   bindFeedback();
   bindWindowDrag();
-  bindApiEvents();
   api.startSources();
   confirmDisplays();
   loadGenreFeed();
@@ -1338,6 +1362,7 @@ function paintModeSelection() {
 
 async function confirmDisplays(force = false) {
   const query = displayQuery = {};
+  const snapshot = desktopRecovery;
   displayState = 'pending';
   paintPreview();
   paintSide();
@@ -1346,6 +1371,7 @@ async function confirmDisplays(force = false) {
   catch (error) { status = { ok: false, error: error.message }; }
   if (displayQuery !== query) return;
   displayQuery = null;
+  if (snapshot === desktopRecovery && status) updateRecovery(status);
   // Main publishes a status before replying and returns null for superseded reads.
   // An intervening failure or conflicting notification cannot confirm this frame.
   if ('notice' in query) {
@@ -1367,11 +1393,15 @@ function sameDisplays(left, right) {
     ['id', 'index', 'x', 'y', 'width', 'height'].every(key => m[key] === right[i][key]));
 }
 
-function receiveDisplays(status) {
-  const active = activeDisplays(status);
-  const valid = active.length > 0 && active.every(m => typeof m.id === 'string' && m.id &&
+function validDisplays(active) {
+  return active.length > 0 && active.every(m => typeof m.id === 'string' && m.id &&
     [m.x, m.y, m.width, m.height].every(Number.isFinite) && m.width > 0 && m.height > 0) &&
     new Set(active.map(m => m.id)).size === active.length;
+}
+
+function receiveDisplays(status) {
+  const active = activeDisplays(status);
+  const valid = validDisplays(active);
   S.status = status;
   const sameLayout = valid && sameDisplays(active, S.monitors);
   const wasReady = displayState === 'ready';
@@ -1841,10 +1871,12 @@ function paintSide() {
   paintApplyControls();
   $('#btn-monitor').disabled = displayState !== 'ready';
   const undo = $('#btn-undo-wallpaper');
-  undo.hidden = !S.undoAvailable || (S.lockScreen && !S.pendingRecovery);
+  const pending = desktopRecovery.kind === 'pending';
+  undo.hidden = desktopRecovery.kind === 'damaged' || (!pending && (!S.undoAvailable || S.lockScreen));
   undo.disabled = S.busy;
-  undo.dataset.i18n = S.pendingRecovery ? 'continueRecovery' : 'undoWallpaper';
+  undo.dataset.i18n = pending ? 'continueRecovery' : 'undoWallpaper';
   undo.textContent = t(undo.dataset.i18n);
+  paintRecoveryControls();
 }
 
 function stepDetail(dir) {
@@ -2013,6 +2045,7 @@ async function applyCurrent() {
   if (!previewReady() || S.busy || S.pendingRecovery) return;
   applyingPreview = S.previewImage;
   S.busy = true;
+  paintSide();
   const preview = S.previewImage;
   const button = $('#apply-bar');
   button.classList.add('is-busy');
@@ -2020,18 +2053,20 @@ async function applyCurrent() {
   $('#receipt').title = '';
   $('#receipt').textContent = t(S.lockScreen ? 'preparingWallpaper' : 'readDisplay');
   const revision = recoveryRevision;
+  const snapshot = desktopRecovery;
   let r;
   try {
     r = await api.apply(framedPayload());
   }
   catch (e) { r = { ok: false, error: String(e.message || e) }; }
-  if (revision === recoveryRevision) updateRecovery(r);
-  if (r.code === 'DESKTOP_CHANGED' && S.previewImage === preview) await confirmDisplays(true);
+  const current = acceptRecoveryReceipt(r, revision, snapshot);
+  const acceptedRevision = recoveryRevision;
+  if (current && r.code === 'DESKTOP_CHANGED' && S.previewImage === preview) await confirmDisplays(true);
   S.busy = false;
   button.classList.remove('is-busy');
   applyingPreview = null;
   paintSide();
-  if (S.previewImage !== preview) return;
+  if (!current || acceptedRevision !== recoveryRevision || S.previewImage !== preview) return;
   const receipt = $('#receipt');
   if (!r.ok) {
     receipt.title = r.error || '';
@@ -2039,7 +2074,7 @@ async function applyCurrent() {
       IMAGE_MISSING: 'imageMissing', IMAGE_DECODE: 'imageDecode', DESKTOP_CHANGED: 'desktopChanged' }[r.code]
       || { download: 'imageNetworkError', prepare: 'imageDecode', compose: 'composeFailed', write: 'writeFailed', lock: 'lockFailed' }[r.stage]
       || 'displayFailed';
-    receipt.textContent = t(message);
+    receipt.textContent = [t(message), recoveryOutcome(r)].filter(Boolean).join('\n');
     setApplyRetry(!S.pendingRecovery);
     toast(t('applyFailed'));
     return;
@@ -2061,17 +2096,115 @@ async function applyCurrent() {
   toast(warnings.length ? receipt.textContent : t(r.lockScreen ? 'lockApplied' : 'applied'));
 }
 
+function recoveryFrom(state) {
+  if (['none', 'pending', 'damaged'].includes(state.desktopRecovery?.kind)) return state.desktopRecovery;
+  if (typeof state.pendingRecovery === 'boolean') return { kind: state.pendingRecovery ? 'pending' : 'none' };
+  return null;
+}
+
+function sameRecovery(left, right) {
+  return left?.kind === right.kind && left.confirmationId === right.confirmationId;
+}
+
 function updateRecovery(state) {
+  const next = recoveryFrom(state);
   if (typeof state.undoAvailable === 'boolean') S.undoAvailable = state.undoAvailable;
-  if (typeof state.pendingRecovery === 'boolean') S.pendingRecovery = state.pendingRecovery;
-  if (!S.undoAvailable) S.pendingRecovery = false;
+  if (!next) {
+    if (typeof state.undoAvailable === 'boolean') paintSide();
+    return;
+  }
+  if (!sameRecovery(next, desktopRecovery) || next.backupAvailable !== desktopRecovery.backupAvailable) {
+    recoveryRevision++;
+    recoveryError = '';
+    if (recoveryConfirmation) closeRecoveryDialog();
+    applyingPreview = null;
+    $('#receipt').textContent = $('#receipt').title = '';
+    $('#desktop-profile-status').textContent = $('#desktop-profile-status').title = '';
+  }
+  desktopRecovery = next;
+  S.pendingRecovery = next.kind !== 'none';
   if (S.pendingRecovery) setApplyRetry(false);
+  paintSide();
+  refreshMotionRecovery();
+}
+
+// Main broadcasts the resulting state before resolving its own IPC. Allow that
+// single matching transition to carry observations without replaying its state.
+function acceptRecoveryReceipt(result, revision, snapshot) {
+  if (snapshot === desktopRecovery) {
+    updateRecovery(result);
+    return true;
+  }
+  return recoveryRevision <= revision + 1 && sameRecovery(recoveryFrom(result), desktopRecovery);
+}
+
+function recoveryOutcome(result) {
+  const rows = Array.isArray(result.observations) ? result.observations : [];
+  if (typeof result.rollback !== 'boolean' && !rows.length) return '';
+  const lines = [t(result.rollback === true ? 'rollbackComplete' : 'rollbackPartial')];
+  const status = { restored: 'screenRestored', original: 'screenOriginal', external: 'screenExternal' };
+  for (const row of rows) {
+    if (!row || typeof row.id !== 'string') continue;
+    const monitor = S.monitors.find(m => m.id === row.id);
+    const name = Number.isInteger(monitor?.index) ? pad(monitor.index + 1, 2) : row.id;
+    lines.push(`${t('monitor')} ${name} · ${t(Object.hasOwn(status, row.status) ? status[row.status] : 'screenUnverified')}`);
+  }
+  return lines.join('\n');
+}
+
+function paintRecoveryControls() {
+  const { kind, confirmationId, backupAvailable } = desktopRecovery;
+  const paused = S.pendingRecovery;
+  const damaged = kind === 'damaged';
+  const reason = paused ? t(damaged ? 'damagedDesktop' : 'pendingDesktop') : '';
+  const backup = damaged && typeof backupAvailable === 'boolean' ? t(backupAvailable ? 'backupReady' : 'backupNeeded') : '';
+  const note = [reason, backup, recoveryError].filter(Boolean).join(' ');
+  const finish = t(damaged ? 'archiveDamaged' : 'finishRecovery');
+  const canFinish = paused && typeof confirmationId === 'string' && confirmationId.length > 0 && !S.busy;
+  const gallery = $('#gallery-recovery');
+  gallery.hidden = !paused;
+  gallery.textContent = reason;
+  gallery.disabled = S.busy;
+  $('#recovery-note').textContent = note;
+  $('#recovery-note').hidden = !paused;
+  $('#btn-finish-recovery').textContent = finish;
+  $('#btn-finish-recovery').hidden = !paused;
+  $('#btn-finish-recovery').disabled = !canFinish;
+  $('#recovery-heading').textContent = reason;
+  $('#recovery-description').textContent = [backup, t(damaged ? 'archiveExplanation' : 'finishExplanation'), recoveryError].filter(Boolean).join(' ');
+  $('#recovery-confirm').textContent = finish;
+  $('#recovery-confirm').disabled = !canFinish;
+  $('#recovery-continue').hidden = kind !== 'pending';
+  $('#recovery-continue').disabled = S.busy;
+  $('#btn-restore-desktop-profile').disabled = $('#btn-save-desktop-profile').disabled = S.busy || paused;
+}
+
+function showRecoveryDialog() {
+  if (S.busy || desktopRecovery.kind === 'none' || $('#recovery-dialog').open) return;
+  recoveryConfirmation = { kind: desktopRecovery.kind, confirmationId: desktopRecovery.confirmationId };
+  $('#recovery-dialog').showModal();
+}
+
+function closeRecoveryDialog() {
+  recoveryConfirmation = null;
+  if ($('#recovery-dialog').open) $('#recovery-dialog').close();
+}
+
+function confirmRecovery() {
+  const target = recoveryConfirmation;
+  if (!target || !$('#recovery-dialog').open || !sameRecovery(target, desktopRecovery) ||
+      !target.confirmationId || S.busy) return;
+  closeRecoveryDialog();
+  desktopAction(() => api.finishDesktopRecovery(target), 'finishedRecovery', '#receipt');
 }
 
 async function desktopAction(action, success, selector) {
   if (S.busy) return;
+  if (action === api.undoWallpaper && (desktopRecovery.kind === 'damaged' || (!S.undoAvailable && desktopRecovery.kind !== 'pending'))) return;
+  if ([api.saveDesktopProfile, api.restoreDesktopProfile].includes(action) && S.pendingRecovery) return;
   S.busy = true;
   const revision = recoveryRevision;
+  const snapshot = desktopRecovery;
   const preview = S.previewImage;
   paintSide();
   const output = $(selector);
@@ -2080,14 +2213,23 @@ async function desktopAction(action, success, selector) {
   try { result = await action(); }
   catch (error) { result = { ok: false, error: error.message }; }
   S.busy = false;
-  if (revision === recoveryRevision) updateRecovery(result);
+  const current = acceptRecoveryReceipt(result, revision, snapshot);
+  const finishing = success === 'finishedRecovery';
+  const replaced = finishing && desktopRecovery.kind !== 'none' && !sameRecovery(snapshot, desktopRecovery);
+  if (current && finishing && !replaced && desktopRecovery.kind !== 'none') {
+    recoveryError = result.error || '';
+  }
   paintSide();
-  if (selector === '#receipt' && S.previewImage !== preview) return;
-  output.title = result.error || '';
-  const completed = action === api.undoWallpaper && S.pendingRecovery ? 'continueRecovery' : success;
-  const message = result.ok ? t(completed) : `${t('failedLabel')} / ${result.error}`;
+  if (!current || replaced || (selector === '#receipt' && S.previewImage !== preview)) return;
+  output.title = [result.error, result.persistence?.error].filter(Boolean).join(' / ');
+  const outcome = recoveryOutcome(result);
+  const pending = desktopRecovery.kind === 'pending' && action === api.undoWallpaper;
+  let summary = pending ? t('pendingDesktop') : t(success);
+  if (outcome && !pending) summary = '';
+  if (!result.ok) summary = [t('failedLabel'), result.error].filter(Boolean).join(' / ');
+  const message = [summary, outcome, result.persistence?.ok === false && t('undoSaveFailed')].filter(Boolean).join('\n');
   output.textContent = message;
-  toast(result.ok ? message : t('failedLabel'));
+  toast(message);
 }
 function localFramings() {
   return Object.keys(localStorage).filter(key => key.startsWith(FRAMING_KEY_PREFIX)).map(key => {
@@ -2623,6 +2765,16 @@ function bind() {
   new ResizeObserver(paintPreview).observe($('#detail-preview'));
   $('#apply-bar').addEventListener('click', applyCurrent);
   $('#btn-undo-wallpaper').addEventListener('click', () => desktopAction(api.undoWallpaper, 'wallpaperUndone', '#receipt'));
+  $('#gallery-recovery').addEventListener('click', showRecoveryDialog);
+  $('#btn-finish-recovery').addEventListener('click', showRecoveryDialog);
+  $('#recovery-cancel').addEventListener('click', closeRecoveryDialog);
+  $('#recovery-dialog').addEventListener('cancel', () => { recoveryConfirmation = null; });
+  $('#recovery-confirm').addEventListener('click', confirmRecovery);
+  $('#recovery-continue').addEventListener('click', () => {
+    if (!recoveryConfirmation || !sameRecovery(recoveryConfirmation, desktopRecovery) || desktopRecovery.kind !== 'pending' || S.busy) return;
+    closeRecoveryDialog();
+    desktopAction(api.undoWallpaper, 'wallpaperUndone', '#receipt');
+  });
   $('#btn-save-desktop-profile').addEventListener('click', () => desktopAction(api.saveDesktopProfile, 'desktopProfileSaved', '#desktop-profile-status'));
   $('#btn-export-backup').addEventListener('click', () => transferBackup(false));
   $('#btn-import-backup').addEventListener('click', () => transferBackup(true));
@@ -2745,7 +2897,7 @@ function bind() {
     w.addEventListener('click', () => requestWindowMode(w.dataset.mode)));
 
   document.addEventListener('keydown', e => {
-    if ($('#motion-library').classList.contains('is-open') || $('#favorite-name-dialog').open ||
+    if ($('#motion-library').classList.contains('is-open') || $('#favorite-name-dialog').open || $('#recovery-dialog').open ||
         composingSearch || e.isComposing || e.keyCode === 229) return;
     const detailOpen = $('#detail').classList.contains('is-open');
     const settingsOpen = $('#settings').classList.contains('is-open');
@@ -2788,6 +2940,7 @@ function bind() {
     }
     if (typing) return;
     if (detailOpen && e.code === 'Space') {
+      if (e.target instanceof HTMLButtonElement) return;
       e.preventDefault();
       $('#detail').classList.add('is-pure');
       return;
@@ -2821,6 +2974,8 @@ function bind() {
 }
 
 function bindApiEvents() {
+  if (apiEventsBound) return;
+  apiEventsBound = true;
   api.on('ai:progress', ({ id, result }) => {
     if (S.aiBusy && id === aiRequestId) updateAiResults(result);
   });
@@ -2830,15 +2985,12 @@ function bindApiEvents() {
   });
   api.on('wallhaven:updated', updateWallhavenIndex);
   api.on('bootstrap:ready', d => {
+    updateRecovery(d);
     if (d.settings) S.settings = Object.assign({}, S.settings, d.settings);
     if (!d.loading) updateCatalog(d, { preserveOrder: true });
   });
   api.on('wallpaper:changed', p => {
-    if ('undoAvailable' in p || 'pendingRecovery' in p) {
-      recoveryRevision++;
-      updateRecovery(p);
-    }
-    paintSide();
+    updateRecovery(p);
     if ('background' in p) {
       paperRevision++;
       setPaper(p.background);
@@ -2850,9 +3002,20 @@ function bindApiEvents() {
     }
   });
   api.on('displays:changed', status => {
+    if (status) updateRecovery(status);
     if (displayQuery) {
       displayQuery.notice = status;
-      if (status?.ok) return;
+      if (status?.ok) {
+        const active = activeDisplays(status);
+        const emptyLayout = Array.isArray(status.monitors) && status.monitors.every(m => m?.active === false);
+        if (S.monitorId != null && (validDisplays(active) || emptyLayout) && !active.some(m => m.id === S.monitorId)) {
+          targetDisconnected = true;
+          paintModeSelection();
+          paintPreview();
+          paintSide();
+        }
+        return;
+      }
     }
     receiveDisplays(status);
   });

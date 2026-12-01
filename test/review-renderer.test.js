@@ -162,7 +162,7 @@ test('failed apply retains framing and exposes guarded recovery; a newer desktop
   assert.equal(undos, 1);
   assert.equal(undo.hidden, true);
   assert.equal(h.$('#apply-bar').disabled, false);
-  assert.match(h.$('#receipt').textContent, /已恢复/);
+  assert.equal(h.$('#receipt').textContent, '');
   assert.equal(h.state.current.id, 'original');
   assert.equal(h.state.framing.zoom, 1.4);
   h.events.get('wallpaper:changed')({ undoAvailable: true, pendingRecovery: true });

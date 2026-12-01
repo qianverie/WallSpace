@@ -576,12 +576,16 @@ body.lang-zh #empty-state, body.lang-ja #empty-state { letter-spacing: -.015em; 
 body.lang-zh .card-title, body.lang-ja .card-title { text-transform: none; }
 .card-title.has-custom-name { text-transform: none; }
 
-#favorite-name-dialog {
+#favorite-name-dialog, #recovery-dialog {
   position: fixed; inset: 0; margin: auto; height: fit-content;
   width: min(480px, calc(100vw - 40px)); padding: 26px;
   color: #fff; background: #111; border: 1px solid rgba(255, 255, 255, .45);
 }
-#favorite-name-dialog::backdrop { background: rgba(0, 0, 0, .52); }
+#favorite-name-dialog::backdrop, #recovery-dialog::backdrop { background: rgba(0, 0, 0, .52); }
+#recovery-description { margin-top: 12px; }
+#recovery-dialog .favorite-name-actions { flex-wrap: wrap; }
+#recovery-note { padding: 0 var(--margin) calc(8px * var(--s)); }
+#receipt, #desktop-profile-status { white-space: pre-line; overflow-wrap: anywhere; }
 #favorite-name-label { display: block; font-size: 30px; font-weight: 800; }
 #favorite-name {
   width: 100%; margin: 16px 0 8px; padding: 6px 0; border-bottom: 1px solid #888;

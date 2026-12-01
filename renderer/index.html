@@ -84,6 +84,7 @@
 
     <footer id="status-strip">
       <span id="engine-status" role="status" hidden></span>
+      <button type="button" class="strip-action" id="gallery-recovery" aria-haspopup="dialog" hidden></button>
       <button type="button" class="strip-motion-badge" id="motion-active-badge" hidden></button>
       <span class="spacer"></span>
       <button class="strip-action" id="btn-back-to-top" data-i18n="backToTop" hidden>回顶部</button>
@@ -132,10 +133,12 @@
         <button id="btn-save-framing" type="button" data-i18n="saveFraming">保存构图</button>
         <button id="btn-reset-framing" type="button" data-i18n="resetFraming">重置构图</button>
         <button id="btn-undo-wallpaper" type="button" data-i18n="undoWallpaper" hidden>撤销上次应用</button>
+        <button id="btn-finish-recovery" type="button" aria-haspopup="dialog" hidden></button>
       </div>
       <div id="mode-scale"></div>
       <button type="button" id="apply-bar"><span id="apply-label" data-i18n="apply">应用到桌面</span><span id="apply-arrow" aria-hidden="true">↗</span></button>
       <div id="receipt" role="status"></div>
+      <div id="recovery-note" role="status" hidden></div>
     </div>
   </section>
 
@@ -244,6 +247,15 @@
         <button id="favorite-name-save" type="submit" data-i18n="confirmRename">保存名称</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="recovery-dialog" aria-labelledby="recovery-heading" aria-describedby="recovery-description">
+    <h2 id="recovery-heading"></h2>
+    <p id="recovery-description"></p>
+    <div class="favorite-name-actions">
+      <button type="button" id="recovery-cancel" data-i18n="cancelRename" autofocus>取消</button>
+      <button type="button" id="recovery-continue" data-i18n="continueRecovery">继续恢复</button>
+      <button type="button" id="recovery-confirm"></button>
+    </div>
   </dialog>
   <section id="motion-library" aria-labelledby="motion-heading" aria-hidden="true">
     <header class="motion-head">

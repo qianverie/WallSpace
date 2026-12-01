@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('wsp', {
   measureWallpaperSource: item => ipcRenderer.invoke('wallpaper:measure-source', item),
   exportFramedWallpaper: payload => ipcRenderer.invoke('wallpaper:export-framed', payload),
   undoWallpaper: () => ipcRenderer.invoke('desktop:undo'),
+  finishDesktopRecovery: ({ kind, confirmationId }) => ipcRenderer.invoke('desktop:finishRecovery', { kind, confirmationId }),
   exportBackup: framings => ipcRenderer.invoke('backup:export', framings),
   importBackup: () => ipcRenderer.invoke('backup:import'),
   saveDesktopProfile: () => ipcRenderer.invoke('desktop:saveProfile'),

@@ -51,11 +51,14 @@
     panel.style.setProperty('--motion-ratio', connected ? connected.width / connected.height : 16 / 9);
     const current = active.find(item => item.monitorId === monitor.value);
     const playing = current && t(current.reconnecting ? 'motionReconnecting' : current.paused ? 'motionPaused' : 'motionPlaying');
-    $('#motion-status').textContent = feedback || (playing ? `${playing} · ${current.title}` : '');
-    $('#btn-motion-play').disabled = busy || !selected || !connected;
+    const paused = S.pendingRecovery;
+    $('#motion-status').textContent = paused ? t(desktopRecovery.kind === 'damaged' ? 'damagedDesktop' : 'pendingDesktop')
+      : feedback || (playing ? `${playing} · ${current.title}` : '');
+    $('#btn-motion-play').disabled = paused || busy || !selected || !connected;
     $('#btn-motion-stop').disabled = busy || !current;
     paintActiveBadge();
   }
+  refreshMotionRecovery = () => { if (isOpen()) updateControls(); };
 
   function updateDisplays(monitors) {
     displays = monitors.filter(display => display.active && display.width > 0 && display.height > 0);
@@ -211,7 +214,7 @@
   });
   monitor.addEventListener('change', () => { feedback = ''; updateControls(); });
   $('#btn-motion-play').addEventListener('click', async () => {
-    if (!selected || !monitor.value || busy) return;
+    if (!selected || !monitor.value || busy || S.pendingRecovery) return;
     busy = true;
     feedback = t('motionStarting');
     updateControls();
