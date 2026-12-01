@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { openTransactions } = require('./desktop-transactions');
 const { DEFAULT_FRAMING, imagePlacement, monitorBounds, framingViewport } = require('../renderer/framing');
 
 const WINDOWS_STYLES = ['center', 'tile', 'stretch', 'fit', 'fill', 'span'];
@@ -48,11 +49,23 @@ function displayError() {
   return Object.assign(new Error('所选显示器或布局已改变，请重新选择显示器。'), { code: 'DESKTOP_CHANGED' });
 }
 
+function validTopology(monitors) {
+  if (!Array.isArray(monitors) || !monitors.length) return false;
+  const ids = new Set();
+  for (const m of monitors) {
+    if (!m || m.active === false || typeof m.id !== 'string' || !m.id.trim() ||
+        ![m.x, m.y, m.width, m.height].every(Number.isSafeInteger) || m.width <= 0 || m.height <= 0) return false;
+    const id = m.id.toLowerCase();
+    if (ids.has(id)) return false;
+    ids.add(id);
+  }
+  return true;
+}
+
 function selectTargets(before, options) {
   const id = options.monitorId;
   const monitors = before.monitors;
-  if (options.topology != null && (!Array.isArray(options.topology) ||
-      options.topology.some(m => typeof m?.id !== 'string') ||
+  if ((options.requireTopology || options.topology != null) && (!validTopology(options.topology) ||
       topologyKey(options.topology) !== topologyKey(monitors))) throw displayError();
   if (id === null) return monitors;
   const monitor = monitors.find(m => m.id === id);
@@ -73,6 +86,16 @@ function primaryMonitor(monitors) {
 function createDesktop({ directory, store, engine, decode, prepareImage }) {
   const images = path.join(directory, 'images');
   const managedImage = file => samePath(path.dirname(file), images);
+  const transactions = openTransactions(directory, () => store.state.desktop.undo);
+  function requireIdleTransaction() {
+    if (transactions.read().pending) {
+      throw Object.assign(new Error('请先恢复未完成的桌面操作。'), { code: 'DESKTOP_RECOVERY_PENDING' });
+    }
+  }
+  function begin(kind, receipt) {
+    const { undo } = transactions.read();
+    transactions.write({ undo, pending: { kind, receipt, remaining: receipt.ids, writerPid: engine.writerPid?.() } });
+  }
 
   let busy = false;
   function exclusive(action) {
@@ -81,7 +104,9 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       busy = true;
       try { return await action(...args); }
       catch (error) {
-        if (error.code === 'DESKTOP_CHANGED') return { ok: false, code: error.code, error: error.message };
+        if (error.code === 'DESKTOP_CHANGED' || error.code === 'DESKTOP_RECOVERY_PENDING') {
+          return { ok: false, code: error.code, error: error.message };
+        }
         throw error;
       } finally { busy = false; }
     };
@@ -100,11 +125,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     const result = await engine.run('desktop');
     if (!result.ok) throw new Error(result.error);
     const monitors = result.desktop?.monitors;
-    if (!Array.isArray(monitors) || !monitors.length ||
-        monitors.some(m => !m || m.active === false || typeof m.id !== 'string' || !m.id.trim() ||
-          ![m.x, m.y, m.width, m.height].every(Number.isSafeInteger) || m.width <= 0 || m.height <= 0 ||
-          typeof m.wallpaper !== 'string') ||
-        new Set(monitors.map(m => m.id.toLowerCase())).size !== monitors.length) throw displayError();
+    if (!validTopology(monitors) || monitors.some(m => typeof m.wallpaper !== 'string')) throw displayError();
     return result.desktop;
   }
 
@@ -132,84 +153,141 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   async function batch(before, position, changes) {
+    const { undo, pending } = transactions.read();
+    const writerPid = engine.writerPid?.();
+    if (writerPid && writerPid !== pending.writerPid) {
+      transactions.write({ undo, pending: { ...pending, writerPid } });
+    }
     try { return await runPlan('batch', { before, position, changes }); }
     catch (error) { return { ok: false, error: error.message }; }
   }
 
-  // Only operation-private wallpaper paths prove ownership. A profile or an
-  // undo can point at a file independently chosen by the user.
-  async function recover(prior, after, changes, owned) {
+  const privateFrame = file => managedImage(file) && /^frame-[0-9a-f-]{36}\.png$/i.test(path.basename(file));
+  const isOriginal = (file, original) => samePath(file, original.wallpaper) ||
+    Boolean(original.backup && samePath(file, original.backup));
+
+  // A profile or legacy undo may point at ordinary shared files. Resume those
+  // writes only if the entire desktop matches the authorized undo in progress.
+  function matchesRecoveryProgress(current, pending) {
+    const { before, after, ids } = pending.receipt;
+    return current.color === after.color && [before.position, after.position].includes(current.position) &&
+      current.monitors.every(m => {
+        const expected = after.monitors.find(n => n.id === m.id);
+        if (!expected) return false;
+        if (!ids.includes(m.id)) return samePath(m.wallpaper, expected.wallpaper);
+        const original = before.monitors.find(n => n.id === m.id);
+        return isOriginal(m.wallpaper, original) ||
+          (pending.remaining.includes(m.id) && samePath(m.wallpaper, expected.wallpaper));
+      });
+  }
+
+  // Both a failed apply and an interrupted undo move towards receipt.before.
+  // Checkpoint a monitor only after observing the OS. A crash between a write
+  // and its checkpoint is safe: the next read sees the original or backup.
+  async function recover(manual = false) {
+    const { undo, pending } = transactions.read();
+    if (pending.writerPid && !engine.canResumeWriter(pending.writerPid)) {
+      return { ok: false, rollback: false, code: 'DESKTOP_BUSY', error: 'The previous desktop writer is still running' };
+    }
+    const { before, after } = pending.receipt;
+    const privateOutputs = (pending.kind === 'apply' || pending.receipt.privateOutputs === true) &&
+      pending.receipt.ids.every(id => privateFrame(after.monitors.find(m => m.id === id).wallpaper));
     const observations = [];
-    const layout = topologyKey(prior.monitors);
-    let layoutLost = false;
+    const layout = topologyKey(before.monitors);
+    let interrupted = false;
+    let remaining = [...pending.remaining];
     const inspect = async () => {
+      if (interrupted) return null;
       const desktop = await read().catch(() => null);
-      if (!desktop || topologyKey(desktop.monitors) !== layout) layoutLost = true;
+      if (!desktop || topologyKey(desktop.monitors) !== layout || (desktop.flags & 6)) {
+        interrupted = true;
+        return null;
+      }
       return desktop;
     };
     let current = await inspect();
-    if (prior.position !== after.position && current && sameDesktop(current, after) && owned && changes.length) {
-      await batch(current, prior.position, []);
+    if (!current) throw displayError();
+    // Position is shared by every screen. Restore it only while the whole
+    // expected snapshot still matches, before restoring individual wallpapers.
+    if (current.position !== before.position && sameDesktop(current, after)) {
+      if (privateOutputs || manual) {
+        const result = await batch(current, before.position, []);
+        if (result.quiet === false) interrupted = true;
+        current = await inspect();
+      }
+      if (current?.position !== before.position) interrupted = true;
     }
-    for (const change of changes) {
+    for (const id of pending.remaining) {
       current = await inspect();
-      const observed = current?.monitors.find(m => m.id === change.id);
-      const original = prior.monitors.find(m => m.id === change.id);
-      const row = { id: change.id, before: original.wallpaper, expected: change.wallpaper,
-        current: observed?.wallpaper ?? null, status: 'unverified' };
+      const observed = current?.monitors.find(m => m.id === id);
+      const original = before.monitors.find(m => m.id === id);
+      const expected = after.monitors.find(m => m.id === id).wallpaper;
+      const row = { id, before: original.wallpaper, expected, current: observed?.wallpaper ?? null, status: 'unverified' };
       observations.push(row);
       if (!observed) continue;
-      if (samePath(observed.wallpaper, original.wallpaper)) { row.status = 'original'; continue; }
-      if (!samePath(observed.wallpaper, change.wallpaper)) { row.status = 'external'; continue; }
-      if (!owned || layoutLost) continue;
-      const restore = originalOrBackup(original);
-      await batch(current, current.position, [{ id: change.id, wallpaper: restore }]);
-      const checked = (await inspect())?.monitors.find(m => m.id === change.id);
-      row.current = checked?.wallpaper ?? null;
-      if (checked && samePath(checked.wallpaper, restore)) row.status = 'restored';
-      else if (checked && !samePath(checked.wallpaper, change.wallpaper)) row.status = 'external';
+      if (isOriginal(row.current, original)) {
+        row.status = 'original';
+      } else if (!samePath(row.current, expected)) {
+        row.status = 'external';
+      } else if (!privateOutputs && !manual) {
+        // Leave a possibly applied shared profile path for explicit recovery.
+        continue;
+      } else if (!privateOutputs && !matchesRecoveryProgress(current, transactions.read().pending)) {
+        row.status = 'external';
+      } else {
+        const restore = originalOrBackup(original);
+        const result = await batch(current, current.position, [{ id, wallpaper: restore }]);
+        if (result.quiet === false) interrupted = true;
+        const checked = (await inspect())?.monitors.find(m => m.id === id);
+        row.current = checked?.wallpaper ?? null;
+        if (checked && samePath(checked.wallpaper, restore)) row.status = 'restored';
+        else if (checked && !samePath(checked.wallpaper, expected)) row.status = 'external';
+      }
+      if (row.status !== 'unverified') {
+        remaining = remaining.filter(remainingId => remainingId !== id);
+        transactions.write({ undo, pending: { ...transactions.read().pending, remaining } });
+      }
     }
     current = await inspect();
-    for (const row of observations) {
-      const final = current?.monitors.find(m => m.id === row.id);
-      if (!final) row.status = 'unverified';
-      else if (!samePath(final.wallpaper, row.current)) {
-        if (samePath(final.wallpaper, row.before)) row.status = 'original';
-        else row.status = samePath(final.wallpaper, row.expected) ? 'unverified' : 'external';
-      }
-      row.current = final?.wallpaper ?? null;
-    }
-    const complete = !layoutLost && current?.position === prior.position && observations.every(row => row.status !== 'unverified');
-    const rollback = complete && observations.every(row => row.status !== 'external');
-    return { rollback, complete, observations, current };
+    const complete = Boolean(current && !remaining.length);
+    const rollback = complete && current.position === before.position && pending.receipt.ids.every(id => {
+      const original = before.monitors.find(m => m.id === id);
+      const actual = current.monitors.find(m => m.id === id).wallpaper;
+      return isOriginal(actual, original);
+    });
+    if (complete) transactions.write({ undo: pending.kind === 'undo' ? null : undo, pending: null });
+    return { ok: complete, desktop: current, rollback, observations,
+      error: complete ? undefined : 'Desktop recovery is incomplete' };
   }
 
   async function change(before, position, changes, owned = false) {
+    requireIdleTransaction();
     changes = changes.filter(change => !samePath(change.wallpaper, before.monitors.find(m => m.id === change.id).wallpaper));
     if (!changes.length && before.position === position) return { ok: true, desktop: before };
-    const existingUndo = store.state.desktop.undo;
     const after = { ...before, position, monitors: before.monitors.map(m => {
       const next = changes.find(change => change.id === m.id);
       return next ? { ...m, wallpaper: next.wallpaper } : m;
     }) };
-    const prior = backup(before, new Set(changes.map(m => m.id)));
-    const undo = { before: prior, after, ids: changes.map(m => m.id) };
-    store.setDesktop({ undo });
+    const ids = changes.map(m => m.id);
+    const receipt = { before: backup(before, new Set(ids)), after, ids, privateOutputs: owned };
+    begin(owned ? 'apply' : 'profile', receipt);
     const result = await batch(before, position, changes);
-    if (result.ok) return result;
-    if (result.quiet === false) {
-      if (owned) store.setDesktop({ undo: { ...undo, pendingRecovery: true } });
-      return { ...result, rollback: false };
+    if (result.ok) {
+      try { transactions.write({ undo: receipt, pending: null }); }
+      catch (error) { return { ...result, persistence: { ok: false, error: error.message } }; }
+      return result;
     }
-    const { rollback, complete, observations, current } = await recover(prior, after, changes, owned);
-    if (complete) store.setDesktop({ undo: existingUndo });
-    else if (owned) store.setDesktop({ undo: { ...undo, pendingRecovery: true } });
-    return { ...result, rollback, observations, position: {
-      before: prior.position, expected: after.position, current: current?.position ?? null
+    if (result.quiet === false) return { ...result, rollback: false };
+    let recovery;
+    try { recovery = await recover(); }
+    catch (error) { return { ...result, rollback: false, recoveryError: error.message }; }
+    return { ...result, rollback: recovery.rollback, observations: recovery.observations, position: {
+      before: before.position, expected: position, current: recovery.desktop?.position ?? null
     } };
   }
 
   async function apply(item, options) {
+    requireIdleTransaction();
     const style = options.style;
     if (!WINDOWS_STYLES.includes(style)) throw new Error('Unknown wallpaper style');
     const framing = validateFraming(options.framing || DEFAULT_FRAMING);
@@ -280,7 +358,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
 
   async function applyLockScreen(item, options) {
     if (options.monitorId !== null) throw displayError();
-    const { width, height } = options.topology != null
+    const { width, height } = options.requireTopology || options.topology != null
       ? primaryMonitor(selectTargets(await read(), options)) : options;
     const style = options.style === 'span' ? 'fill' : options.style;
     if (!WINDOWS_STYLES.includes(style)) throw new Error('Unknown wallpaper style');
@@ -302,35 +380,26 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       if (options.topology != null) selectTargets(await read(), options);
       const result = await engine.run('lock', { image: output });
       applied = result.ok;
-      if (applied) store.setSettings({ lastLockWallpaperPath: output });
-      return { ...result, lockScreen: true };
+      if (!applied) return { ...result, lockScreen: true };
+      try {
+        store.setSettings({ lastLockWallpaperPath: output });
+        return { ...result, lockScreen: true, persistence: { ok: true } };
+      } catch (error) {
+        return { ...result, lockScreen: true, persistence: { ok: false, error: error.message } };
+      }
     } finally {
       if (!applied) await fs.promises.rm(output, { force: true });
     }
   }
 
   async function undo() {
-    const previous = store.state.desktop.undo;
+    const { undo: previous, pending } = transactions.read();
+    if (pending) return recover(true);
     if (!previous) throw new Error('No wallpaper change to undo');
     const current = await read();
-    if (previous.pendingRecovery === true) {
-      if (topologyKey(current.monitors) !== topologyKey(previous.before.monitors)) throw displayError();
-      const changes = previous.after.monitors.filter(m => previous.ids.includes(m.id));
-      // Only private apply outputs can be retried after a partial write. Old
-      // receipts and user-selected profile paths keep the strict snapshot guard.
-      if (!changes.every(m => managedImage(m.wallpaper) && /^frame-[0-9a-f-]{36}\.png$/i.test(path.basename(m.wallpaper)))) {
-        throw displayError();
-      }
-      const { complete, rollback, observations, current: desktop } = await recover(previous.before, previous.after, changes, true);
-      if (complete) store.setDesktop({ undo: null });
-      return { ok: complete, desktop, rollback, observations, error: complete ? undefined : 'Desktop recovery is incomplete' };
-    }
-    if (!sameDesktop(current, previous.after)) throw new Error('Desktop or display layout changed after the last application');
-    const changes = previous.before.monitors.filter(m => previous.ids.includes(m.id))
-      .map(m => ({ id: m.id, wallpaper: originalOrBackup(m) }));
-    const result = await runPlan('batch', { before: current, position: previous.before.position, changes });
-    if (result.ok) store.setDesktop({ undo: null });
-    return result;
+    if (!sameDesktop(current, previous.after)) throw displayError();
+    begin('undo', previous);
+    return recover(true);
   }
 
   async function saveProfile() {
@@ -342,6 +411,8 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   async function restoreProfile(quiet = false) {
+    if (quiet && transactions.read().pending) return null;
+    requireIdleTransaction();
     const current = await read();
     const profiles = store.state.desktop.profiles;
     let profile = profiles[topologyKey(current.monitors)];
@@ -380,10 +451,10 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     keep(store.state.settings.lastWallpaperPath);
     keep(store.state.settings.lastLockWallpaperPath);
     for (const item of store.state.favorites) keep(item.localPath);
-    const undoState = store.state.desktop.undo;
-    if (undoState) {
-      collect(undoState.before);
-      collect(undoState.after);
+    const { undo, pending } = transactions.read();
+    for (const receipt of [undo, pending?.receipt]) {
+      collect(receipt?.before);
+      collect(receipt?.after);
     }
     const profiles = store.state.desktop.profiles || {};
     for (const profile of Object.values(profiles)) collect(profile);
@@ -426,6 +497,10 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   return {
+    get status() {
+      const { undo, pending } = transactions.read();
+      return { undoAvailable: Boolean(undo || pending), pendingRecovery: Boolean(pending) };
+    },
     read, apply: exclusive(apply), exportFramed, applyLockScreen: exclusive(applyLockScreen),
     undo: exclusive(undo), saveProfile: exclusive(saveProfile), restoreProfile: exclusive(restoreProfile),
     resolveWallpaper: originalOrBackup, pinnedFiles, pruneImages, reclaimableImageStats

@@ -418,18 +418,26 @@ async function pruneCaches(maxAgeMs = CACHE_TTL_MS) {
 }
 
 /* ---------- apply ---------- */
-function notifyDesktopChanged(result) {
-  if (!result?.desktop) return;
-  const primary = result.desktop.monitors.find(m => m.x === 0 && m.y === 0) || result.desktop.monitors[0];
-  const primaryChanged = primary.wallpaper !== store.state.settings.lastWallpaperPath;
-  if (primaryChanged) store.setSettings({ lastWallpaperPath: primary.wallpaper });
-  if (win && !win.isDestroyed()) {
-    win.webContents.send('wallpaper:changed', {
-      ...(primaryChanged ? { background: primary.wallpaper ? currentWallpaperDataUrl(primary.wallpaper) : null } : {}),
-      history: store.state.history,
-      undoAvailable: Boolean(store.state.desktop.undo)
-    });
+function desktopReceipt(result, snapshot) {
+  const receipt = { ...result, ...desktop.status };
+  let background;
+  if (snapshot?.monitors?.length) {
+    const primary = snapshot.monitors.find(m => m.x === 0 && m.y === 0) || snapshot.monitors[0];
+    if (primary.wallpaper !== store.state.settings.lastWallpaperPath) {
+      try {
+        store.setSettings({ lastWallpaperPath: primary.wallpaper });
+        background = primary.wallpaper ? currentWallpaperDataUrl(primary.wallpaper) : null;
+      } catch (error) { receipt.notificationError = error.message; }
+    }
   }
+  if (win && !win.isDestroyed()) {
+    try {
+      win.webContents.send('wallpaper:changed', {
+        ...(background !== undefined ? { background } : {}), history: store.state.history, ...desktop.status
+      });
+    } catch (error) { receipt.notificationError = error.message; }
+  }
+  return receipt;
 }
 
 async function applyItem(item, opts = {}) {
@@ -439,15 +447,13 @@ async function applyItem(item, opts = {}) {
   let result;
   try {
     if (opts.lockScreen === true) {
-      const { physicalWidth: width, physicalHeight: height } = primaryDisplayMetrics();
-      result = await desktop.applyLockScreen(item, { ...opts, style, progress, width, height });
+      result = await desktop.applyLockScreen(item, { ...opts, style, progress });
     } else {
       result = await desktop.apply(item, { ...opts, style, progress });
     }
-  }
-  catch (error) { return { ok: false, stage, code: error.code, error: error.message }; }
-  if (!result.ok) return { ...result, stage };
-  if (opts.lockScreen === true) return result;
+  } catch (error) { return desktopReceipt({ ok: false, stage, code: error.code, error: error.message }); }
+  if (!result.ok) return desktopReceipt({ ...result, stage });
+  if (opts.lockScreen === true) return desktopReceipt(result);
   motion.stop(style === 'span' ? null : opts.monitorId);
 
   let history;
@@ -456,22 +462,19 @@ async function applyItem(item, opts = {}) {
     history = { ok: true };
   } catch (error) { history = { ok: false, error: error.message }; }
   lastAppliedId = item.id;
-  let notificationError;
-  try { notifyDesktopChanged(result); }
-  catch (error) { notificationError = error.message; }
-  return { ok: true, item, style, targetCount: result.targetCount, history, notificationError };
+  return desktopReceipt({ ok: true, item, style, targetCount: result.targetCount, history,
+    ...(result.persistence && { persistence: result.persistence }) }, result.desktop);
 }
 
 async function runDesktopAction(action) {
-  if (applying) return { ok: false, error: 'A wallpaper operation is already in progress' };
+  if (applying) return desktopReceipt({ ok: false, code: 'DESKTOP_BUSY', error: 'A wallpaper operation is already in progress' });
   applying = true;
   try {
     const result = await action();
-    if (result?.ok) notifyDesktopChanged(result);
-    return result && { ok: result.ok, error: result.error, code: result.code, rollback: result.rollback,
-      observations: result.observations, undoAvailable: Boolean(store.state.desktop.undo) };
+    return result && desktopReceipt({ ok: result.ok, error: result.error, code: result.code, rollback: result.rollback,
+      observations: result.observations, persistence: result.persistence }, result.ok && result.desktop);
   } catch (error) {
-    return { ok: false, error: error.message, undoAvailable: Boolean(store.state.desktop.undo) };
+    return desktopReceipt({ ok: false, error: error.message, code: error.code });
   } finally { applying = false; }
 }
 
@@ -497,7 +500,7 @@ function onDisplaysChanged() {
       try { win.setAspectRatio(primaryDisplayMetrics().aspect); } catch (e) { /* ignore */ }
     }
     const status = await refreshDisplayStatus(true);
-    if (status?.ok && !SELFTEST && Object.keys(store.state.desktop.profiles).length) {
+    if (status?.ok && !SELFTEST && !desktop.status.pendingRecovery && Object.keys(store.state.desktop.profiles).length) {
       if (applying) { onDisplaysChanged(); return; }
       await runDesktopAction(() => desktop.restoreProfile(true));
     }
@@ -646,7 +649,7 @@ function bootstrapPayload() {
     history: store.state.history,
     credentials: publicCredentials(),
     folders: store.state.customFolders,
-    undoAvailable: Boolean(store.state.desktop.undo),
+    ...desktop.status,
     runtime: { electron: process.versions.electron || 'unknown', node: process.versions.node }
   };
 }
@@ -708,13 +711,13 @@ ipcMain.handle('sources:wallhavenMore', async (_e, { query, page, genre, filters
   }
 });
 
-ipcMain.handle('item:apply', async (event, payload) => {
-  if (applying) return { ok: false, error: '另一个应用操作正在进行' };
+ipcMain.handle('item:apply', async (event, payload = {}) => {
+  if (applying) return desktopReceipt({ ok: false, code: 'DESKTOP_BUSY', error: '另一个应用操作正在进行' });
   applying = true;
   const progress = stage => {
     if (!event.sender.isDestroyed()) event.sender.send('wallpaper:applyProgress', stage);
   };
-  try { return await applyItem(payload.item, { ...payload, progress }); } finally { applying = false; }
+  try { return await applyItem(payload?.item, { ...payload, requireTopology: true, progress }); } finally { applying = false; }
 });
 ipcMain.handle('desktop:undo', () => runDesktopAction(desktop.undo));
 ipcMain.handle('desktop:saveProfile', () => runDesktopAction(desktop.saveProfile));

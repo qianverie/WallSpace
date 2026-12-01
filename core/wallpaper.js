@@ -88,7 +88,15 @@ function createEngine({ spawnWorker = spawn, timeoutMs = REQUEST_TIMEOUT_MS, sto
     });
   }
 
-  return { run, warmup() { try { ensureWorker(); } catch { /* retry on request */ } },
+  // A replacement main process can start before an orphaned COM writer exits.
+  // The journal records its PID before enqueueing the native batch.
+  function writerPid() { return ensureWorker()?.child.pid; }
+  function canResumeWriter(pid) {
+    if (worker?.child.pid === pid) return !worker.failure;
+    try { process.kill(pid, 0); return false; }
+    catch (error) { return error.code === 'ESRCH'; }
+  }
+  return { run, writerPid, canResumeWriter, warmup() { try { ensureWorker(); } catch { /* retry on request */ } },
     dispose() { disposed = true; if (worker) retire(worker, 'Engine disposed'); } };
 }
 
