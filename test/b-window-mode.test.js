@@ -1,0 +1,298 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { normalPlacement, WindowMode } = require('../core/window-mode');
+
+const primary = { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1 };
+const left = { id: 2, bounds: { x: -1600, y: -120, width: 1600, height: 1000 },
+  workArea: { x: -1600, y: -120, width: 1600, height: 960 }, scaleFactor: 1.5 };
+const secondaryBounds = { x: -1450, y: 30, width: 1200, height: 675 };
+
+function fakeScreen() {
+  return Object.assign(new EventEmitter(), {
+    displays: structuredClone([primary, left]),
+    getPrimaryDisplay() { return this.displays[0]; },
+    getAllDisplays() { return this.displays; },
+    getDisplayMatching(rect) { return this.displays.find(d => rect.x >= d.bounds.x &&
+      rect.x < d.bounds.x + d.bounds.width) || this.displays[0]; }
+  });
+}
+
+class FakeWindow extends EventEmitter {
+  constructor(opts, screen) {
+    super();
+    const { x, y, width, height } = opts;
+    this.screen = screen;
+    this.bounds = this.normal = { x, y, width, height };
+    this.fullscreen = opts.fullscreen;
+    this.resizable = opts.resizable;
+    this.requests = [];
+    this.loads = [];
+    this.events = [];
+    this.webContents = { isDestroyed: () => this.isDestroyed(), send: (...args) => this.events.push(args) };
+  }
+  getBounds() { return this.bounds; }
+  getNormalBounds() { return this.normal; }
+  isFullScreen() { return this.fullscreen; }
+  isDestroyed() { return !!this.destroyed; }
+  isMinimized() { return false; }
+  isMaximized() { return !!this.maximized; }
+  isResizable() { return this.resizable; }
+  isVisible() { return !!this.visible; }
+  setResizable(value) { this.resizable = value; }
+  setAspectRatio(value) { this.aspect = value; }
+  setMinimumSize(width, height) { this.minSize = [width, height]; }
+  setBounds(rect) {
+    this.normal = this.bounds = { ...rect };
+    this.emit('moved');
+    this.emit('resized');
+  }
+  maximize() {
+    this.maximized = true;
+    this.bounds = this.screen.getDisplayMatching(this.normal).workArea;
+    this.emit('maximize');
+  }
+  unmaximize() { this.maximized = false; this.bounds = this.normal; this.emit('unmaximize'); }
+  setFullScreen(flag) { this.requests.push(flag); }
+  complete(flag) {
+    this.fullscreen = flag;
+    this.maximized = false;
+    this.bounds = flag ? this.screen.getDisplayMatching(this.normal).bounds : this.normal;
+    this.emit('resized');
+    this.emit(flag ? 'enter-full-screen' : 'leave-full-screen');
+  }
+  show() { this.visible = true; }
+  hide() { this.visible = false; }
+  focus() {}
+  moveTop() {}
+  loadFile(file) { this.loads.push(file); }
+  destroy() { this.destroyed = true; this.emit('closed'); }
+}
+
+// Run actual main-process registration and startup with an in-memory store.
+// Electron, the OS, timers and source providers are replaced at the boundary.
+async function launch(settings = {}) {
+  const handlers = new Map(), shortcuts = new Map(), windows = [];
+  const screen = fakeScreen(), ipcMain = new EventEmitter();
+  let menu;
+  const app = Object.assign(new EventEmitter(), {
+    requestSingleInstanceLock: () => true, whenReady: async () => {},
+    setAppUserModelId() {}, quit() { this.emit('before-quit'); }
+  });
+  ipcMain.handle = (key, fn) => handlers.set(key, fn);
+  const electron = {
+    app, ipcMain, screen,
+    protocol: { registerSchemesAsPrivileged() {}, handle() {} },
+    BrowserWindow: class extends FakeWindow {
+      constructor(opts) { super(opts, screen); windows.push(this); }
+    },
+    Tray: class extends EventEmitter { setToolTip() {} setContextMenu(m) { menu = m; } },
+    Menu: { buildFromTemplate: template => template },
+    globalShortcut: { register: (key, fn) => shortcuts.set(key, fn) }
+  };
+  const modules = {
+    electron, 'node:fs': { mkdirSync() {} },
+    './core/window-mode': { normalPlacement, WindowMode },
+    './core/store': { Store: class {
+      constructor() { this.state = { settings }; }
+      setSettings(patch) { Object.assign(settings, patch); }
+    } },
+    './core/wallpaper': { warmup() {}, dispose() {} },
+    './core/desktop': { createDesktop: () => ({}) },
+    './core/motion': { createMotion: () => ({ quit() {} }) },
+    './core/backup': { createBackup: () => ({}) }
+  };
+  const root = path.join(__dirname, '..');
+  const inertTimer = () => ({ unref() {} });
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), {
+    require(name) {
+      if (Object.hasOwn(modules, name)) return modules[name];
+      // Other feature IPCs are registered but never invoked by these tests.
+      if (name.startsWith('./core/')) return {};
+      if (name.startsWith('node:')) return require(name);
+      throw new Error('Missing fake for ' + name);
+    },
+    __dirname: root, process: { env: {}, platform: 'win32' },
+    setTimeout: inertTimer, setInterval: inertTimer, clearTimeout() {}, clearInterval() {}
+  }, { filename: 'main.js' });
+  await Promise.resolve();
+  return { win: windows[0], windows, app, screen, settings, shortcuts, menu,
+    invoke: (name, args) => handlers.get(name)({}, args) };
+}
+
+test('settings, F IPC, tray, global shortcut and legacy IPC operate on one loaded renderer', async () => {
+  const env = await launch({ windowMode: 'window', windowBounds: secondaryBounds });
+  const { win, invoke, menu, shortcuts, windows, settings } = env;
+  const renderer = win.webContents;
+  const request = invoke('window:setMode', { mode: 'immersive' }); // before ready
+  assert.deepEqual(win.requests, []);
+  win.emit('ready-to-show');
+  assert.deepEqual(win.requests, [true]);
+  win.complete(true);
+  assert.deepEqual(await request, { ok: true, mode: 'immersive' });
+  assert.equal(win.resizable, false);
+  win.hide();
+  for (const [toggle, expected] of [
+    [menu[1].click, false], [shortcuts.get('CommandOrControl+Alt+M'), true],
+    [() => invoke('window:toggleMode'), false], [() => invoke('window:fullscreen'), true]
+  ]) {
+    const result = toggle();
+    assert.equal(win.requests.at(-1), expected);
+    win.complete(expected);
+    const mode = expected ? 'immersive' : 'window';
+    assert.deepEqual(await result, { ok: true, mode });
+    assert.equal(invoke('window:mode').mode, mode);
+    assert.equal(settings.windowMode, mode);
+    assert.equal(win.events.at(-1)[1].mode, mode);
+    assert.equal(win.visible, true);
+  }
+  assert.equal(windows.length, 1);
+  assert.equal(win.loads.length, 1);
+  assert.equal(win.webContents, renderer);
+  assert.equal(win.destroyed, undefined);
+});
+
+test('rapid toggles coalesce at native boundaries, ignoring duplicate events and transition resizes', async () => {
+  const { win, invoke, settings } = await launch({ windowMode: 'window', windowBounds: secondaryBounds });
+  win.emit('ready-to-show');
+  const a = invoke('window:toggleMode'), b = invoke('window:toggleMode');
+  assert.deepEqual(win.requests, [true]);
+  win.emit('leave-full-screen'); // stale duplicate
+  win.complete(true);
+  win.emit('enter-full-screen');
+  await Promise.resolve();
+  assert.deepEqual(win.requests, [true, false]);
+  const c = invoke('window:setMode', { mode: 'window' });
+  win.complete(false);
+  for (const result of await Promise.all([a, b, c])) assert.deepEqual(result, { ok: true, mode: 'window' });
+  assert.deepEqual(win.bounds, secondaryBounds);
+  assert.equal(settings.windowBounds.displayId, left.id);
+  assert.equal(win.resizable, true);
+});
+
+test('restores maximized state, normal bounds and non-resizable preference on changed mixed-DPI display', async () => {
+  const { win, invoke, screen } = await launch({
+    windowMode: 'window', windowBounds: { ...secondaryBounds, resizable: false, maximized: true }
+  });
+  win.emit('ready-to-show');
+  assert.equal(win.maximized, true);
+  const entering = invoke('window:toggleMode');
+  win.complete(true);
+  await entering;
+  Object.assign(screen.displays[1], { scaleFactor: 2, bounds: { x: 1920, y: 0, width: 1300, height: 800 },
+    workArea: { x: 1950, y: 20, width: 1250, height: 750 } });
+  const leaving = invoke('window:toggleMode');
+  win.complete(false);
+  await leaving;
+  assert.equal(win.maximized, true);
+  assert.equal(win.resizable, false);
+  win.unmaximize();
+  assert.deepEqual(win.bounds, { x: 2000, y: 95, width: 1200, height: 675 });
+});
+
+test('disconnected screen centers and fits on primary on fullscreen exit and reopen', async () => {
+  const settings = { windowMode: 'window', windowBounds: secondaryBounds };
+  const env = await launch(settings);
+  env.win.emit('ready-to-show');
+  const pending = env.invoke('window:toggleMode');
+  env.win.complete(true);
+  await pending;
+  env.invoke('window:quit');
+  env.win.emit('close', { preventDefault: assert.fail });
+  env.win.destroy();
+  const reopened = await launch(settings);
+  reopened.screen.displays.pop();
+  reopened.screen.displays[0].workArea = { x: 10, y: 10, width: 800, height: 600 };
+  const win = reopened.win;
+  assert.equal(win.isFullScreen(), true);
+  win.emit('ready-to-show');
+  const result = reopened.invoke('window:toggleMode');
+  win.complete(false);
+  await result;
+  assert.deepEqual(win.bounds, { x: 10, y: 85, width: 800, height: 450 });
+  assert.ok(win.minSize[0] <= 800 && win.minSize[1] <= 450);
+  let prevented = false;
+  win.emit('close', { preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(win.visible, false);
+  reopened.app.emit('second-instance');
+  assert.equal(win.visible, true);
+  assert.equal(reopened.windows.length, 1);
+});
+
+test('initial fullscreen exits to regular default size and interrupted IPC resolves on close', async () => {
+  const { win, invoke } = await launch();
+  win.emit('ready-to-show');
+  const request = invoke('window:toggleMode');
+  win.complete(false);
+  await request;
+  assert.ok(win.bounds.width < primary.workArea.width);
+  assert.equal(win.resizable, true);
+  const pending = invoke('window:toggleMode');
+  win.destroy();
+  assert.deepEqual(await pending, { ok: false, mode: 'window' });
+});
+
+test('startup retries an ignored fullscreen flag without saving the primary fullscreen dimensions', async () => {
+  const settings = { windowMode: 'immersive', windowBounds: secondaryBounds };
+  const { win, invoke } = await launch(settings);
+  win.fullscreen = false;
+  win.emit('ready-to-show');
+  assert.deepEqual(win.requests, [true]);
+  assert.deepEqual(win.bounds, primary.bounds);
+  assert.deepEqual(settings.windowBounds, secondaryBounds);
+  win.complete(true);
+  await Promise.resolve();
+  const result = invoke('window:toggleMode');
+  win.complete(false);
+  assert.deepEqual(await result, { ok: true, mode: 'window' });
+  assert.deepEqual(win.bounds, secondaryBounds);
+});
+
+test('pre-ready exit from ignored initial fullscreen reports window mode to every caller', async () => {
+  const { win, invoke, settings } = await launch({ windowMode: 'immersive', windowBounds: secondaryBounds });
+  win.fullscreen = false;
+  const result = invoke('window:toggleMode');
+  win.emit('ready-to-show');
+  assert.deepEqual(await result, { ok: true, mode: 'window' });
+  assert.equal(invoke('window:mode').mode, 'window');
+  assert.equal(settings.windowMode, 'window');
+  assert.deepEqual(win.bounds, secondaryBounds);
+});
+
+test('native exit and synchronous re-entry events update the live renderer', async () => {
+  const { win, invoke } = await launch();
+  win.emit('ready-to-show');
+  win.complete(false);
+  await Promise.resolve();
+  const bounds = { ...win.bounds };
+  assert.equal(invoke('window:mode').mode, 'window');
+  win.setFullScreen = function (flag) { this.complete(flag); };
+  assert.deepEqual(await invoke('window:toggleMode'), { ok: true, mode: 'immersive' });
+  assert.deepEqual(await invoke('window:toggleMode'), { ok: true, mode: 'window' });
+  assert.deepEqual(win.bounds, bounds);
+  assert.equal(win.events.at(-1)[1].mode, 'window');
+});
+
+test('old size-only preferences retain their dimensions and center on the primary work area', () => {
+  assert.deepEqual(normalPlacement(fakeScreen(), { width: 1000, height: 600 }, 16 / 9).bounds,
+    { x: 460, y: 220, width: 1000, height: 600 });
+});
+
+test('missing native event resolves from actual state and an ignored transition can be retried', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { win, invoke } = await launch({ windowMode: 'window' });
+  win.emit('ready-to-show');
+  const ignored = invoke('window:toggleMode');
+  t.mock.timers.tick(3000);
+  assert.deepEqual(await ignored, { ok: false, mode: 'window' });
+  const retry = invoke('window:toggleMode');
+  win.fullscreen = true;
+  t.mock.timers.tick(3000);
+  assert.deepEqual(await retry, { ok: true, mode: 'immersive' });
+});

@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
 const { Store } = require('./core/store');
+const { normalPlacement, WindowMode } = require('./core/window-mode');
 const providers = require('./core/providers');
 const wallpaper = require('./core/wallpaper');
 const { createDesktop } = require('./core/desktop');
@@ -61,9 +62,9 @@ let displayTimer;
 let displayStatus = null;
 let displayRead = null;
 let displayRevision = 0;
-let rebuilding = false;
+let modeController = null;
 let windowMode = store.state.settings.windowMode === 'window' ? 'window' : 'immersive';
-// Self-check override: WS_MODE=window proves a standard framed window renders.
+// Self-check override: WS_MODE=window proves the regular window renders.
 if (process.env.WS_MODE === 'window' || process.env.WS_MODE === 'immersive') {
   windowMode = process.env.WS_MODE;
 }
@@ -108,50 +109,38 @@ async function loadStartupPaper() {
 }
 
 /* ---------- window: immersive (frameless fullscreen) or standard window ---------- */
-function saveBounds() {
-  if (!win || win.isDestroyed() || windowMode !== 'window') return;
-  try { store.setSettings({ windowBounds: win.getBounds() }); } catch (e) { /* ignore */ }
-}
-
 function primaryDisplayMetrics() {
   const display = screen.getPrimaryDisplay();
   const b = display.bounds;
-  const wa = display.workArea;
   const sf = display.scaleFactor || 1;
   const rawAspect = b.height > 0 ? b.width / b.height : 16 / 9;
   const aspect = Math.max(0.5, Math.min(3.6, rawAspect));
-  const maxW = Math.max(900, Math.round(wa.width * 0.78));
-  const maxH = Math.max(600, Math.round(wa.height * 0.78));
-  let width = maxW;
-  let height = Math.round(width / aspect);
-  if (height > maxH) {
-    height = maxH;
-    width = Math.round(height * aspect);
-  }
   return {
-    display,
     bounds: b,
-    workArea: wa,
-    scaleFactor: sf,
     aspect,
     physicalWidth: Math.round(b.width * sf),
-    physicalHeight: Math.round(b.height * sf),
-    defaultWidth: width,
-    defaultHeight: height
+    physicalHeight: Math.round(b.height * sf)
   };
 }
 
+function saveWindowSettings(patch) {
+  try { store.setSettings(patch); }
+  catch (error) { console.warn('[window] Unable to save preferences:', error.message); }
+}
+
 function createWindow() {
+  if (win && !win.isDestroyed()) return;
   const immersive = windowMode !== 'window';
   const metrics = primaryDisplayMetrics();
-  const { display, bounds: b, workArea: wa, aspect } = metrics;
+  const { bounds, aspect } = metrics;
   const saved = store.state.settings.windowBounds;
+  const normal = normalPlacement(screen, saved, aspect);
   const opts = {
-    // Both modes stay frameless: the integrated editorial surface must not
-    // grow a Windows title bar / menu strip when switching to window mode.
+    ...(immersive ? bounds : normal.bounds),
+    ...(!immersive && { minWidth: normal.minWidth, minHeight: normal.minHeight }),
     frame: false,
     fullscreen: immersive,
-    resizable: !immersive,
+    resizable: !immersive && saved?.resizable !== false,
     backgroundColor: '#000000',
     show: false,
     title: 'WALL／SCAPE',
@@ -163,95 +152,63 @@ function createWindow() {
       webSecurity: true
     }
   };
-  if (immersive) {
-    // FULLSCREEN must use the entire display bounds. A hard 1600x1000 cap
-    // left the window at ~70% of a high-DPI screen even with fullscreen:true.
-    opts.x = b.x; opts.y = b.y;
-    opts.width = b.width; opts.height = b.height;
-  } else {
-    const savedValid = saved && Number.isFinite(saved.width) && Number.isFinite(saved.height) &&
-      saved.width >= 900 && saved.height >= 560;
-    const savedRatio = savedValid ? saved.width / saved.height : 0;
-    const ratioMatches = savedValid && Math.abs(savedRatio - aspect) <= 0.03;
-    opts.width = ratioMatches ? saved.width : metrics.defaultWidth;
-    opts.height = ratioMatches ? saved.height : metrics.defaultHeight;
-    opts.minWidth = Math.min(960, Math.round(600 * aspect));
-    opts.minHeight = Math.min(640, Math.round(opts.minWidth / aspect));
-    // Never restore a stale position that pins the frameless window to a
-    // corner or off-screen; centre it instead.
-    const inBounds = ratioMatches && Number.isFinite(saved.x) && Number.isFinite(saved.y) &&
-      saved.x >= wa.x - 40 && saved.y >= wa.y - 40 &&
-      saved.x + opts.width <= wa.x + wa.width + 80 &&
-      saved.y + opts.height <= wa.y + wa.height + 80;
-    if (inBounds) {
-      opts.x = saved.x; opts.y = saved.y;
-    } else {
-      opts.center = true;
+  const window = new BrowserWindow(opts);
+  win = window;
+  const controller = new WindowMode(window, screen, {
+    initialMode: windowMode, saved,
+    remember: windowBounds => saveWindowSettings({ windowBounds }),
+    getAspect: () => primaryDisplayMetrics().aspect,
+    onMode(mode) {
+      windowMode = mode;
+      saveWindowSettings({ windowMode: mode, pendingFeedback: '' });
+      if (!window.webContents.isDestroyed()) window.webContents.send('window:resized', { mode });
     }
-  }
-  win = new BrowserWindow(opts);
-  win.on('focus', () => refreshDisplayStatus(true));
-  // WINDOW is a uniformly scaled copy matching the primary display's real aspect ratio.
-  if (!immersive) {
-    try { win.setAspectRatio(aspect); } catch (e) { /* unsupported */ }
-  }
+  });
+  modeController = controller;
+  window.on('focus', () => refreshDisplayStatus(true));
+  if (!immersive) window.setAspectRatio(aspect);
   if (SELFTEST) {
     fs.writeFileSync(path.join(DATA, 'selfcheck-window.json'), JSON.stringify({
       mode: windowMode, frame: opts.frame, fullscreen: opts.fullscreen,
       resizable: opts.resizable, width: opts.width, height: opts.height
     }, null, 2));
   }
-  win.loadFile(path.join(ROOT, 'renderer', 'index.html'));
-  win.once('ready-to-show', () => {
-    if (windowMode !== 'window') {
-      // Second guard: some Windows/DPI combinations ignore the constructor
-      // flag when an explicit size was supplied.
-      try {
-        const b = screen.getPrimaryDisplay().bounds;
-        win.setFullScreen(true);
-        win.setBounds(b);
-      } catch (e) { /* unsupported */ }
-    }
-    win.show(); win.focus();
+  window.once('ready-to-show', () => {
+    window.show();
+    controller.start();
+    window.focus();
   });
-  win.on('close', e => {
-    if (windowMode === 'window') saveBounds();
-    if (!app.isQuitting && !rebuilding) { e.preventDefault(); win.hide(); }
+  window.on('close', e => {
+    controller.saveNormal();
+    if (!app.isQuitting) { e.preventDefault(); window.hide(); }
   });
-  win.on('moved', saveBounds);
-  // Dragging a frameless edge does not always dispatch a DOM resize event;
-  // push an explicit signal so the 16:9 stage always re-scales in sync.
-  const notifyResize = () => {
-    if (win && !win.isDestroyed()) win.webContents.send('window:resized');
-  };
-  win.on('resized', () => { saveBounds(); notifyResize(); });
-  win.on('maximize', notifyResize);
-  win.on('unmaximize', notifyResize);
-  win.on('restore', notifyResize);
-  win.on('enter-full-screen', notifyResize);
-  win.on('leave-full-screen', notifyResize);
+  window.once('closed', () => {
+    if (win === window) { win = null; modeController = null; }
+  });
+  window.on('moved', () => controller.saveNormal());
+  for (const event of ['resized', 'maximize', 'unmaximize', 'restore']) {
+    window.on(event, () => {
+      controller.saveNormal();
+      window.webContents.send('window:resized');
+    });
+  }
+  window.loadFile(path.join(ROOT, 'renderer', 'index.html'));
 }
 
-// Electron cannot toggle `frame` on a live BrowserWindow, so switching modes
-// rebuilds the window. Tray, shortcuts and IPC all reference `win` lazily.
 function setWindowMode(mode) {
+  if (app.isQuitting) return { ok: false, mode: windowMode };
+  if (!win || win.isDestroyed()) createWindow();
   const next = mode === 'window' ? 'window' : 'immersive';
-  if (next === windowMode) return { ok: true, mode: windowMode };
-  saveBounds();
-  windowMode = next;
-  // The renderer is destroyed by the rebuild; park the receipt so the new
-  // window can show it on bootstrap.
-  store.setSettings({
-    windowMode: next,
-    pendingFeedback: next === 'window' ? 'modeWindow' : 'modeFullscreen'
-  });
-  rebuilding = true;
-  const old = win;
-  win = null;
-  try { if (old && !old.isDestroyed()) old.destroy(); } catch (e) { /* ignore */ }
-  createWindow();
-  rebuilding = false;
-  return { ok: true, mode: next };
+  if (next !== modeController.desired) {
+    dragOrigin = null;
+    if (modeController.ready && (win.isMinimized() || !win.isVisible())) showWindow();
+  }
+  return modeController.request(next);
+}
+
+function toggleWindowMode() {
+  const current = modeController?.desired ?? windowMode;
+  return setWindowMode(current === 'window' ? 'immersive' : 'window');
 }
 
 function showWindow() {
@@ -271,7 +228,7 @@ function buildTray() {
   tray.setToolTip('WALL／SCAPE — 双击显示');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '显示 / 隐藏', click: () => win && (win.isVisible() ? win.hide() : showWindow()) },
-    { label: '窗口模式 / 沉浸模式', click: () => setWindowMode(windowMode === 'window' ? 'immersive' : 'window') },
+    { label: '窗口模式 / 沉浸模式', click: toggleWindowMode },
     { type: 'separator' },
     { label: '下一张', click: () => step(1) },
     { label: '上一张', click: () => step(-1) },
@@ -285,7 +242,7 @@ function buildTray() {
 function registerShortcuts() {
   const pairs = [
     ['CommandOrControl+Alt+W', () => win && (win.isVisible() ? win.hide() : showWindow())],
-    ['CommandOrControl+Alt+M', () => setWindowMode(windowMode === 'window' ? 'immersive' : 'window')],
+    ['CommandOrControl+Alt+M', toggleWindowMode],
     ['CommandOrControl+Alt+Right', () => step(1)],
     ['CommandOrControl+Alt+Left', () => step(-1)],
     ['CommandOrControl+Alt+S', () => favoriteCurrent()]
@@ -803,7 +760,7 @@ ipcMain.handle('motion:stop', (_e, monitorId) => {
 });
 ipcMain.handle('settings:set', (_e, patch) => store.setSettings(patch));
 ipcMain.handle('window:setMode', (_e, { mode } = {}) => setWindowMode(mode));
-ipcMain.handle('window:toggleMode', () => setWindowMode(windowMode === 'window' ? 'immersive' : 'window'));
+ipcMain.handle('window:toggleMode', toggleWindowMode);
 ipcMain.handle('window:mode', () => ({ mode: windowMode }));
 
 ipcMain.handle('settings:autostart', (_e, { enabled } = {}) => {
@@ -905,13 +862,13 @@ ipcMain.handle('shell:open', (_e, url) => {
    process using real screen coordinates. */
 let dragOrigin = null;
 ipcMain.on('window:dragStart', () => {
-  if (!win || win.isDestroyed() || windowMode !== 'window') return;
+  if (!modeController?.normal || win.isMaximized()) return;
   const b = win.getBounds();
   const p = screen.getCursorScreenPoint();
   dragOrigin = { px: p.x, py: p.y, bx: b.x, by: b.y, w: b.width, h: b.height };
 });
 ipcMain.on('window:dragMove', () => {
-  if (!dragOrigin || !win || win.isDestroyed()) return;
+  if (!dragOrigin || !modeController?.normal || win.isMaximized()) return;
   const p = screen.getCursorScreenPoint();
   try {
     win.setBounds({
@@ -924,7 +881,7 @@ ipcMain.on('window:dragMove', () => {
 ipcMain.on('window:dragEnd', () => { dragOrigin = null; });
 
 ipcMain.handle('window:hide', () => { if (win) win.hide(); return true; });
-ipcMain.handle('window:fullscreen', () => setWindowMode(windowMode === 'window' ? 'immersive' : 'window'));
+ipcMain.handle('window:fullscreen', toggleWindowMode);
 ipcMain.handle('window:quit', () => { app.isQuitting = true; app.quit(); return true; });
 
 /* ---------- lifecycle ---------- */
@@ -1118,6 +1075,7 @@ if (!gotLock) {
 }
 
 app.on('before-quit', () => {
+  app.isQuitting = true;
   clearTimeout(wallhavenSeedTimer);
   for (const job of aiJobs.values()) job.controller.abort();
   clearTimeout(cacheGcStartupTimer);
