@@ -5,7 +5,8 @@
 // reported as success.
 
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { createInterface } = require('node:readline');
 
 // powershell.exe cannot read files inside app.asar; the portable build keeps
@@ -17,10 +18,24 @@ const SCRIPT = process.env.WSP_ENGINE
       : path.join(__dirname, 'wallpaper.ps1'));
 
 const REQUEST_TIMEOUT_MS = 45000;
+const execFileAsync = promisify(execFile);
+const validCreated = ticks => typeof ticks === 'string' && /^[1-9]\d{0,18}$/.test(ticks);
+
+// Query a foreign PID without signalling it. Only GetProcessById's missing-ID
+// exception denotes absence. Access denied, timeouts and bad output stay fenced.
+async function queryProcessCreated(pid) {
+  const command = "$ErrorActionPreference='Stop'; try { $p=[Diagnostics.Process]::GetProcessById(" + pid +
+    ") } catch [ArgumentException] { 'absent'; exit }; try { $p.StartTime.ToFileTimeUtc() } finally { $p.Dispose() }";
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+    { windowsHide: true, timeout: 5000, maxBuffer: 8192 });
+  const value = stdout.trim();
+  return value === 'absent' ? null : value;
+}
 
 // A timed-out writer can still be inside COM. Keep its slot until close so
 // verification and recovery can never run beside a retiring writer.
-function createEngine({ spawnWorker = spawn, timeoutMs = REQUEST_TIMEOUT_MS, stopMs = 3000 } = {}) {
+function createEngine({ spawnWorker = spawn, queryCreated = queryProcessCreated,
+  timeoutMs = REQUEST_TIMEOUT_MS, stopMs = 3000 } = {}) {
   let worker = null;
   let disposed = false;
   let nextId = 0;
@@ -72,8 +87,12 @@ function createEngine({ spawnWorker = spawn, timeoutMs = REQUEST_TIMEOUT_MS, sto
     return instance;
   }
 
-  function run(action, args = {}) {
+  function run(action, args = {}, expectedWriter) {
     return new Promise(resolve => {
+      if (expectedWriter && (!worker || worker.child.pid !== expectedWriter.writerPid ||
+          worker.created !== expectedWriter.writerCreated)) {
+        return resolve({ ok: false, action, error: 'The journaled desktop writer has changed' });
+      }
       let instance;
       try { instance = ensureWorker(); }
       catch (error) { return resolve({ ok: false, action, error: error.message }); }
@@ -88,15 +107,45 @@ function createEngine({ spawnWorker = spawn, timeoutMs = REQUEST_TIMEOUT_MS, sto
     });
   }
 
-  // A replacement main process can start before an orphaned COM writer exits.
-  // The journal records its PID before enqueueing the native batch.
   function writerPid() { return ensureWorker()?.child.pid; }
-  function canResumeWriter(pid) {
-    if (worker?.child.pid === pid) return !worker.failure;
-    try { process.kill(pid, 0); return false; }
-    catch (error) { return error.code === 'ESRCH'; }
+  async function writerIdentity() {
+    const instance = ensureWorker();
+    if (!instance || instance.failure) throw new Error('Desktop writer unavailable');
+    if (!instance.created) {
+      const result = await run('writerIdentity');
+      if (!result.ok || instance !== worker || instance.failure || !Number.isSafeInteger(result.writerPid) ||
+          result.writerPid <= 0 || result.writerPid !== instance.child.pid || !validCreated(result.writerCreated)) {
+        throw new Error('Could not identify the desktop writer');
+      }
+      instance.created = result.writerCreated;
+    }
+    return { writerPid: instance.child.pid, writerCreated: instance.created };
   }
-  return { run, writerPid, canResumeWriter, warmup() { try { ensureWorker(); } catch { /* retry on request */ } },
+
+  // A retired worker may have settled its promises while still inside COM.
+  function locallyQuiet() { return !worker || (!worker.failure && worker.pending.size === 0); }
+  async function previousWriterExited(pid, created) {
+    try {
+      const observed = await queryCreated(pid);
+      return locallyQuiet() && (observed === null || (validCreated(observed) && observed !== created));
+    } catch { return false; }
+  }
+  // Await the check when supplying a creation time. A foreign writer needs a
+  // read-only OS lookup. No arguments check only this engine's request queue.
+  function canResumeWriter(pid, created) {
+    if (!locallyQuiet()) return false;
+    if (arguments.length === 0) return true;
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+    if (created === undefined) {
+      // Older journals only have a PID. Even reuse must wait for that PID to disappear.
+      try { process.kill(pid, 0); return false; }
+      catch (error) { return error.code === 'ESRCH'; }
+    }
+    if (!validCreated(created)) return false;
+    if (worker?.child.pid === pid && worker.created === created) return true;
+    return previousWriterExited(pid, created);
+  }
+  return { run, writerPid, writerIdentity, canResumeWriter, warmup() { try { ensureWorker(); } catch { /* retry on request */ } },
     dispose() { disposed = true; if (worker) retire(worker, 'Engine disposed'); } };
 }
 

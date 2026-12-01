@@ -92,9 +92,13 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       throw Object.assign(new Error('请先恢复未完成的桌面操作。'), { code: 'DESKTOP_RECOVERY_PENDING' });
     }
   }
-  function begin(kind, receipt) {
+  function currentWriter() {
+    return engine.writerIdentity ? engine.writerIdentity() : { writerPid: engine.writerPid?.() };
+  }
+  async function begin(kind, receipt) {
     const { undo } = transactions.read();
-    transactions.write({ undo, pending: { kind, receipt, remaining: receipt.ids, writerPid: engine.writerPid?.() } });
+    const writer = await currentWriter();
+    transactions.write({ undo, pending: { kind, receipt, remaining: receipt.ids, ...writer } });
   }
 
   let busy = false;
@@ -112,12 +116,12 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     };
   }
 
-  async function runPlan(action, plan) {
+  async function runPlan(action, plan, expectedWriter) {
     fs.mkdirSync(directory, { recursive: true });
     const planFile = path.join(directory, randomUUID() + '.json');
     try {
       fs.writeFileSync(planFile, JSON.stringify(plan));
-      return await engine.run(action, { planFile });
+      return await engine.run(action, { planFile }, expectedWriter);
     } finally { fs.rmSync(planFile, { force: true }); }
   }
 
@@ -154,11 +158,11 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
 
   async function batch(before, position, changes) {
     const { undo, pending } = transactions.read();
-    const writerPid = engine.writerPid?.();
-    if (writerPid && writerPid !== pending.writerPid) {
-      transactions.write({ undo, pending: { ...pending, writerPid } });
+    const writer = await currentWriter();
+    if (writer.writerPid && (writer.writerPid !== pending.writerPid || writer.writerCreated !== pending.writerCreated)) {
+      transactions.write({ undo, pending: { ...pending, writerPid: writer.writerPid, writerCreated: writer.writerCreated } });
     }
-    try { return await runPlan('batch', { before, position, changes }); }
+    try { return await runPlan('batch', { before, position, changes }, writer.writerCreated ? writer : undefined); }
     catch (error) { return { ok: false, error: error.message }; }
   }
 
@@ -186,8 +190,8 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   // and its checkpoint is safe: the next read sees the original or backup.
   async function recover(manual = false) {
     const { undo, pending } = transactions.read();
-    if (pending.writerPid && !engine.canResumeWriter(pending.writerPid)) {
-      return { ok: false, rollback: false, code: 'DESKTOP_BUSY', error: 'The previous desktop writer is still running' };
+    if (pending.writerPid && (await engine.canResumeWriter?.(pending.writerPid, pending.writerCreated)) !== true) {
+      return { ok: false, rollback: false, code: 'DESKTOP_BUSY', error: 'Could not confirm that the previous desktop writer is idle' };
     }
     const { before, after } = pending.receipt;
     const privateOutputs = (pending.kind === 'apply' || pending.receipt.privateOutputs === true) &&
@@ -271,7 +275,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     }) };
     const ids = changes.map(m => m.id);
     const receipt = { before: backup(before, new Set(ids)), after, ids, privateOutputs: owned };
-    begin(owned ? 'apply' : 'profile', receipt);
+    await begin(owned ? 'apply' : 'profile', receipt);
     const result = await batch(before, position, changes);
     if (result.ok) {
       try { transactions.write({ undo: receipt, pending: null }); }
@@ -408,7 +412,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     if (!previous) throw new Error('No wallpaper change to undo');
     const current = await read();
     if (!sameDesktop(current, previous.after)) throw displayError();
-    begin('undo', previous);
+    await begin('undo', previous);
     return recover(true);
   }
 

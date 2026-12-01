@@ -275,6 +275,11 @@ public static class DesktopMonitors {
   function Invoke-Action([string]$Act, [string]$Img, [string]$Plan) {
     try {
       switch ($Act) {
+        'writerIdentity' {
+          $self = [Diagnostics.Process]::GetCurrentProcess()
+          try { return @{ ok = $true; writerPid = $self.Id; writerCreated = [string]$self.StartTime.ToFileTimeUtc() } }
+          finally { $self.Dispose() }
+        }
         'desktop' {
           return @{ ok = $true; desktop = (Get-Desktop) }
         }
