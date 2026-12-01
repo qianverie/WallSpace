@@ -8,6 +8,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { EventEmitter } = require('node:events');
 const { compileFunction } = require('node:vm');
+const { execFileSync } = require('node:child_process');
 const { harness } = require('../test-support/renderer');
 const { Store } = require('../core/store');
 
@@ -71,6 +72,7 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke } = {}) {
     // window creation, tray registration, timers and provider warmup.
     app: { requestSingleInstanceLock: () => false, quit() {}, on() {}, setAppUserModelId() {}, getPath: () => base },
     protocol: { registerSchemesAsPrivileged() {} },
+    session: { defaultSession: { fetch } },
     contextBridge: { exposeInMainWorld(_name, value) { bridge = value; } },
     ipcMain: { on() {}, handle: (channel, fn) => handlers.set(channel, fn) },
     ipcRenderer: Object.assign(listeners, {
@@ -208,7 +210,7 @@ test('detail export and apply carry the displayed physical crop through preload 
   const engine = fakeDesktop(monitors, { width: 1600, height: 1000 });
   const calls = new Map();
   const api = openApp(dir, engine, output, { onInvoke: (channel, data) => calls.set(channel, data) });
-  const h = harness({ exportFramedWallpaper: api.exportFramedWallpaper, apply: api.apply,
+  const h = harness({ measureWallpaperSource: api.measureWallpaperSource, exportFramedWallpaper: api.exportFramedWallpaper, apply: api.apply,
     on: api.on, readStatus: api.readStatus });
   h.state.monitors = monitors;
   h.state.filtered = [item];
@@ -268,6 +270,103 @@ test('detail export and apply carry the displayed physical crop through preload 
     assert.equal(engine.compositions[2][0][k], engine.compositions[3][0][k], k);
   }
 });
+
+// A JPEG APP1 segment containing a single inline EXIF Orientation (SHORT).
+function orientedJpeg(jpeg, orientation, littleEndian) {
+  const app1 = littleEndian
+    ? Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000000000000000000', 'hex')
+    : Buffer.from('ffe100224578696600004d4d002a00000008000101120003000000010000000000000000', 'hex');
+  if (littleEndian) app1.writeUInt16LE(orientation, 28);
+  else app1.writeUInt16BE(orientation, 28);
+  return Buffer.concat([jpeg.subarray(0, 2), app1, jpeg.subarray(2)]);
+}
+
+test('source measurement, framed pixels and original export agree for EXIF and distinct thumbnails',
+  { skip: process.platform !== 'win32' }, async t => {
+    const dir = tempDir(t);
+    const fixtures = (action, input) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive',
+      '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'test-support', 'orientation-images.ps1'), action, dir],
+    { input, encoding: 'utf8', windowsHide: true });
+    fixtures('generate');
+    const jpeg = fs.readFileSync(path.join(dir, 'quadrants.jpg'));
+    const native = require('../core/wallpaper').createEngine();
+    t.after(() => native.dispose());
+    const monitor = { id: 'fixture', x: 0, y: 0, width: 512, height: 480, wallpaper: '' };
+    const fake = fakeDesktop([monitor]);
+    const engine = { run(action, args) {
+      if (action === 'measure' || action === 'compose') return native.run(action, args);
+      return fake.run(action, args);
+    } };
+    const thumbnail = path.join(dir, 'thumb.jpg');
+    const urls = new Map(), requests = [];
+    const io = { modules: { './core/fetch': require('../core/fetch') }, fetch: async url => {
+      requests.push(url);
+      assert.ok(urls.has(url), 'unexpected fixture URL: ' + url);
+      return new Response(urls.get(url), { headers: { 'content-type': 'image/jpeg' } });
+    } };
+    const app = openApp(dir, engine, undefined, io);
+    assert.deepEqual(await app.measureWallpaperSource({ localPath: thumbnail }), { ok: true, width: 32, height: 20 });
+    const missing = await app.measureWallpaperSource({ fullUrl: 'wsp://local/' + encodeURIComponent(path.join(dir, 'missing.jpg')) });
+    assert.equal(missing.code, 'IMAGE_MISSING');
+    assert.equal(missing.ok, false);
+
+    // Visible corners in reading order, from EXIF orientation 1 through 8.
+    const cases = ['RGBY', 'GRYB', 'YBGR', 'BYRG', 'RBGY', 'BRYG', 'YGBR', 'GYRB'];
+    const colors = { R: [255, 0, 0], G: [0, 255, 0], B: [0, 0, 255], Y: [255, 255, 0], K: [0, 0, 0] };
+    const samples = [];
+    const options = { style: 'center', monitorId: monitor.id, previewDisplayId: monitor.id,
+      viewport: { width: monitor.width, height: monitor.height }, framing: { x: 1 / 16, y: -1 / 16, zoom: 1 } };
+    for (const [index, corners] of cases.entries()) {
+      const orientation = index + 1;
+      const bytes = orientedJpeg(jpeg, orientation, orientation % 2 === 1);
+      const item = { id: 'same-id', title: 'Quadrants', thumbUrl: 'https://fixture.invalid/thumbnail.jpg', width: 32, height: 20 };
+      if (orientation === 1 || orientation === 6) {
+        item.fullUrl = 'https://fixture.invalid/source.jpg?variant=' + orientation;
+        urls.set(item.fullUrl, bytes);
+      } else {
+        item.localPath = path.join(dir, 'fixture-' + orientation + '.jpg');
+        fs.writeFileSync(item.localPath, bytes);
+      }
+      const width = orientation <= 4 ? 384 : 240, height = orientation <= 4 ? 240 : 384;
+      const measured = await Promise.all([app.measureWallpaperSource(item), app.measureWallpaperSource(item)]);
+      for (const result of measured) assert.deepEqual(result, { ok: true, width, height }, 'orientation ' + orientation);
+      const name = 'frame-' + orientation + '.png';
+      const exporter = openApp(dir, engine, path.join(dir, name), io);
+      const exported = await exporter.exportFramedWallpaper({ item, ...options });
+      assert.equal(exported.ok, true, exported.error);
+      const x = (monitor.width - width) / 2 + 32, y = (monitor.height - height) / 2 - 30;
+      const points = [[x + 8, y + 8], [x + width - 9, y + 8], [x + 8, y + height - 9], [x + width - 9, y + height - 9],
+        [x - 1, y + 8], [x, y + 8], [x + width - 1, y + 8], [x + width, y + 8],
+        [x + 8, y - 1], [x + 8, y], [x + 8, y + height - 1], [x + 8, y + height]];
+      const [topLeft, topRight, bottomLeft] = corners;
+      samples.push({ name, points, expected: [...corners,
+        'K', topLeft, topRight, 'K', 'K', topLeft, bottomLeft, 'K'] });
+      if (orientation === 6) {
+        const applied = await app.apply({ item, ...options });
+        assert.equal(applied.ok, true, applied.error);
+        assert.deepEqual(fs.readFileSync(monitor.wallpaper), fs.readFileSync(exported.path));
+        assert.deepEqual(requests, [...urls.keys()]);
+        item.originalUrl = 'https://fixture.invalid/camera.jpg';
+        const original = orientedJpeg(jpeg, 6, true);
+        urls.set(item.originalUrl, original);
+        const raw = await openApp(dir, engine, path.join(dir, 'raw.jpg'), io).saveImageAs(item);
+        assert.equal(raw.ok, true, raw.error);
+        assert.deepEqual(fs.readFileSync(raw.path), original);
+      }
+    }
+    assert.deepEqual(requests, [...urls.keys()]);
+    const frames = JSON.parse(fixtures('sample', JSON.stringify(samples)));
+    assert.equal(frames.length, samples.length);
+    for (const [index, frame] of frames.entries()) {
+      assert.deepEqual([frame.width, frame.height], [monitor.width, monitor.height]);
+      assert.equal(frame.pixels.length, samples[index].points.length);
+      frame.pixels.forEach((pixel, n) => {
+        const expected = colors[samples[index].expected[n]];
+        assert.ok(expected.every((value, i) => Math.abs(value - pixel[i]) < 16),
+          frame.name + ' at ' + samples[index].points[n] + ': expected ' + expected + ', got ' + pixel);
+      });
+    }
+  });
 
 test('saved legacy window dimensions survive state recovery and reopening', t => {
   const dir = tempDir(t);

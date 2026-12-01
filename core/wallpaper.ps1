@@ -135,12 +135,35 @@ public static class DesktopMonitors {
     finally { Marshal.ReleaseComObject(dw); }
   }
 
+  private static int ExifOrientation(Image image) {
+    const int tag = 0x0112;
+    if (Array.IndexOf(image.PropertyIdList, tag) < 0) return 1;
+    var property = image.GetPropertyItem(tag);
+    if (property.Type != 3 || property.Len != 2) return 1;
+    int orientation = BitConverter.ToUInt16(property.Value, 0);
+    return orientation >= 1 && orientation <= 8 ? orientation : 1;
+  }
+
+  private static RotateFlipType DisplayTransform(int orientation) {
+    switch (orientation) {
+      case 2: return RotateFlipType.RotateNoneFlipX;
+      case 3: return RotateFlipType.Rotate180FlipNone;
+      case 4: return RotateFlipType.RotateNoneFlipY;
+      case 5: return RotateFlipType.Rotate90FlipX;
+      case 6: return RotateFlipType.Rotate90FlipNone;
+      case 7: return RotateFlipType.Rotate270FlipX;
+      case 8: return RotateFlipType.Rotate270FlipNone;
+      default: return RotateFlipType.RotateNoneFlipNone;
+    }
+  }
+
   public static int[] Measure(string source) {
     using (var image = Image.FromFile(source)) {
       var format = image.RawFormat.Guid;
       if (format != ImageFormat.Jpeg.Guid && format != ImageFormat.Png.Guid && format != ImageFormat.Bmp.Guid)
         throw new ArgumentException("Image requires conversion to PNG.");
-      return new[] { image.Width, image.Height };
+      // Quarter turns (including the mirrored variants) exchange the axes.
+      return ExifOrientation(image) >= 5 ? new[] { image.Height, image.Width } : new[] { image.Width, image.Height };
     }
   }
 
@@ -151,6 +174,8 @@ public static class DesktopMonitors {
       graphics.Clear(Color.FromArgb(color & 255, (color >> 8) & 255, (color >> 16) & 255));
       if (!String.IsNullOrEmpty(source)) {
         using (var image = Image.FromFile(source)) {
+          var transform = DisplayTransform(ExifOrientation(image));
+          if (transform != RotateFlipType.RotateNoneFlipNone) image.RotateFlip(transform);
           graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
           using (var edges = new ImageAttributes()) {
             edges.SetWrapMode(WrapMode.TileFlipXY);

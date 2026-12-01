@@ -754,6 +754,12 @@ async function saveImage(item, framing) {
   } catch (error) { return { ok: false, code: error.code, error: error.message }; }
 }
 ipcMain.handle('item:saveAs', (_event, item) => saveImage(item));
+ipcMain.handle('wallpaper:measure-source', async (_event, item) => {
+  try {
+    const { width, height } = await prepareDesktopImage(item);
+    return { ok: true, width, height };
+  } catch (error) { return { ok: false, code: error.code, error: error.message }; }
+});
 ipcMain.handle('wallpaper:export-framed', (_event, payload) => saveImage(payload.item, payload));
 
 ipcMain.handle('item:favorite', (_e, item) => store.toggleFavorite(item));
