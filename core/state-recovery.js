@@ -98,7 +98,7 @@ function cleanState(parsed, defaults) {
       if (key === 'stats') return v == null || (record(v) && Object.values(v).every(Number.isFinite));
       if (['width', 'height', 'at'].includes(key)) return v == null || Number.isFinite(v);
       if (key === 'sizeFromThumb') return typeof v === 'boolean';
-      if (key === 'ext') return v == null || /^\.[a-z0-9]{1,8}$/i.test(v);
+      if (key === 'ext') return v == null || (string(v) && /^\.[a-z0-9]{1,8}$/i.test(v));
       return !textFields.has(key) || v == null || string(v);
     });
     return out;
