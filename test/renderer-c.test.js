@@ -5,7 +5,15 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const geometry = require('../renderer/framing');
-const { harness, monitors, item, source } = require('../test-support/renderer');
+const { harness: buildHarness, monitors, item, source } = require('../test-support/renderer');
+
+function harness(overrides, reduced) {
+  return buildHarness({
+    readStatus: async () => ({ ok: true, monitors }),
+    measureWallpaperSource: async () => ({ ok: true, width: 1600, height: 1000 }),
+    ...overrides
+  }, reduced);
+}
 
 function deferred() {
   let resolve, reject;
@@ -26,6 +34,7 @@ test('portrait preview, span crop and export share desktop geometry while Apply 
   for (const style of ['fill', 'span', 'tile']) {
     h.state.style = style;
     h.run('paintPreview(); setTargetFraming({zoom: 1.5, x: .13, y: -.2}); flushFraming();');
+    await new Promise(setImmediate);
     const layout = h.run('previewLayout');
     const m = monitors[1];
     assert.equal(layout.monitor.id, m.id);

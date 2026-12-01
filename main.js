@@ -692,14 +692,20 @@ ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = 
 
 ipcMain.handle('sources:wallhavenMore', async (_e, { query, page, genre, filters, refresh } = {}) => {
   const term = typeof query === 'string' ? query.trim().slice(0, 120) : '';
-  if (term || (genre && genre !== 'all') || (filters?.ratio && filters.ratio !== 'any') ||
-      (filters?.resolution && filters.resolution !== 'any')) {
-    return browseWallhaven({ ...filters, query: term, page, genre }, refresh !== true);
+  try {
+    if (term || (genre && genre !== 'all') || (filters?.ratio && filters.ratio !== 'any') ||
+        (filters?.resolution && filters.resolution !== 'any')) {
+      return await browseWallhaven({ ...filters, query: term, page, genre }, refresh !== true);
+    }
+    const source = wallhavenSource();
+    if (!source?.nextPage || source.nextPage !== page) return { added: [], status: source };
+    const update = await appendWallhavenPage(source);
+    return update || { added: [], status: wallhavenSource() };
+  } catch (error) {
+    // Electron drops custom fields from rejected invoke errors.
+    if (error.code === 'COOLDOWN') return { ok: false, status: 'cooldown', retryAt: error.retryAt };
+    throw error;
   }
-  const source = wallhavenSource();
-  if (!source?.nextPage || source.nextPage !== page) return { added: [], status: source };
-  const update = await appendWallhavenPage(source);
-  return update || { added: [], status: wallhavenSource() };
 });
 
 ipcMain.handle('item:apply', async (event, payload) => {

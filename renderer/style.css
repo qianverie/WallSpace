@@ -708,7 +708,10 @@ body.lang-zh .suggestion, body.lang-ja .suggestion { letter-spacing: 0; }
 @keyframes curtain-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
 @keyframes curtain-ready { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
 @media (prefers-reduced-motion: reduce) {
-  #boot-curtain { display: none; }
+  #boot-curtain, .ink { display: none; }
+  #searchbar.is-ai-loading .search-mark, .boot-rule { animation: none; }
+  #searchbar .search-mark { transition: none; }
+  #searchbar:focus-within .search-mark { transform: none; }
   #detail.is-open, #detail.is-closing, #settings.is-open, #settings.is-closing {
     clip-path: inset(0); animation: none;
   }

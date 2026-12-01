@@ -18,6 +18,8 @@ const ratioOf = (w, h) => {
 const I18N = {
   zh: {
     previewDisplay: '预览屏', nextDisplay: '切换预览屏', disconnected: '目标已断开，请重新选择',
+    confirmDisplays: '正在确认显示器', measuringSource: '正在读取原图尺寸', measureFailed: '无法读取原图尺寸',
+    continueRecovery: '继续恢复', lockSaveFailed: '锁屏设置保存失败',
     exportFramed: '导出当前构图', historyWriteFailed: '壁纸已应用，历史记录保存失败',
     searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', allFailed: '全部图源均失败',
     plannerFallback: 'AI 规划失败，已使用关键词搜索', pauseAuto: '暂停自动加载', resumeAuto: '继续自动加载',
@@ -99,6 +101,8 @@ const I18N = {
   },
   en: {
     previewDisplay: 'Preview display', nextDisplay: 'Switch preview display', disconnected: 'Target disconnected. Select a target.',
+    confirmDisplays: 'Confirming displays', measuringSource: 'Reading original image dimensions', measureFailed: 'Could not read original image dimensions',
+    continueRecovery: 'Continue recovery', lockSaveFailed: 'Lock screen settings could not be saved.',
     exportFramed: 'Export current frame', historyWriteFailed: 'Wallpaper applied. History could not be saved.',
     searchLoading: 'Searching…', searchEmpty: 'No matching results', allFailed: 'All sources failed',
     plannerFallback: 'AI planning failed. Using keyword search.', pauseAuto: 'Pause auto-load', resumeAuto: 'Resume auto-load',
@@ -180,6 +184,8 @@ const I18N = {
   },
   ja: {
     previewDisplay: 'プレビュー画面', nextDisplay: 'プレビュー画面を切り替え', disconnected: '対象画面が切断されました。再選択してください',
+    confirmDisplays: 'ディスプレイを確認しています', measuringSource: '元画像のサイズを確認しています', measureFailed: '元画像のサイズを取得できません',
+    continueRecovery: '復元を続ける', lockSaveFailed: 'ロック画面設定を保存できませんでした',
     exportFramed: '現在の構図を書き出す', historyWriteFailed: '壁紙を適用しましたが、履歴を保存できませんでした',
     searchLoading: '検索中…', searchEmpty: '一致する結果はありません', allFailed: 'すべての画像ソースで検索に失敗しました',
     plannerFallback: 'AI の計画に失敗したためキーワードで検索しました', pauseAuto: '自動読み込みを一時停止', resumeAuto: '自動読み込みを再開',
@@ -335,13 +341,15 @@ const S = {
   credentials: {}, folders: [], status: null, background: null,
   scope: 'all', genre: 'all', tone: 'any', ratio: 'any', resolution: 'any', sort: 'relevance', query: '',
   filtered: [], current: null, currentCard: null, previewImage: null, framing: DEFAULT_FRAMING,
-  style: 'fill', lockStyle: null, lockScreen: false, monitorId: null, monitors: [], busy: false, undoAvailable: false,
+  style: 'fill', lockStyle: null, lockScreen: false, monitorId: null, monitors: [], busy: false, undoAvailable: false, pendingRecovery: false,
   aiMode: false, aiResults: null, aiMeta: null, aiBusy: false, aiProviderDraft: 'openai', aiSortActive: false
 };
 
 let toastTimer = null, refreshing = false;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let detailCloseTimer, detailReturnFocus;
+let displayQuery = null, displayState = 'pending';
+let recoveryRevision = 0;
 let previewDisplayId = null, targetDisconnected = false;
 let cancelPreviewGesture = () => {};
 let pointerRect = null;
@@ -359,7 +367,7 @@ let suggestionsQuery = null;
 let onlineRequest = 0, onlineSearchKey = '', onlineItems = new Map();
 const wallhavenBrowseFeeds = new Map();
 let wallhavenNextSearchPage, loadingMore = false;
-let autoLoadTimer = 0, wallhavenAutoAfter = 0;
+let autoLoadTimer = 0, wallhavenAutoAfter = 0, wallhavenRetryAt = 0;
 let autoLoadFailures = 0, autoLoadPaused = false;
 let onlineStatus = '', onlineMeta = null;
 let refreshQueued = false;
@@ -393,9 +401,8 @@ async function boot() {
   S.folders = d.folders || [];
   S.status = d.status || null;
   S.style = MODES.some(([value]) => value === S.settings.style) ? S.settings.style : 'fill';
-  S.monitors = d.status?.monitors || [];
   if (d.display?.aspect) updateStageAspect(d.display.aspect);
-  S.undoAvailable = Boolean(d.undoAvailable);
+  updateRecovery(d);
   lang = ['zh', 'en', 'ja'].includes(S.settings.language) ? S.settings.language : 'zh';
 
   S.scope = S.settings.scope || 'all';
@@ -419,7 +426,7 @@ async function boot() {
   bindWindowDrag();
   bindApiEvents();
   api.startSources();
-  api.readStatus();
+  confirmDisplays();
   loadGenreFeed();
   queueWallhavenAutoLoad();
   layout();
@@ -551,6 +558,7 @@ function inkAt(cx, cy) {
 
 function bindFeedback() {
   document.addEventListener('pointerdown', e => {
+    if (reducedMotion.matches) return;
     inkAt(e.clientX, e.clientY);
     const el = e.target.closest(PRESS_SEL);
     if (!el) return;
@@ -1299,7 +1307,7 @@ function buildModes() {
         S.style = value;
         if (value === 'span' && !targetDisconnected) S.monitorId = null;
         api.setSettings({ style: value });
-        if (value === 'span') api.readStatus(true);
+        if (value === 'span') confirmDisplays(true);
       }
       paintModeSelection();
       paintPreview();
@@ -1328,6 +1336,59 @@ function paintModeSelection() {
   }
 }
 
+async function confirmDisplays(force = false) {
+  const query = displayQuery = {};
+  displayState = 'pending';
+  paintPreview();
+  paintSide();
+  let status;
+  try { status = await api.readStatus(force); }
+  catch (error) { status = { ok: false, error: error.message }; }
+  if (displayQuery !== query) return;
+  displayQuery = null;
+  // Main publishes a status before replying and returns null for superseded reads.
+  // An intervening failure or conflicting notification cannot confirm this frame.
+  if ('notice' in query) {
+    if (status && query.notice?.ok && !sameDisplays(activeDisplays(status), activeDisplays(query.notice))) {
+      receiveDisplays(null);
+      return;
+    }
+    status = query.notice;
+  }
+  receiveDisplays(status);
+}
+
+function activeDisplays(status) {
+  return status?.ok && Array.isArray(status.monitors) ? status.monitors.filter(m => m?.active) : [];
+}
+
+function sameDisplays(left, right) {
+  return left.length === right.length && left.every((m, i) =>
+    ['id', 'index', 'x', 'y', 'width', 'height'].every(key => m[key] === right[i][key]));
+}
+
+function receiveDisplays(status) {
+  const active = activeDisplays(status);
+  const valid = active.length > 0 && active.every(m => typeof m.id === 'string' && m.id &&
+    [m.x, m.y, m.width, m.height].every(Number.isFinite) && m.width > 0 && m.height > 0) &&
+    new Set(active.map(m => m.id)).size === active.length;
+  S.status = status;
+  const sameLayout = valid && sameDisplays(active, S.monitors);
+  const wasReady = displayState === 'ready';
+  displayState = valid ? 'ready' : 'failed';
+  if (!sameLayout) S.monitors = valid ? active : [];
+  if (S.monitorId != null && !S.monitors.some(m => m.id === S.monitorId)) targetDisconnected = true;
+  const primary = S.monitors.find(m => m.x === 0 && m.y === 0) || S.monitors[0];
+  if (primary && updateStageAspect(primary.width / primary.height)) layout();
+  if (!sameLayout || !wasReady) {
+    cancelPreviewGesture();
+    paintModeSelection();
+    paintPreview();
+    paintSide();
+  }
+  paintEngineStatus();
+}
+
 function previewMonitors() {
   return S.monitors.filter(m => m.active && m.width > 0 && m.height > 0);
 }
@@ -1337,7 +1398,7 @@ function applyMonitorId() {
 }
 
 function previewMonitor() {
-  if (targetDisconnected) return null;
+  if (targetDisconnected || displayState !== 'ready') return null;
   const monitors = previewMonitors();
   const primary = monitors.find(m => m.x === 0 && m.y === 0) || monitors[0];
   if (S.lockScreen) return primary;
@@ -1346,11 +1407,13 @@ function previewMonitor() {
 }
 
 function previewReady() {
-  return Boolean(S.current && S.previewImage?.url && previewLayout && !previewTurn && !targetDisconnected);
+  return Boolean(S.current && S.previewImage?.url && previewLayout && !previewTurn &&
+    previewLayout.preview === S.previewImage && previewLayout.monitor === previewMonitor() &&
+    previewLayout.style === previewStyle() && (!needsSourceSize() || S.previewImage.sourceSize));
 }
 
 function paintApplyControls() {
-  $('#apply-bar').disabled = S.busy || !previewReady();
+  $('#apply-bar').disabled = S.busy || S.pendingRecovery || !previewReady();
   $('#btn-export-framed').disabled = !previewReady() || !previewMonitor();
 }
 
@@ -1511,26 +1574,49 @@ function playPreviewTurn(current) {
   };
 }
 
+function needsSourceSize() {
+  return ['center', 'tile'].includes(previewStyle());
+}
+
+async function measurePreview(preview) {
+  preview.measuring = true;
+  try {
+    const size = await api.measureWallpaperSource(S.current);
+    if (size?.ok && [size.width, size.height].every(n => Number.isSafeInteger(n) && n > 0)) {
+      preview.sourceSize = { width: size.width, height: size.height };
+    } else {
+      preview.measureFailed = true;
+    }
+  } catch {
+    preview.measureFailed = true;
+  } finally {
+    preview.measuring = false;
+    if (S.previewImage === preview) {
+      $('#detail-tags').textContent = detailMetadata(S.current);
+      paintPreview();
+    }
+  }
+}
+
 function paintPreview() {
-  const image = S.previewImage;
+  const previewImage = S.previewImage;
   const preview = $('#detail-preview');
   const previewW = preview.clientWidth || stageW;
   const previewH = preview.clientHeight || stageH;
-  if (!image) return;
+  if (!previewImage) return;
+  const measure = needsSourceSize() && !previewImage.sourceSize;
+  if (measure && !previewImage.measuring && !previewImage.measureFailed) measurePreview(previewImage);
   paintPreviewStatus();
-  if (targetDisconnected) {
-    clearPreviewTurn();
+  const monitor = previewMonitor();
+  if (!monitor || measure) {
+    if (targetDisconnected) clearPreviewTurn();
     previewLayout = null;
     preview.replaceChildren();
     paintApplyControls();
     return;
   }
-  if (!image.url || !previewW || !previewH) return;
-
-  const monitor = previewMonitor() || {
-    index: 0, x: 0, y: 0, width: Math.round(screen.width * devicePixelRatio),
-    height: Math.round(screen.height * devicePixelRatio)
-  };
+  if (!previewImage.url || !previewW || !previewH) return;
+  const image = { ...previewImage, ...previewImage.sourceSize };
   const style = previewStyle();
   const monitors = previewMonitors();
   const bounds = style === 'span' && monitors.length ? monitorBounds(monitors) : monitor;
@@ -1560,7 +1646,7 @@ function paintPreview() {
   thirds.className = 'preview-grid-thirds';
   layer.append(element, thirds);
   preview.replaceChildren(layer);
-  previewLayout = { width: previewW, height: previewH, image, bounds, frame, view, style, monitor, scale, element };
+  previewLayout = { width: previewW, height: previewH, preview: previewImage, image, bounds, frame, view, style, monitor, scale, element };
   lastHudZoom = -1;
   applyFramingFrame();
   playPreviewTurn(preview);
@@ -1569,11 +1655,15 @@ function paintPreview() {
 
 function paintPreviewStatus() {
   const image = S.previewImage;
-  const missing = !image.url;
-  const retry = missing && !image.pending;
-  $('#preview-status').hidden = !missing && !targetDisconnected;
-  $('#btn-preview-retry').hidden = !retry;
-  $('#preview-status span').textContent = t(retry ? 'imageUnavailable' : targetDisconnected ? 'disconnected' : 'previewLoading');
+  let status;
+  if (displayState !== 'ready') status = displayState === 'failed' ? 'displayFailed' : 'confirmDisplays';
+  else if (targetDisconnected) status = 'disconnected';
+  else if (!image.url && !image.pending) status = 'imageUnavailable';
+  else if (needsSourceSize() && !image.sourceSize) status = image.measureFailed ? 'measureFailed' : 'measuringSource';
+  else if (!image.url) status = 'previewLoading';
+  $('#preview-status').hidden = !status;
+  $('#btn-preview-retry').hidden = !['displayFailed', 'imageUnavailable', 'measureFailed'].includes(status);
+  $('#preview-status span').textContent = status ? t(status) : '';
 }
 
 function loadPreviewImage(item) {
@@ -1587,6 +1677,7 @@ function loadPreviewImage(item) {
     paintApplyControls();
   }
   settle();
+  if (needsSourceSize()) measurePreview(preview);
   for (const url of urls) {
     const original = url === item.fullUrl;
     const img = new Image();
@@ -1617,6 +1708,8 @@ function loadPreviewImage(item) {
 }
 
 function sizeLabel(item) {
+  const size = item === S.current && S.previewImage?.sourceSize;
+  if (size) return `${size.width}×${size.height}`;
   return item.width && item.height && !item.sizeFromThumb
     ? `${item.width}×${item.height}` : t('unknownSize');
 }
@@ -1636,6 +1729,7 @@ function openDetail(item, card, direction = 0) {
   else clearPreviewTurn();
   $('#search').blur();
   S.current = item; S.currentCard = card;
+  displayState = 'pending';
   stopFramingAnimation();
   S.framing = readFraming(item.id);
   targetFraming = { ...S.framing };
@@ -1644,7 +1738,6 @@ function openDetail(item, card, direction = 0) {
   const d = $('#detail');
   $('#detail-source').textContent = `${item.sourceLabel || SOURCE_NAMES[item.source] || ''} / ${item.license || ''}`;
   $('#detail-author').textContent = item.author || 'UNKNOWN';
-  $('#detail-tags').textContent = detailMetadata(item);
   const idx = S.filtered.findIndex(x => x.id === item.id) + 1;
   $('#detail-index').textContent = `${pad(idx)} / ${pad(S.filtered.length)}`;
   paintDetailFavorite();
@@ -1656,14 +1749,13 @@ function openDetail(item, card, direction = 0) {
   const img = $('#detail-preview');
   img.style.transition = 'none';
   const preview = loadPreviewImage(item);
+  $('#detail-tags').textContent = detailMetadata(item);
 
   d.classList.remove('is-closing'); d.classList.add('is-open');
   d.setAttribute('aria-hidden', 'false');
   $('#chrome').inert = $('#grid').inert = true;
-  if (!direction) {
-    d.focus({ preventScroll: true });
-    api.readStatus();
-  }
+  confirmDisplays();
+  if (!direction) d.focus({ preventScroll: true });
   if (direction || reducedMotion.matches) {
     img.style.transform = 'none';
     return;
@@ -1741,12 +1833,18 @@ function paintSide() {
   }
   let target;
   if (targetDisconnected) target = t('disconnected');
+  else if (displayState !== 'ready') target = t(displayState === 'failed' ? 'displayFailed' : 'confirmDisplays');
   else if (S.lockScreen) target = t('lockScreen');
   else if (monitors.length < 2) target = t('oneDisplay');
   else target = selected ? pad(selected.index + 1, 2) : t('allDisplays');
   $('#btn-monitor').textContent = t('monitor') + ' / ' + target;
   paintApplyControls();
-  $('#btn-undo-wallpaper').hidden = S.lockScreen || !S.undoAvailable;
+  $('#btn-monitor').disabled = displayState !== 'ready';
+  const undo = $('#btn-undo-wallpaper');
+  undo.hidden = !S.undoAvailable || (S.lockScreen && !S.pendingRecovery);
+  undo.disabled = S.busy;
+  undo.dataset.i18n = S.pendingRecovery ? 'continueRecovery' : 'undoWallpaper';
+  undo.textContent = t(undo.dataset.i18n);
 }
 
 function stepDetail(dir) {
@@ -1864,7 +1962,13 @@ function bindPreviewControls() {
     stepDetail(Math.sign(wheelTravel));
   }, { passive: false });
   $('#btn-preview-retry').addEventListener('click', () => {
-    if (S.current && S.previewImage && !S.previewImage.url) loadPreviewImage(S.current);
+    if (!S.current || !S.previewImage) return;
+    if (displayState === 'failed') confirmDisplays(true);
+    else if (!S.previewImage.url && !S.previewImage.pending) loadPreviewImage(S.current);
+    else if (needsSourceSize() && S.previewImage.measureFailed) {
+      S.previewImage.measureFailed = false;
+      paintPreview();
+    }
   });
   $('#preview-monitor').addEventListener('click', () => {
     if ($('#preview-monitor').disabled) return;
@@ -1891,7 +1995,7 @@ function framedPayload() {
   const topology = previewMonitors().map(({ id, x, y, width, height }) => ({ id, x, y, width, height }));
   const { width, height } = previewLayout;
   return { item: S.current, style: previewStyle(), monitorId: applyMonitorId(), lockScreen: S.lockScreen,
-    topology: topology.length ? topology : null, framing: { ...S.framing }, viewport: { width, height } };
+    topology, framing: { ...S.framing }, viewport: { width, height } };
 }
 
 async function exportFramedWallpaper() {
@@ -1906,7 +2010,7 @@ async function exportFramedWallpaper() {
 }
 
 async function applyCurrent() {
-  if (!previewReady() || S.busy) return;
+  if (!previewReady() || S.busy || S.pendingRecovery) return;
   applyingPreview = S.previewImage;
   S.busy = true;
   const preview = S.previewImage;
@@ -1915,16 +2019,18 @@ async function applyCurrent() {
   button.disabled = true;
   $('#receipt').title = '';
   $('#receipt').textContent = t(S.lockScreen ? 'preparingWallpaper' : 'readDisplay');
+  const revision = recoveryRevision;
   let r;
   try {
     r = await api.apply(framedPayload());
   }
   catch (e) { r = { ok: false, error: String(e.message || e) }; }
-  if (r.code === 'DESKTOP_CHANGED') await api.readStatus(true).catch(() => {});
+  if (revision === recoveryRevision) updateRecovery(r);
+  if (r.code === 'DESKTOP_CHANGED' && S.previewImage === preview) await confirmDisplays(true);
   S.busy = false;
   button.classList.remove('is-busy');
   applyingPreview = null;
-  paintApplyControls();
+  paintSide();
   if (S.previewImage !== preview) return;
   const receipt = $('#receipt');
   if (!r.ok) {
@@ -1934,7 +2040,7 @@ async function applyCurrent() {
       || { download: 'imageNetworkError', prepare: 'imageDecode', compose: 'composeFailed', write: 'writeFailed', lock: 'lockFailed' }[r.stage]
       || 'displayFailed';
     receipt.textContent = t(message);
-    setApplyRetry(true);
+    setApplyRetry(!S.pendingRecovery);
     toast(t('applyFailed'));
     return;
   }
@@ -1942,30 +2048,44 @@ async function applyCurrent() {
   receipt.title = '';
   receipt.textContent = r.lockScreen ? t('lockApplied') :
     t('okLabel') + ' / ' + r.style.toUpperCase() + ' / ' + t('display') + ' ' + r.targetCount;
-  if (r.history?.ok === false) {
-    receipt.textContent += ' · ' + t('historyWriteFailed');
-    receipt.title = r.history.error || '';
-  }
+  const warnings = [
+    [r.persistence, 'lockSaveFailed'], [r.history, 'historyWriteFailed']
+  ].filter(([result]) => result?.ok === false);
+  for (const [, key] of warnings) receipt.textContent += ' · ' + t(key);
+  receipt.title = warnings.map(([result]) => result.error).filter(Boolean).join(' / ');
   const detail = $('#detail');
   detail.classList.remove('is-applied');
   void detail.offsetWidth;
   detail.classList.add('is-applied');
   setTimeout(() => detail.classList.remove('is-applied'), 500);
-  toast(t(r.history?.ok === false ? 'historyWriteFailed' : r.lockScreen ? 'lockApplied' : 'applied'));
+  toast(warnings.length ? receipt.textContent : t(r.lockScreen ? 'lockApplied' : 'applied'));
+}
+
+function updateRecovery(state) {
+  if (typeof state.undoAvailable === 'boolean') S.undoAvailable = state.undoAvailable;
+  if (typeof state.pendingRecovery === 'boolean') S.pendingRecovery = state.pendingRecovery;
+  if (!S.undoAvailable) S.pendingRecovery = false;
+  if (S.pendingRecovery) setApplyRetry(false);
 }
 
 async function desktopAction(action, success, selector) {
   if (S.busy) return;
   S.busy = true;
+  const revision = recoveryRevision;
+  const preview = S.previewImage;
+  paintSide();
   const output = $(selector);
   output.textContent = t('checking');
   let result;
   try { result = await action(); }
   catch (error) { result = { ok: false, error: error.message }; }
   S.busy = false;
-  if (typeof result.undoAvailable === 'boolean') S.undoAvailable = result.undoAvailable;
+  if (revision === recoveryRevision) updateRecovery(result);
   paintSide();
-  const message = result.ok ? t(success) : `${t('failedLabel')} / ${result.error}`;
+  if (selector === '#receipt' && S.previewImage !== preview) return;
+  output.title = result.error || '';
+  const completed = action === api.undoWallpaper && S.pendingRecovery ? 'continueRecovery' : success;
+  const message = result.ok ? t(completed) : `${t('failedLabel')} / ${result.error}`;
   output.textContent = message;
   toast(result.ok ? message : t('failedLabel'));
 }
@@ -2141,10 +2261,11 @@ async function refresh() {
     if (initialRequest !== onlineRequest || S.aiResults) return;
     if (S.scope === 'all' && S.resolution !== 'unknown') {
       if (wallpaperSearch.normalize(S.query)) await submitSearch(false, true);
-      else if (filteredWallhaven()) {
+      else if (filteredWallhaven() && Date.now() >= wallhavenRetryAt) {
         const request = onlineRequest;
         try {
           const result = await api.wallhavenMore('', 1, S.genre, onlineFilters(), true);
+          if (wallhavenCooldown(result)) return;
           if (request === onlineRequest) mergeOnlinePage(result, true, true);
         } catch (error) {
           if (request !== onlineRequest) return;
@@ -2221,16 +2342,28 @@ function paintWallhavenMore() {
   button.textContent = t(loadingMore ? 'loadingMore' : autoLoadFailures >= MAX_AUTO_FAILURES ? 'retryMore' : 'moreWallhaven');
   const empty = $('#empty-state span');
   let message = S.query.trim() ? 'searchEmpty' : 'nothing';
-  if (page && autoLoadFailures >= MAX_AUTO_FAILURES) message = 'loadingPaused';
+  if (page && Date.now() < wallhavenRetryAt) message = 'searchCooldown';
+  else if (page && autoLoadFailures >= MAX_AUTO_FAILURES) message = 'loadingPaused';
   else if (loadingMore || (page && !autoLoadPaused)) message = 'waitingForImages';
   if (onlineStatus) message = onlineStatus;
   if (S.aiResults) message = aiStatus() || 'searchEmpty';
   empty.textContent = t(message);
 }
 
+function wallhavenCooldown(result) {
+  if (result?.status !== 'cooldown' || !Number.isFinite(result.retryAt)) return false;
+  wallhavenRetryAt = Math.max(wallhavenRetryAt, result.retryAt);
+  return true;
+}
+
 async function loadMoreWallhaven(automatic = false) {
   const page = wallhavenMorePage();
   if (!page || loadingMore || refreshing || (automatic && autoLoadPaused)) return;
+  if (Date.now() < wallhavenRetryAt) {
+    if (!automatic) toast(t('searchCooldown'));
+    queueWallhavenAutoLoad();
+    return;
+  }
   clearTimeout(autoLoadTimer);
   autoLoadTimer = 0;
   if (!automatic) {
@@ -2246,6 +2379,7 @@ async function loadMoreWallhaven(automatic = false) {
   paintWallhavenMore();
   try {
     const result = await api.wallhavenMore(query, page, genre, onlineFilters());
+    if (wallhavenCooldown(result)) return;
     if (!supplemental) updateWallhavenIndex(result);
     else if (request === onlineRequest) mergeOnlinePage(result, Boolean(query) || page > 1);
     if (request === onlineRequest) {
@@ -2254,7 +2388,7 @@ async function loadMoreWallhaven(automatic = false) {
   } catch (error) {
     if (request === onlineRequest) {
       autoLoadFailures++;
-      const backoff = /HTTP 429\b/.test(error.message) ? 60000 : Math.min(60000, 6000 * 2 ** (autoLoadFailures - 1));
+      const backoff = Math.min(60000, 6000 * 2 ** (autoLoadFailures - 1));
       wallhavenAutoAfter = Date.now() + backoff;
       if (autoLoadFailures === MAX_AUTO_FAILURES) toast(t('loadingPaused'));
     }
@@ -2268,11 +2402,12 @@ async function loadMoreWallhaven(automatic = false) {
 
 function queueWallhavenAutoLoad() {
   if (autoLoadTimer || !canPrefetchWallhaven()) return;
+  const due = Math.max(wallhavenAutoAfter, wallhavenRetryAt);
   const timer = setTimeout(() => {
     if (autoLoadTimer !== timer) return;
     autoLoadTimer = 0;
     if (canPrefetchWallhaven()) loadMoreWallhaven(true);
-  }, Math.max(16, wallhavenAutoAfter - Date.now()));
+  }, Math.min(2147483647, Math.max(16, due - Date.now())));
   autoLoadTimer = timer;
 }
 
@@ -2506,7 +2641,7 @@ function bind() {
     else toast(t('noSourceLink'));
   });
   $('#btn-monitor').addEventListener('click', () => {
-    if (S.busy) return;
+    if (S.busy || displayState !== 'ready') return;
     if (targetDisconnected) {
       const monitors = previewMonitors();
       const next = monitors.find(m => m.id === S.monitorId) || monitors[0];
@@ -2699,7 +2834,10 @@ function bindApiEvents() {
     if (!d.loading) updateCatalog(d, { preserveOrder: true });
   });
   api.on('wallpaper:changed', p => {
-    S.undoAvailable = Boolean(p.undoAvailable);
+    if ('undoAvailable' in p || 'pendingRecovery' in p) {
+      recoveryRevision++;
+      updateRecovery(p);
+    }
     paintSide();
     if ('background' in p) {
       paperRevision++;
@@ -2712,26 +2850,11 @@ function bindApiEvents() {
     }
   });
   api.on('displays:changed', status => {
-    S.status = status;
-    if (status.ok && Array.isArray(status.monitors)) {
-      const active = status.monitors.filter(m => m.active && m.width > 0 && m.height > 0);
-      const sameLayout = active.length === S.monitors.length && active.every((monitor, index) => {
-        const previous = S.monitors[index];
-        return ['id', 'index', 'x', 'y', 'width', 'height'].every(key => monitor[key] === previous[key]);
-      });
-      S.monitors = active;
-      const primary = active.find(m => m.x === 0 && m.y === 0) || active[0];
-      const stageChanged = primary ? updateStageAspect(primary.width / primary.height) : false;
-      if (S.monitorId != null && !active.some(m => m.id === S.monitorId)) targetDisconnected = true;
-      if (stageChanged) layout();
-      if (!sameLayout || stageChanged) {
-        cancelPreviewGesture();
-        paintModeSelection();
-        paintSide();
-        paintPreview();
-      }
+    if (displayQuery) {
+      displayQuery.notice = status;
+      if (status?.ok) return;
     }
-    paintEngineStatus();
+    receiveDisplays(status);
   });
   api.on('tray:command', p => {
     if (p.type !== 'favorite') return;
