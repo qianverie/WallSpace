@@ -335,7 +335,9 @@ async function normalizeImage({ source, cachedDownload }) {
     } catch (e) { /* Handle undecodable input below. */ }
   }
   if (!img || img.isEmpty()) {
-    if (cachedDownload) { try { fs.unlinkSync(source); } catch (e) { /* ignore */ } }
+    if (cachedDownload && desktop.status.desktopRecovery.kind !== 'damaged') {
+      try { fs.unlinkSync(source); } catch (e) { /* ignore */ }
+    }
     throw Object.assign(new Error('Image is incomplete or unsupported'), { code: 'IMAGE_DECODE' });
   }
   const normalizedBytes = img.toPNG();
@@ -376,6 +378,7 @@ const motion = createMotion({
 });
 
 function cacheStats(activeDesktop = null) {
+  if (desktop.status.desktopRecovery.kind === 'damaged') return { bytes: 0, count: 0 };
   let bytes = 0, count = 0;
   const pinned = desktop.pinnedFiles(activeDesktop);
   if (fs.existsSync(CACHE)) {
@@ -394,6 +397,9 @@ function cacheStats(activeDesktop = null) {
 
 async function pruneCaches(maxAgeMs = CACHE_TTL_MS) {
   const activeDesktop = await desktop.read().catch(() => null);
+  if (desktop.status.desktopRecovery.kind === 'damaged') {
+    return { ok: false, code: 'DESKTOP_RECOVERY_DAMAGED', removed: 0, bytes: 0, count: 0 };
+  }
   const pinned = desktop.pinnedFiles(activeDesktop);
   const now = Date.now();
   let removed = 0;
@@ -419,7 +425,8 @@ async function pruneCaches(maxAgeMs = CACHE_TTL_MS) {
 
 /* ---------- apply ---------- */
 function desktopReceipt(result, snapshot) {
-  const receipt = { ...result, ...desktop.status };
+  const status = desktop.status;
+  const receipt = { ...result, ...status };
   let background;
   if (snapshot?.monitors?.length) {
     const primary = snapshot.monitors.find(m => m.x === 0 && m.y === 0) || snapshot.monitors[0];
@@ -433,7 +440,7 @@ function desktopReceipt(result, snapshot) {
   if (win && !win.isDestroyed()) {
     try {
       win.webContents.send('wallpaper:changed', {
-        ...(background !== undefined ? { background } : {}), history: store.state.history, ...desktop.status
+        ...(background !== undefined ? { background } : {}), history: store.state.history, ...status
       });
     } catch (error) { receipt.notificationError = error.message; }
   }
@@ -483,10 +490,10 @@ function refreshDisplayStatus(force = false) {
   const revision = ++displayRevision;
   displayRead = wallpaper.run('status').then(status => {
     if (revision !== displayRevision) return null;
-    displayStatus = status;
-    if (win && !win.isDestroyed()) win.webContents.send('displays:changed', status);
+    displayStatus = { ...status, ...desktop.status };
+    if (win && !win.isDestroyed()) win.webContents.send('displays:changed', displayStatus);
     if (status.ok && status.monitors?.some(m => m.active)) motion.displaysChanged(status.monitors);
-    return status;
+    return displayStatus;
   }).finally(() => {
     if (revision === displayRevision) displayRead = null;
   });
@@ -495,12 +502,13 @@ function refreshDisplayStatus(force = false) {
 
 function onDisplaysChanged() {
   clearTimeout(displayTimer);
+  const allowRestore = !desktop.status.pendingRecovery;
   displayTimer = setTimeout(async () => {
     if (win && !win.isDestroyed() && windowMode === 'window') {
       try { win.setAspectRatio(primaryDisplayMetrics().aspect); } catch (e) { /* ignore */ }
     }
     const status = await refreshDisplayStatus(true);
-    if (status?.ok && !SELFTEST && !desktop.status.pendingRecovery && Object.keys(store.state.desktop.profiles).length) {
+    if (allowRestore && status?.ok && !SELFTEST && !desktop.status.pendingRecovery && Object.keys(store.state.desktop.profiles).length) {
       if (applying) { onDisplaysChanged(); return; }
       await runDesktopAction(() => desktop.restoreProfile(true));
     }
@@ -661,7 +669,9 @@ ipcMain.handle('app:bootstrap', async () => {
   const cached = providers.loadCached(DATA, store.state.credentials, store.state.customFolders);
   items = cached.items;
   sourcesState = cached.sources;
-  return { ...bootstrapPayload(), status: displayStatus, loading: true };
+  const payload = bootstrapPayload();
+  const { undoAvailable, pendingRecovery, desktopRecovery } = payload;
+  return { ...payload, status: displayStatus && { ...displayStatus, undoAvailable, pendingRecovery, desktopRecovery }, loading: true };
 });
 
 ipcMain.on('sources:start', ({ sender }) => {
@@ -722,6 +732,7 @@ ipcMain.handle('item:apply', async (event, payload = {}) => {
 ipcMain.handle('desktop:undo', () => runDesktopAction(desktop.undo));
 ipcMain.handle('desktop:saveProfile', () => runDesktopAction(desktop.saveProfile));
 ipcMain.handle('desktop:restoreProfile', () => runDesktopAction(desktop.restoreProfile));
+ipcMain.handle('desktop:finishRecovery', (_event, request) => runDesktopAction(() => desktop.finishRecovery(request)));
 
 let backupBusy = false;
 
@@ -782,7 +793,7 @@ ipcMain.handle('motion:preview', (_e, id) => motion.preview(id));
 ipcMain.handle('motion:play', async (_e, { id, monitorId }) => {
   if (applying) throw new Error('Another wallpaper operation is already in progress');
   applying = true;
-  try { return await motion.play(id, monitorId); }
+  try { desktop.requireIdleTransaction(); return await motion.play(id, monitorId); }
   finally { applying = false; }
 });
 ipcMain.handle('motion:stop', (_e, monitorId) => {

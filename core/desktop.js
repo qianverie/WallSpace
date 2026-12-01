@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { openTransactions } = require('./desktop-transactions');
+const { openTransactions, atomicWrite, privateFrame } = require('./desktop-transactions');
 const { DEFAULT_FRAMING, imagePlacement, monitorBounds, framingViewport } = require('../renderer/framing');
 
 const WINDOWS_STYLES = ['center', 'tile', 'stretch', 'fit', 'fill', 'span'];
@@ -87,6 +87,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   const images = path.join(directory, 'images');
   const managedImage = file => samePath(path.dirname(file), images);
   const transactions = openTransactions(directory, () => store.state.desktop.undo);
+  const damaged = () => transactions.inspect().recovery.kind === 'damaged';
   function requireIdleTransaction() {
     if (transactions.read().pending) {
       throw Object.assign(new Error('请先恢复未完成的桌面操作。'), { code: 'DESKTOP_RECOVERY_PENDING' });
@@ -108,7 +109,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       busy = true;
       try { return await action(...args); }
       catch (error) {
-        if (error.code === 'DESKTOP_CHANGED' || error.code === 'DESKTOP_RECOVERY_PENDING') {
+        if (error.code === 'DESKTOP_CHANGED' || error.code?.startsWith('DESKTOP_RECOVERY_')) {
           return { ok: false, code: error.code, error: error.message };
         }
         throw error;
@@ -121,8 +122,9 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     const planFile = path.join(directory, randomUUID() + '.json');
     try {
       fs.writeFileSync(planFile, JSON.stringify(plan));
+      if (action === 'batch' && !transactions.read().pending) throw displayError();
       return await engine.run(action, { planFile }, expectedWriter);
-    } finally { fs.rmSync(planFile, { force: true }); }
+    } finally { if (!damaged()) fs.rmSync(planFile, { force: true }); }
   }
 
   async function read() {
@@ -140,7 +142,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       const bytes = fs.readFileSync(m.wallpaper);
       const hash = createHash('sha256').update(bytes).digest('hex');
       const copy = path.join(images, 'backup-' + hash + path.extname(m.wallpaper));
-      if (!fs.existsSync(copy)) fs.writeFileSync(copy, bytes);
+      if (!fs.existsSync(copy) || !fs.readFileSync(copy).equals(bytes)) atomicWrite(copy, bytes);
       else touchFile(copy);
       return { ...m, backup: copy };
     }) };
@@ -149,11 +151,13 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   function originalOrBackup(monitor) {
     if (!monitor.wallpaper) return '';
     if (!monitor.backup) return monitor.wallpaper;
+    const savedHash = path.parse(monitor.backup).name.slice('backup-'.length);
+    const matches = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex') === savedHash;
     try {
-      const original = fs.readFileSync(monitor.wallpaper);
-      if (original.equals(fs.readFileSync(monitor.backup))) return monitor.wallpaper;
+      if (matches(monitor.wallpaper)) return monitor.wallpaper;
     } catch (error) { /* Recover from the saved copy. */ }
-    return monitor.backup;
+    if (matches(monitor.backup)) return monitor.backup;
+    throw new Error('The saved wallpaper backup failed verification');
   }
 
   async function batch(before, position, changes) {
@@ -166,9 +170,16 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     catch (error) { return { ok: false, error: error.message }; }
   }
 
-  const privateFrame = file => managedImage(file) && /^frame-[0-9a-f-]{36}\.png$/i.test(path.basename(file));
   const isOriginal = (file, original) => samePath(file, original.wallpaper) ||
     Boolean(original.backup && samePath(file, original.backup));
+
+  function recoveryRows(receipt, checkpoints = []) {
+    return receipt.ids.map(id => checkpoints.find(row => row.id === id) || {
+      id, before: receipt.before.monitors.find(m => m.id === id).wallpaper,
+      expected: receipt.after.monitors.find(m => m.id === id).wallpaper,
+      current: null, status: 'unverified'
+    });
+  }
 
   // A profile or legacy undo may point at ordinary shared files. Resume those
   // writes only if the entire desktop matches the authorized undo in progress.
@@ -191,27 +202,30 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   async function recover(manual = false) {
     const { undo, pending } = transactions.read();
     if (pending.writerPid && (await engine.canResumeWriter?.(pending.writerPid, pending.writerCreated)) !== true) {
-      return { ok: false, rollback: false, code: 'DESKTOP_BUSY', error: 'Could not confirm that the previous desktop writer is idle' };
+      return { ok: false, rollback: false, observations: recoveryRows(pending.receipt),
+        code: 'DESKTOP_BUSY', error: 'Could not confirm that the previous desktop writer is idle' };
     }
     const { before, after } = pending.receipt;
     const privateOutputs = (pending.kind === 'apply' || pending.receipt.privateOutputs === true) &&
-      pending.receipt.ids.every(id => privateFrame(after.monitors.find(m => m.id === id).wallpaper));
+      pending.receipt.ids.every(id => privateFrame(after.monitors.find(m => m.id === id).wallpaper, images));
     if (pending.kind === 'apply' && !privateOutputs) throw displayError();
-    const observations = [];
+    const observations = recoveryRows(pending.receipt, pending.observations);
     const layout = topologyKey(before.monitors);
     let interrupted = false;
     let remaining = [...pending.remaining];
     const inspect = async () => {
       if (interrupted) return null;
       const desktop = await read().catch(() => null);
-      if (!desktop || topologyKey(desktop.monitors) !== layout || (desktop.flags & 6)) {
+      if (!desktop || topologyKey(desktop.monitors) !== layout || (desktop.flags & 6) ||
+          before.monitors.some(m => !desktop.monitors.some(n => n.id === m.id))) {
         interrupted = true;
         return null;
       }
       return desktop;
     };
     let current = await inspect();
-    if (!current) throw displayError();
+    if (!current) return { ok: false, rollback: false, observations: recoveryRows(pending.receipt),
+      code: 'DESKTOP_CHANGED', error: displayError().message };
     // Position is shared by every screen. Restore it only while the whole
     // expected snapshot still matches, before restoring individual wallpapers.
     if (current.position !== before.position && sameDesktop(current, after)) {
@@ -227,8 +241,8 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       const observed = current?.monitors.find(m => m.id === id);
       const original = before.monitors.find(m => m.id === id);
       const expected = after.monitors.find(m => m.id === id).wallpaper;
-      const row = { id, before: original.wallpaper, expected, current: observed?.wallpaper ?? null, status: 'unverified' };
-      observations.push(row);
+      const row = observations.find(m => m.id === id);
+      row.current = observed?.wallpaper ?? null;
       if (!observed) continue;
       if (isOriginal(row.current, original)) {
         row.status = 'original';
@@ -238,29 +252,51 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
         // Leave a possibly applied shared profile path for explicit recovery.
         continue;
       } else if (!privateOutputs && !matchesRecoveryProgress(current, transactions.read().pending)) {
-        row.status = 'external';
+        // The shared path still matches the plan, but we cannot establish ownership.
+        continue;
       } else {
-        const restore = originalOrBackup(original);
+        let restore;
+        try { restore = originalOrBackup(original); }
+        catch { continue; } // Keep this screen pending until the image is available again.
         const result = await batch(current, current.position, [{ id, wallpaper: restore }]);
         if (result.quiet === false) interrupted = true;
         const checked = (await inspect())?.monitors.find(m => m.id === id);
         row.current = checked?.wallpaper ?? null;
         if (checked && samePath(checked.wallpaper, restore)) row.status = 'restored';
+        else if (checked && isOriginal(checked.wallpaper, original)) row.status = 'original';
         else if (checked && !samePath(checked.wallpaper, expected)) row.status = 'external';
       }
       if (row.status !== 'unverified') {
         remaining = remaining.filter(remainingId => remainingId !== id);
-        transactions.write({ undo, pending: { ...transactions.read().pending, remaining } });
+        try {
+          transactions.write({ undo, pending: { ...transactions.read().pending, remaining,
+            observations: observations.filter(m => m.status !== 'unverified') } });
+        } catch (error) { return { ok: false, rollback: false, observations, error: error.message }; }
       }
     }
     current = await inspect();
-    const complete = Boolean(current && !remaining.length);
+    // A checkpoint can predate this process, or a wallpaper can change after its
+    // checkpoint. Describe the final observed desktop without rewriting a finished screen.
+    if (current) {
+      for (const row of observations) {
+        const original = before.monitors.find(m => m.id === row.id);
+        const observed = current.monitors.find(m => m.id === row.id).wallpaper;
+        const restored = row.status === 'restored' && samePath(row.current, observed);
+        row.current = observed;
+        if (isOriginal(observed, original)) row.status = restored ? 'restored' : 'original';
+        else row.status = samePath(observed, row.expected) ? 'unverified' : 'external';
+      }
+    }
+    const complete = Boolean(current && !remaining.length && observations.every(row => row.status !== 'unverified'));
     const rollback = complete && current.position === before.position && pending.receipt.ids.every(id => {
       const original = before.monitors.find(m => m.id === id);
       const actual = current.monitors.find(m => m.id === id).wallpaper;
       return isOriginal(actual, original);
     });
-    if (complete) transactions.write({ undo: pending.kind === 'undo' ? null : undo, pending: null });
+    if (complete) {
+      try { transactions.write({ undo: pending.kind === 'undo' ? null : undo, pending: null }); }
+      catch (error) { return { ok: false, rollback, observations, error: error.message }; }
+    }
     return { ok: complete, desktop: current, rollback, observations,
       error: complete ? undefined : 'Desktop recovery is incomplete' };
   }
@@ -282,7 +318,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       catch (error) { return { ...result, persistence: { ok: false, error: error.message } }; }
       return result;
     }
-    if (result.quiet === false) return { ...result, rollback: false };
+    if (result.quiet === false) return { ...result, rollback: false, observations: recoveryRows(receipt) };
     let recovery;
     try { recovery = await recover(); }
     catch (error) { return { ...result, rollback: false, recoveryError: error.message }; }
@@ -335,9 +371,10 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       try {
         const result = await runPlan('compose', { jobs: outputs });
         if (!result.ok) return result;
+        requireIdleTransaction();
         outputs.forEach((job, index) => fs.renameSync(job.output, jobs[index].output));
       } finally {
-        outputs.forEach(job => fs.rmSync(job.output, { force: true }));
+        if (!damaged()) outputs.forEach(job => fs.rmSync(job.output, { force: true }));
       }
     }
     options.progress?.('write');
@@ -371,6 +408,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   async function applyLockScreen(item, options) {
+    requireIdleTransaction();
     if (options.monitorId !== null) throw displayError();
     const { width, height } = options.requireTopology || options.topology != null
       ? primaryMonitor(selectTargets(await read(), options)) : options;
@@ -392,6 +430,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       if (!composed.ok) return composed;
       options.progress?.('lock');
       if (options.topology != null) selectTargets(await read(), options);
+      requireIdleTransaction();
       const result = await engine.run('lock', { image: output });
       applied = result.ok;
       if (!applied) return { ...result, lockScreen: true };
@@ -402,7 +441,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
         return { ...result, lockScreen: true, persistence: { ok: false, error: error.message } };
       }
     } finally {
-      if (!applied) await fs.promises.rm(output, { force: true });
+      if (!applied && !damaged()) await fs.promises.rm(output, { force: true });
     }
   }
 
@@ -417,7 +456,9 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   async function saveProfile() {
+    requireIdleTransaction();
     const desktop = await read();
+    requireIdleTransaction();
     if (desktop.flags & 6) throw new Error('A Windows slideshow cannot be saved as a static layout');
     const profile = backup(desktop, new Set(desktop.monitors.map(m => m.id)));
     store.setDesktop({ profiles: { ...store.state.desktop.profiles, [topologyKey(desktop.monitors)]: profile } });
@@ -428,8 +469,20 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     if (quiet && transactions.read().pending) return null;
     requireIdleTransaction();
     const current = await read();
+    const state = transactions.read();
+    const layout = topologyKey(current.monitors);
+    if (quiet && state.keptTopology) {
+      // Hotplug notifications can arrive late or repeat after relaunch. Honor
+      // the desktop the user kept until a different layout is actually observed.
+      if (state.keptTopology === layout) return null;
+      if (state.keptTopology === true) {
+        transactions.write({ ...state, keptTopology: layout });
+        return null;
+      }
+      transactions.write({ undo: state.undo, pending: null });
+    }
     const profiles = store.state.desktop.profiles;
-    let profile = profiles[topologyKey(current.monitors)];
+    let profile = profiles[layout];
     if (!profile && !quiet) {
       for (const candidate of Object.values(profiles)) {
         if (!candidate.portable) continue;
@@ -476,7 +529,9 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   function pruneImages({ maxAgeMs = 0, activeDesktop = null } = {}) {
-    if (busy || !activeDesktop || !fs.existsSync(images)) return { removed: 0, freedBytes: 0 };
+    if (busy || !activeDesktop || !fs.existsSync(images) || status().desktopRecovery.kind === 'damaged') {
+      return { removed: 0, freedBytes: 0 };
+    }
     const pinned = pinnedFiles(activeDesktop);
     const now = Date.now();
     let removed = 0, freedBytes = 0;
@@ -496,7 +551,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   function reclaimableImageStats(activeDesktop = null) {
-    if (!fs.existsSync(images)) return { bytes: 0, count: 0 };
+    if (!fs.existsSync(images) || status().desktopRecovery.kind === 'damaged') return { bytes: 0, count: 0 };
     const pinned = pinnedFiles(activeDesktop);
     let bytes = 0, count = 0;
     for (const name of fs.readdirSync(images)) {
@@ -510,11 +565,29 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     return { bytes, count };
   }
 
+  function status() {
+    const { state, recovery } = transactions.inspect();
+    return { undoAvailable: recovery.kind !== 'damaged' && Boolean(state.undo || state.pending),
+      pendingRecovery: recovery.kind !== 'none', desktopRecovery: recovery };
+  }
+
+  async function finishRecovery(request) {
+    const confirmed = transactions.confirmed(request);
+    const active = await read().catch(() => null);
+    const writers = transactions.recordedWriters(confirmed);
+    if (!writers.length) writers.push([]);
+    const canFinish = engine.canFinishRecovery ?? engine.canResumeWriter;
+    for (const identity of writers) {
+      const safe = await canFinish?.(...identity);
+      if (safe !== true) return { ok: false, code: 'DESKTOP_BUSY', error: 'The previous desktop writer has not been cleared' };
+    }
+    transactions.finish(request, active ? topologyKey(active.monitors) : true);
+    return { ok: true };
+  }
+
   return {
-    get status() {
-      const { undo, pending } = transactions.read();
-      return { undoAvailable: Boolean(undo || pending), pendingRecovery: Boolean(pending) };
-    },
+    get status() { return status(); },
+    requireIdleTransaction, finishRecovery: exclusive(finishRecovery),
     read, apply: exclusive(apply), framedTarget, exportFramed, applyLockScreen: exclusive(applyLockScreen),
     undo: exclusive(undo), saveProfile: exclusive(saveProfile), restoreProfile: exclusive(restoreProfile),
     resolveWallpaper: originalOrBackup, pinnedFiles, pruneImages, reclaimableImageStats

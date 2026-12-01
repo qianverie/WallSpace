@@ -145,7 +145,31 @@ function createEngine({ spawnWorker = spawn, queryCreated = queryProcessCreated,
     if (worker?.child.pid === pid && worker.created === created) return true;
     return previousWriterExited(pid, created);
   }
-  return { run, writerPid, writerIdentity, canResumeWriter, warmup() { try { ensureWorker(); } catch { /* retry on request */ } },
+
+  function canFinishRecovery(pid, created) {
+    if (!locallyQuiet()) return false;
+    if (arguments.length === 0) return true;
+    const instance = worker;
+    if (!validCreated(created) || !instance || instance.child.pid !== pid || instance.created !== created) {
+      return canResumeWriter(pid, created);
+    }
+    // The recorded writer belongs to this engine. Retire its handle and
+    // require close before discarding its journal.
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        instance.child.removeListener('close', closed);
+        resolve(false);
+      }, stopMs);
+      function closed() {
+        clearTimeout(timer);
+        resolve(locallyQuiet());
+      }
+      instance.child.once('close', closed);
+      retire(instance, 'Engine retired to finish desktop recovery');
+    });
+  }
+
+  return { run, writerPid, writerIdentity, canResumeWriter, canFinishRecovery, warmup() { try { ensureWorker(); } catch { /* retry on request */ } },
     dispose() { disposed = true; if (worker) retire(worker, 'Engine disposed'); } };
 }
 

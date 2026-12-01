@@ -7,9 +7,9 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 
 function fakeEngine({ read, write, hooks, writes, jobs = [], locks = [] }) {
-  return { ...hooks.engine, async run(action, args) {
+  return { canResumeWriter: () => true, ...hooks.engine, async run(action, args) {
     const state = read();
-    if (action === 'desktop') return { ok: true, desktop: state };
+    if (action === 'desktop') return hooks.desktop ? hooks.desktop(state) : { ok: true, desktop: state };
     if (action === 'status') return { ok: true, monitors: state.monitors };
     if (action === 'measure') return { ok: true, width: 100, height: 80 };
     if (action === 'lock') { locks.push(args.image); return { ok: true }; }
@@ -50,8 +50,13 @@ function openApp(base, hooks = {}) {
   const engine = fakeEngine({ read, write, hooks, writes, locks });
   const handlers = new Map();
   const sender = { isDestroyed: () => false, send: (event, data) => events.push({ event, data }) };
+  const invoke = (name, payload) => handlers.get(name)({ sender }, payload);
+  let bridge;
   const electron = {
-    app: { requestSingleInstanceLock: () => false, quit() {}, on() {}, setAppUserModelId() {} },
+    app: { requestSingleInstanceLock: () => false, quit() {}, on() {}, setAppUserModelId() {}, getPath: () => base },
+    dialog: { showSaveDialog: async () => ({ filePath: hooks.destination }) },
+    contextBridge: { exposeInMainWorld(_name, api) { bridge = api; } },
+    ipcRenderer: { invoke },
     ipcMain: { on() {}, handle: (name, fn) => handlers.set(name, fn) },
     protocol: { registerSchemesAsPrivileged() {} },
     nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
@@ -69,10 +74,11 @@ function openApp(base, hooks = {}) {
     setTimeout(fn) { timer = fn; return 1; }, clearTimeout() {} });
   vm.runInContext(fs.readFileSync(main, 'utf8'), context, { filename: main });
   vm.runInContext('win = windowDouble', context);
-  const invoke = (name, payload) => handlers.get(name)({ sender }, payload);
+  const preload = path.join(path.dirname(main), 'preload.js');
+  vm.runInNewContext(fs.readFileSync(preload, 'utf8'), { require: () => electron }, { filename: preload });
   const apply = (options = {}) => invoke('item:apply', { item: { id: 'fixture', localPath: source },
     monitorId: null, topology: read().monitors, ...options });
-  return { invoke, apply, read, write, writes, locks, events, source,
+  return { bridge, invoke, apply, read, write, writes, locks, events, source,
     journal: () => JSON.parse(fs.readFileSync(path.join(base, 'data', 'desktop', 'transactions.json'))),
     displayEvent() { vm.runInContext('onDisplaysChanged()', context); return timer(); } };
 }

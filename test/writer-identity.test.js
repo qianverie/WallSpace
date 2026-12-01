@@ -59,6 +59,36 @@ test('a missing creation time stops a new transaction before the first batch', a
   child.emit('close');
 });
 
+test('explicit recovery settlement waits for the recorded local writer to close without writing', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wallspace-writer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const child = fakeWorker();
+  const retiring = Promise.withResolvers();
+  child.kill = () => retiring.resolve();
+  const engine = createEngine({ spawnWorker: () => child, queryCreated: () => writer.writerCreated });
+  child.stdin.on('data', data => {
+    const req = JSON.parse(data);
+    assert.equal(req.action, 'writerIdentity');
+    child.stdout.write(JSON.stringify({ id: req.id, ok: true, ...writer }) + '\n');
+  });
+  const app = openApp(dir, { engine, batch: () => ({ ok: false, quiet: false }) });
+  assert.equal((await app.apply()).pendingRecovery, true);
+  const { desktopRecovery: { kind, confirmationId } } = await app.bridge.bootstrap();
+  assert.equal(await engine.canResumeWriter(writer.writerPid, writer.writerCreated), true);
+  assert.equal(await engine.canFinishRecovery(writer.writerPid, '1'), true);
+  assert.equal(await engine.canResumeWriter(), true);
+  const finishing = app.bridge.finishDesktopRecovery({ kind, confirmationId });
+  await retiring.promise;
+  assert.equal(app.journal().pending.writerPid, writer.writerPid);
+  assert.equal(await engine.canResumeWriter(), false);
+  assert.deepEqual(app.writes, []);
+  child.emit('close');
+  const result = await finishing;
+  assert.equal(result.ok, true, result.error);
+  assert.equal(app.journal().pending, null);
+  assert.deepEqual(app.writes, []);
+});
+
 for (const [scenario, observed, allowed] of [
   ['same writer is alive', writer.writerCreated, false],
   ['PID was reused one FILETIME tick later', '133800000000000002', true],
