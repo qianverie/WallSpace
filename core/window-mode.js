@@ -72,27 +72,29 @@ class WindowMode {
     this.waiters = [];
     this.ready = false;
     this.pending = null;
+    // Electron's completion events carry a direction but no request ID. A
+    // timeout settles the IPC, so its native completion may still be owed.
+    this.missing = { immersive: 0, window: 0 };
     // A native event may arrive inside setFullScreen. Finish its native stack
     // before restoring bounds or starting a transition in the other direction.
     for (const [event, mode] of [['enter-full-screen', 'immersive'], ['leave-full-screen', 'window']]) {
       win.on(event, () => queueMicrotask(() => this.nativeChanged(mode)));
     }
-    win.once('closed', () => {
-      this.ready = false;
-      clearTimeout(this.timer);
-      this.finish(false);
-    });
+    win.once('closed', () => this.stop());
   }
 
   start() {
+    if (this.stopped) return;
     const expected = this.mode;
     this.mode = this.nativeMode();
+    this.observed = this.mode;
     if (this.mode === 'window' && expected === 'window' && this.saved?.maximized) {
       this.win.maximize();
     }
     // If Windows ignored fullscreen:true, the constructor's bounds cover
     // the primary display. They must never become the saved normal bounds.
     const missedFullscreen = expected === 'immersive' && this.mode === 'window';
+    this.startupMismatch = expected !== this.mode && this.mode !== this.desired;
     if (missedFullscreen && this.desired === 'window') this.restoreNormal();
     if (expected !== this.mode && this.mode === this.desired) this.onMode(this.mode);
     this.ready = true;
@@ -101,6 +103,12 @@ class WindowMode {
 
   nativeMode() {
     return this.win.isFullScreen() ? 'immersive' : 'window';
+  }
+
+  // Once a failed IPC has returned, a toggle retries from the displayed mode.
+  // Keep desired separately so a delayed completion can honor the last choice.
+  get toggleBase() {
+    return this.ready && !this.pending ? this.mode : this.desired;
   }
 
   get normal() {
@@ -133,7 +141,7 @@ class WindowMode {
   }
 
   request(mode) {
-    if (this.win.isDestroyed()) return Promise.resolve({ ok: false, mode: this.mode });
+    if (this.stopped || this.win.isDestroyed()) return Promise.resolve({ ok: false, mode: this.mode });
     this.desired = mode;
     const result = new Promise(resolve => this.waiters.push(resolve));
     this.advance();
@@ -142,18 +150,23 @@ class WindowMode {
 
   advance(skipSnapshot = false) {
     if (!this.ready || this.pending) return;
-    if (this.mode === this.desired) {
-      this.finish(true);
+    if (this.nativeMode() === this.desired) {
+      if (this.mode !== this.desired || this.observed !== this.desired) this.settle(this.desired, true);
+      else this.finish(true);
       return;
     }
     const target = this.desired;
     try {
       if (this.mode === 'window' && !skipSnapshot) this.saveNormal();
       this.pending = target;
+      this.interrupted = false;
       this.win.setResizable(true);
       this.win.setAspectRatio(0);
       // An ignored request or a lost event must not strand an IPC invocation.
-      this.timer = setTimeout(() => this.reconcile(), 2500);
+      this.timer = setTimeout(() => {
+        this.missing[target]++;
+        this.reconcile();
+      }, 2500);
       this.win.setFullScreen(target === 'immersive');
     } catch {
       this.reconcile();
@@ -163,17 +176,43 @@ class WindowMode {
   reconcile() {
     if (!this.ready || this.win.isDestroyed()) return;
     const actual = this.nativeMode();
-    this.settle(actual, actual === this.pending || actual === this.desired);
+    this.settle(actual, this.interrupted || this.pending !== this.desired || actual === this.desired);
   }
 
   nativeChanged(mode) {
-    if (!this.ready || this.win.isDestroyed() || this.nativeMode() !== mode || this.mode === mode) return;
-    if (!this.pending) this.desired = mode; // OS-initiated change
+    if (!this.ready || this.win.isDestroyed()) return;
+    const actual = this.nativeMode();
+    const expected = mode === this.pending && mode === actual;
+    // Repeated notifications for the same physical change must not consume
+    // completions still owed by other timed-out requests in that direction.
+    if (!expected && actual === mode && this.correctingLate === mode) return;
+    const late = !expected && this.missing[mode] > 0;
+    if (late) this.missing[mode]--;
+    if (actual !== mode) return;
+    if (late && mode !== this.desired) this.correctingLate = mode;
+    if (this.pending && !expected) {
+      // Give the outstanding correction its full deadline. If the old
+      // completion won the race, reconcile will send the desired mode again.
+      if (late && this.pending === this.desired) this.interrupted = true;
+      return;
+    }
+    if (!this.pending) {
+      if (this.observed === mode) return;
+      if (!late) this.desired = mode; // OS-initiated change
+    }
     this.settle(mode, true);
   }
 
   settle(mode, ok) {
     clearTimeout(this.timer);
+    this.observed = mode;
+    if (ok && mode !== this.desired) {
+      // Transient geometry belongs to the superseded direction. Leave the
+      // renderer and saved preferences alone until the latest choice settles.
+      this.pending = null;
+      this.advance(true);
+      return;
+    }
     this.pending = mode;
     try {
       if (mode === 'window') this.restoreNormal();
@@ -182,14 +221,22 @@ class WindowMode {
       console.warn('[window] Unable to restore window properties:', error.message);
       ok = false;
     }
-    this.mode = mode;
     this.pending = null;
-    this.onMode(mode);
-    if (ok) this.advance();
-    else {
-      this.desired = mode;
-      this.finish(false);
+    if (mode === this.desired || this.startupMismatch) {
+      this.correctingLate = null;
+      this.startupMismatch = false;
+      this.mode = mode;
+      this.onMode(mode);
     }
+    this.finish(ok);
+  }
+
+  stop() {
+    this.stopped = true;
+    this.ready = false;
+    this.pending = null;
+    clearTimeout(this.timer);
+    this.finish(false);
   }
 
   finish(ok) {

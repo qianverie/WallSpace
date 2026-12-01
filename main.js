@@ -199,7 +199,7 @@ function setWindowMode(mode) {
   if (app.isQuitting) return { ok: false, mode: windowMode };
   if (!win || win.isDestroyed()) createWindow();
   const next = mode === 'window' ? 'window' : 'immersive';
-  if (next !== modeController.desired) {
+  if (next !== modeController.toggleBase) {
     dragOrigin = null;
     if (modeController.ready && (win.isMinimized() || !win.isVisible())) showWindow();
   }
@@ -207,7 +207,7 @@ function setWindowMode(mode) {
 }
 
 function toggleWindowMode() {
-  const current = modeController?.desired ?? windowMode;
+  const current = modeController?.toggleBase ?? windowMode;
   return setWindowMode(current === 'window' ? 'immersive' : 'window');
 }
 
@@ -1096,6 +1096,8 @@ if (!gotLock) {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  modeController?.saveNormal();
+  modeController?.stop();
   clearTimeout(wallhavenSeedTimer);
   for (const job of aiJobs.values()) job.controller.abort();
   clearTimeout(cacheGcStartupTimer);
