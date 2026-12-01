@@ -3,8 +3,9 @@
 const record = value => value != null && typeof value === 'object' && !Array.isArray(value);
 const string = value => typeof value === 'string';
 const identifier = value => string(value) && Boolean(value.trim());
-const rect = m => record(m) && ['x', 'y', 'width', 'height'].every(k => Number.isSafeInteger(m[k])) &&
-  m.width > 0 && m.height > 0;
+const size = m => record(m) && Number.isSafeInteger(m.width) && m.width > 0 &&
+  Number.isSafeInteger(m.height) && m.height > 0;
+const rect = m => size(m) && Number.isSafeInteger(m.x) && Number.isSafeInteger(m.y);
 
 const choices = {
   style: ['center', 'tile', 'stretch', 'fit', 'fill', 'span'],
@@ -107,7 +108,7 @@ function cleanState(parsed, defaults) {
   for (const k of ['motionLibrary', 'customFolders']) state[k] = list(parsed?.[k], v => accept(identifier(v)) ? v : null);
   fields(parsed?.credentials, state.credentials, (_k, v) => string(v));
   fields(parsed?.settings, state.settings, (k, v) => {
-    if (k === 'windowBounds') return rect(v);
+    if (k === 'windowBounds') return size(v) && ((v.x == null && v.y == null) || rect(v));
     if (k === 'autoStart' || k === 'lockScreenSync') return typeof v === 'boolean';
     if (['lastWallpaper', 'lastWallpaperPath', 'lastLockWallpaperPath'].includes(k)) return v === null || string(v);
     if (Object.hasOwn(choices, k)) return choices[k].includes(v);

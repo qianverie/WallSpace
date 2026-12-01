@@ -139,6 +139,9 @@ test('timed-out worker fails all pending calls, excludes replacement until close
   const pending = [engine.run('batch'), engine.run('status')];
   for (const r of await Promise.all(pending)) { assert.equal(r.ok, false); assert.equal(r.quiet, false); }
   assert.equal((await engine.run('desktop')).quiet, false);
+  const queuedBytes = children[0].stdin.readableLength;
+  assert.equal((await engine.run('batch')).quiet, false);
+  assert.equal(children[0].stdin.readableLength, queuedBytes);
   assert.equal(children.length, 1);
   children[0].emit('close');
   const retry = engine.run('desktop');
