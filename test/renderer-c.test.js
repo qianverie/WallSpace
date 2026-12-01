@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
 const geometry = require('../renderer/framing');
 
 const source = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
@@ -81,6 +82,12 @@ function harness(overrides = {}, reduced = true) {
   document.documentElement = new Surface();
   document.createElement = () => new Surface();
   const $ = sel => document.querySelector(sel);
+  const modeWords = ['window', 'immersive'].map(mode => {
+    const word = document.createElement('span');
+    word.dataset.mode = mode;
+    return word;
+  });
+  document.querySelectorAll = selector => selector === '.mode-word' ? modeWords : [];
   const timers = new Map(), frames = new Map(), events = new Map();
   let serial = 0;
   const schedule = map => fn => { map.set(++serial, fn); return serial; };
@@ -267,6 +274,47 @@ test('window drag owns one pointer and releases on cancel, lost capture, or blur
     m.fire('pointerup', pointer(1));
     assert.deepEqual(calls.splice(0), ['start', 'move', 'end']);
   }
+});
+
+test('native mode notifications update layout and controls even when older IPC replies arrive later', async () => {
+  const ipcRenderer = new EventEmitter();
+  const pending = [];
+  ipcRenderer.invoke = (channel, payload) => {
+    const request = deferred();
+    pending.push({ channel, payload, ...request });
+    return request.promise;
+  };
+  let bridge;
+  vm.runInNewContext(source('preload.js'), { require: () => ({
+    ipcRenderer, contextBridge: { exposeInMainWorld(_key, api) { bridge = api; } }
+  }) });
+  const h = harness({ on: bridge.on, toggleWindowMode: bridge.toggleWindowMode, setWindowMode: bridge.setWindowMode });
+  const notify = (...args) => ipcRenderer.emit('window:resized', {}, ...args);
+  const [windowWord, immersiveWord] = h.document.querySelectorAll('.mode-word');
+  notify({ mode: 'window' });
+  assert.equal(windowWord.classList.contains('is-active'), true);
+  assert.equal(h.document.documentElement.style['--stage-s'], '1');
+  h.$('#btn-win-mode').fire('click');
+  windowWord.fire('click'); // Can reverse a pending toggle before the first native event.
+  assert.deepEqual(pending.map(p => p.channel), ['window:toggleMode', 'window:setMode']);
+  assert.equal(pending[1].payload.mode, 'window');
+  notify({ mode: 'immersive' });
+  notify({ mode: 'window' });
+  // The main process coalesces both requests to window. The tray may then
+  // initiate another transition before either invoke reply reaches this UI.
+  notify({ mode: 'immersive' });
+  pending[1].resolve({ ok: true, mode: 'window' });
+  pending[0].resolve({ ok: true, mode: 'window' });
+  await new Promise(setImmediate);
+  h.window.innerWidth = 800;
+  const lastToast = h.run('toastTimer');
+  notify();
+  assert.equal(h.document.documentElement.style['--stage-s'], '0.5');
+  assert.equal(h.run('toastTimer'), lastToast);
+  assert.equal(h.state.settings.windowMode, 'immersive');
+  assert.equal(h.$('#btn-win-mode').textContent, '窗口');
+  assert.equal(windowWord.classList.contains('is-active'), false);
+  assert.equal(immersiveWord.classList.contains('is-active'), true);
 });
 
 test('a single frame handles drag followed by wheel; resize refreshes cursor coordinates', async () => {

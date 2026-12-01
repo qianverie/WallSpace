@@ -2025,11 +2025,13 @@ async function saveImageAs() {
   catch (e) { r = { ok: false, error: String(e.message || e) }; }
   toast(r.ok ? t('imageSaved') : r.canceled ? t('cancelled') : `${t('saveFailed')} / ${(r.error || '').slice(0, 30)}`);
 }
-async function toggleWindowMode() {
+async function requestWindowMode(mode) {
   try {
-    const r = await api.toggleWindowMode();
-    if (r && r.mode) S.settings.windowMode = r.mode;
-} catch (e) { toast(t('failedLabel')); }
+    // The native completion event owns the displayed mode. A tray action
+    // can supersede this request before its IPC reply reaches the renderer.
+    const result = mode ? await api.setWindowMode(mode) : await api.toggleWindowMode();
+    if (result?.ok === false) toast(t('failedLabel'));
+  } catch { toast(t('failedLabel')); }
 }
 
 /* ---------------- settings ---------------- */
@@ -2457,7 +2459,7 @@ function bind() {
     paintAiBanner();
     toast(t('aiStopped'));
   });
-  $('#btn-win-mode')?.addEventListener('click', toggleWindowMode);
+  $('#btn-win-mode')?.addEventListener('click', () => requestWindowMode());
   $('#btn-win-hide')?.addEventListener('click', () => api.hide());
   $('#btn-clear-filters')?.addEventListener('click', clearFilters);
   $('#btn-refresh').addEventListener('click', refresh);
@@ -2605,14 +2607,7 @@ function bind() {
   document.querySelectorAll('.language-word').forEach(w =>
     w.addEventListener('click', () => setLanguage(w.dataset.lang)));
   document.querySelectorAll('.mode-word').forEach(w =>
-    w.addEventListener('click', async () => {
-      const cur = S.settings.windowMode === 'window' ? 'window' : 'immersive';
-      if (w.dataset.mode === cur) { toast(t(cur === 'window' ? 'window' : 'immersive')); return; }
-      try {
-        const r = await api.setWindowMode(w.dataset.mode);
-        if (r && r.mode) S.settings.windowMode = r.mode;
-      } catch (e) { toast(t('failedLabel')); }
-    }));
+    w.addEventListener('click', () => requestWindowMode(w.dataset.mode)));
 
   document.addEventListener('keydown', e => {
     if ($('#motion-library').classList.contains('is-open') || $('#favorite-name-dialog').open ||
@@ -2672,7 +2667,7 @@ function bind() {
     if (k === 's') { toggleFav(); return; }
     if (k === 'r') { refresh(); return; }
     if (k === 'c') { clearFilters(); return; }
-    if (k === 'f') { toggleWindowMode(); return; }
+    if (k === 'f') { requestWindowMode(); return; }
     if (k === 'd' && detailOpen) { saveImageAs(); return; }
   });
   document.addEventListener('keyup', e => {
