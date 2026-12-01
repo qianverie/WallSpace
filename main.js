@@ -747,6 +747,7 @@ ipcMain.handle('backup:import', () => transferBackup(async () => {
 
 async function saveImage(item, framing) {
   try {
+    if (framing) await desktop.framedTarget(framing);
     const original = !framing && item.originalUrl && item.originalUrl !== item.fullUrl
       ? { ...item, fullUrl: item.originalUrl, ext: undefined } : item;
     const { source } = await findImageSource(original);
@@ -769,7 +770,8 @@ ipcMain.handle('wallpaper:measure-source', async (_event, item) => {
     return { ok: true, width, height };
   } catch (error) { return { ok: false, code: error.code, error: error.message }; }
 });
-ipcMain.handle('wallpaper:export-framed', (_event, payload) => saveImage(payload.item, payload));
+ipcMain.handle('wallpaper:export-framed', (_event, payload) =>
+  saveImage(payload?.item, { ...payload, requireTopology: true }));
 
 ipcMain.handle('item:favorite', (_e, item) => store.toggleFavorite(item));
 ipcMain.handle('item:renameFavorite', (_e, { id, name }) => store.renameFavorite(id, name));

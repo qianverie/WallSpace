@@ -203,6 +203,17 @@ test('reduced motion skips ink allocation and press timers, and CSS suppresses t
   assert.match(reduce, /#searchbar \.search-mark\s*\{\s*transition: none/);
 });
 
+test('successful desktop write with a failed journal promotion identifies the undo record in its warning', async () => {
+  const h = detail({ apply: async () => ({ ok: true, style: 'fill', targetCount: 2,
+    undoAvailable: true, pendingRecovery: true, persistence: { ok: false, error: 'journal full' } }) });
+  await h.open('desktop')[1].onload();
+  await h.run('applyCurrent()');
+  assert.match(h.$('#receipt').textContent, /成功.*撤销记录保存失败/);
+  assert.equal(h.$('#receipt').title, 'journal full');
+  assert.equal(h.$('#btn-undo-wallpaper').textContent, '继续恢复');
+  assert.equal(h.$('#apply-bar').disabled, true);
+});
+
 test('Wallhaven pagination preserves the first 429 deadline across IPC and schedules one request at expiry', async t => {
   const { EventEmitter } = require('node:events');
   const { Readable } = require('node:stream');

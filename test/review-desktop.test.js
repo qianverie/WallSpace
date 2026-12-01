@@ -290,3 +290,23 @@ test('lock IPC reports native success and settings failure separately with exact
   assert.ok(fs.existsSync(app.locks[0]));
   assert.deepEqual(app.writes, []);
 });
+
+test('legacy pending apply cannot claim an ordinary shared wallpaper after restart', async t => {
+  const dir = temp(t), app = openApp(dir);
+  assert.equal((await app.apply()).ok, true);
+  const receipt = app.journal().undo;
+  const shared = path.join(dir, 'shared.png');
+  fs.copyFileSync(app.source, shared);
+  const current = app.read();
+  current.monitors[0].wallpaper = receipt.after.monitors[0].wallpaper = shared;
+  app.write(current);
+  delete receipt.privateOutputs;
+  new Store(path.join(dir, 'data')).setDesktop({ undo: { ...receipt, pendingRecovery: true } });
+  fs.unlinkSync(path.join(dir, 'data', 'desktop', 'transactions.json'));
+  const next = openApp(dir);
+  const refused = await next.invoke('desktop:undo');
+  assert.equal(refused.code, 'DESKTOP_CHANGED');
+  status(refused, true, true);
+  assert.deepEqual(next.writes, []);
+  assert.deepEqual(next.read(), current);
+});

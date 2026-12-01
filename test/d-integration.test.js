@@ -110,8 +110,9 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke } = {}) {
   const fakeProcess = { env: { WSP_BASE: base }, platform: 'win32', versions: process.versions };
   for (const name of ['main.js', 'preload.js']) {
     const filename = path.join(root, name);
-    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', '__dirname', 'process'], { filename })(
-      load, root, fakeProcess
+    const attachWindow = name === 'main.js' ? '\nwin = windowDouble;' : '';
+    compileFunction(fs.readFileSync(filename, 'utf8') + attachWindow, ['require', '__dirname', 'process', 'windowDouble'], { filename })(
+      load, root, fakeProcess, { isDestroyed: () => false, webContents: sender }
     );
   }
   return bridge;
@@ -208,14 +209,26 @@ test('detail export and apply carry the displayed physical crop through preload 
   // The native snapshot is newer than the Electron screen metrics.
   monitors[1].height = 1200;
   const engine = fakeDesktop(monitors, { width: 1600, height: 1000 });
+  const firstStatus = Promise.withResolvers(), run = engine.run;
+  engine.run = async (action, args) => {
+    if (action === 'status') await firstStatus.promise;
+    return run(action, args);
+  };
   const calls = new Map();
   const api = openApp(dir, engine, output, { onInvoke: (channel, data) => calls.set(channel, data) });
   const h = harness({ measureWallpaperSource: api.measureWallpaperSource, exportFramedWallpaper: api.exportFramedWallpaper, apply: api.apply,
     on: api.on, readStatus: api.readStatus });
-  h.state.monitors = monitors;
+  h.state.monitors = [];
   h.state.filtered = [item];
   h.run('openDetail')(item, null);
   await h.images.at(-1).onload();
+  assert.equal(h.$('#apply-bar').disabled, true);
+  assert.equal(h.$('#btn-export-framed').disabled, true);
+  await h.run('applyCurrent()');
+  await h.run('exportFramedWallpaper()');
+  assert.equal(calls.has('item:apply'), false);
+  assert.equal(calls.has('wallpaper:export-framed'), false);
+  firstStatus.resolve();
   await new Promise(setImmediate);
   assert.equal(h.$('#apply-bar').disabled, false);
   h.$('#preview-monitor').fire('click');
@@ -262,7 +275,16 @@ test('detail export and apply carry the displayed physical crop through preload 
 
   h.$('#btn-monitor').fire('click'); // Span -> lock screen, preview switches back to primary.
   await h.run('exportFramedWallpaper()');
+  const lockFault = t.mock.method(fs, 'writeFileSync', (file, data, ...args) => {
+    if (path.basename(file).startsWith('state.json.') && JSON.parse(data).settings.lastLockWallpaperPath) {
+      throw new Error('lock settings disk full');
+    }
+    return write(file, data, ...args);
+  });
   await h.run('applyCurrent()');
+  lockFault.mock.restore();
+  assert.match(h.$('#receipt').textContent, /锁屏壁纸已应用.*锁屏设置保存失败/);
+  assert.equal(h.$('#receipt').title, 'lock settings disk full');
   assert.equal(calls.get('wallpaper:export-framed').previewDisplayId, primary);
   assert.equal(calls.get('item:apply').lockScreen, true);
   assert.equal(calls.get('item:apply').style, 'fill');
@@ -271,6 +293,63 @@ test('detail export and apply carry the displayed physical crop through preload 
   for (const k of ['x', 'y', 'imageWidth', 'imageHeight', 'width', 'height']) {
     assert.equal(engine.compositions[2][0][k], engine.compositions[3][0][k], k);
   }
+});
+
+test('the detail recovery button consumes a real partial-write receipt and resumes without reapplying', async t => {
+  const dir = tempDir(t);
+  const monitors = screens('left', 'primary').map((m, index) => ({ ...m, active: true, index }));
+  const engine = fakeDesktop(monitors), run = engine.run;
+  let firstBatch = true;
+  engine.run = (action, args) => {
+    if (action === 'batch' && firstBatch) {
+      firstBatch = false;
+      const [written] = JSON.parse(fs.readFileSync(args.planFile)).changes;
+      monitors[0].wallpaper = written.wallpaper;
+      return { ok: false, quiet: false, error: 'writer interrupted' };
+    }
+    return run(action, args);
+  };
+  const source = path.join(dir, 'fixture.png');
+  fs.writeFileSync(source, png);
+  const item = { id: 'fixture', localPath: source, fullUrl: 'wsp://local/' + encodeURIComponent(source) };
+  const api = openApp(dir, engine);
+  const notices = [];
+  api.on('wallpaper:changed', notice => notices.push(notice));
+  let applied, undone, applyCount = 0, undoCount = 0;
+  const h = harness({ readStatus: api.readStatus, on: api.on,
+    apply: payload => { applyCount++; return applied = api.apply(payload); },
+    undoWallpaper: () => { undoCount++; return undone = api.undoWallpaper(); }
+  });
+  h.state.filtered = [item];
+  h.run('openDetail')(item, null);
+  await h.images.at(-1).onload();
+  await new Promise(setImmediate);
+  await h.run('applyCurrent()');
+  const failure = await applied;
+  assert.equal(failure.ok, false);
+  for (const state of [failure, notices.at(-1)]) {
+    assert.equal(state.pendingRecovery, true);
+    assert.equal(state.undoAvailable, true);
+  }
+  const undo = h.$('#btn-undo-wallpaper');
+  assert.equal(undo.hidden, false);
+  assert.equal(undo.textContent, '继续恢复');
+  assert.equal(h.$('#apply-bar').disabled, true);
+  await h.run('applyCurrent()');
+  undo.fire('click');
+  undo.fire('click');
+  const result = await undone;
+  await new Promise(setImmediate);
+  assert.equal(result.ok, true, result.error);
+  for (const state of [result, notices.at(-1)]) {
+    assert.equal(state.pendingRecovery, false);
+    assert.equal(state.undoAvailable, false);
+  }
+  assert.deepEqual([applyCount, undoCount], [1, 1]);
+  assert.deepEqual(engine.batches, [[{ id: 'left', wallpaper: '' }]]);
+  assert.equal(undo.hidden, true);
+  assert.equal(h.$('#apply-bar').disabled, false);
+  assert.match(h.$('#receipt').textContent, /已恢复/);
 });
 
 // A JPEG APP1 segment containing a single inline EXIF Orientation (SHORT).
@@ -293,7 +372,7 @@ test('source measurement, framed pixels and original export agree for EXIF and d
     const jpeg = fs.readFileSync(path.join(dir, 'quadrants.jpg'));
     const native = require('../core/wallpaper').createEngine();
     t.after(() => native.dispose());
-    const monitor = { id: 'fixture', x: 0, y: 0, width: 512, height: 480, wallpaper: '' };
+    const monitor = { id: 'fixture', active: true, index: 0, x: 0, y: 0, width: 512, height: 480, wallpaper: '' };
     const fake = fakeDesktop([monitor]);
     const engine = { run(action, args) {
       if (action === 'measure' || action === 'compose') return native.run(action, args);
@@ -316,7 +395,7 @@ test('source measurement, framed pixels and original export agree for EXIF and d
     const cases = ['RGBY', 'GRYB', 'YBGR', 'BYRG', 'RBGY', 'BRYG', 'YGBR', 'GYRB'];
     const colors = { R: [255, 0, 0], G: [0, 255, 0], B: [0, 0, 255], Y: [255, 255, 0], K: [0, 0, 0] };
     const samples = [];
-    const options = { style: 'center', monitorId: monitor.id, previewDisplayId: monitor.id,
+    const options = { style: 'center', monitorId: monitor.id, previewDisplayId: monitor.id, topology: [monitor],
       viewport: { width: monitor.width, height: monitor.height }, framing: { x: 1 / 16, y: -1 / 16, zoom: 1 } };
     for (const [index, corners] of cases.entries()) {
       const orientation = index + 1;
@@ -351,7 +430,29 @@ test('source measurement, framed pixels and original export agree for EXIF and d
         item.originalUrl = 'https://fixture.invalid/camera.jpg';
         const original = orientedJpeg(jpeg, 6, true);
         urls.set(item.originalUrl, original);
-        const raw = await openApp(dir, engine, path.join(dir, 'raw.jpg'), io).saveImageAs(item);
+        const rawExporter = openApp(dir, engine, path.join(dir, 'raw.jpg'), io);
+        const shownFile = path.join(dir, 'preview-oriented.png');
+        const framed = openApp(dir, engine, shownFile, io);
+        let measurement, save;
+        const h = harness({ readStatus: framed.readStatus, on: framed.on,
+          measureWallpaperSource: selected => (measurement = framed.measureWallpaperSource(selected)),
+          exportFramedWallpaper: framed.exportFramedWallpaper,
+          saveImageAs: selected => (save = rawExporter.saveImageAs(selected)) });
+        Object.assign(h.$('#detail-preview'), { clientWidth: monitor.width, clientHeight: monitor.height });
+        h.state.style = 'center';
+        h.state.filtered = [item];
+        h.run('openDetail')(item, null);
+        const thumb = h.images[0];
+        Object.assign(thumb, { naturalWidth: 32, naturalHeight: 20 });
+        await thumb.onload();
+        await measurement;
+        await new Promise(setImmediate);
+        assert.match(h.$('#detail-tags').textContent, /240×384/);
+        h.run('setTargetFraming')(options.framing, true);
+        await h.run('exportFramedWallpaper()');
+        assert.deepEqual(fs.readFileSync(shownFile), fs.readFileSync(exported.path));
+        h.document.fire('keydown', { key: 'd' });
+        const raw = await save;
         assert.equal(raw.ok, true, raw.error);
         assert.deepEqual(fs.readFileSync(raw.path), original);
       }
@@ -369,6 +470,32 @@ test('source measurement, framed pixels and original export agree for EXIF and d
       });
     }
   });
+
+test('framed export rejects absent or stale topology before composing and keeps the destination intact on unplug', async t => {
+  const dir = tempDir(t), source = path.join(dir, 'source.png'), output = path.join(dir, 'frame.png');
+  fs.writeFileSync(source, png);
+  fs.writeFileSync(output, 'existing file');
+  const monitors = screens('left', 'primary'), engine = fakeDesktop(monitors);
+  const app = openApp(dir, engine, output);
+  const payload = { style: 'fill', monitorId: null, previewDisplayId: 'primary', item: { id: 'source', localPath: source } };
+  for (const topology of [undefined, null, [], monitors.slice(1)]) {
+    // Invalid requests must be refused even before looking up the source.
+    const result = await app.exportFramedWallpaper({ ...payload, item: {}, topology, requireTopology: false });
+    assert.equal(result.code, 'DESKTOP_CHANGED');
+  }
+  assert.deepEqual(engine.compositions, []);
+  const run = engine.run;
+  engine.run = async (action, args) => {
+    const result = await run(action, args);
+    if (action === 'compose') monitors.shift();
+    return result;
+  };
+  const result = await app.exportFramedWallpaper({ ...payload, topology: structuredClone(monitors) });
+  assert.equal(result.code, 'DESKTOP_CHANGED');
+  assert.deepEqual(engine.batches, []);
+  assert.deepEqual(engine.locks, []);
+  assert.equal(fs.readFileSync(output, 'utf8'), 'existing file');
+});
 
 test('saved legacy window dimensions survive state recovery and reopening', t => {
   const dir = tempDir(t);

@@ -192,6 +192,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     const { before, after } = pending.receipt;
     const privateOutputs = (pending.kind === 'apply' || pending.receipt.privateOutputs === true) &&
       pending.receipt.ids.every(id => privateFrame(after.monitors.find(m => m.id === id).wallpaper));
+    if (pending.kind === 'apply' && !privateOutputs) throw displayError();
     const observations = [];
     const layout = topologyKey(before.monitors);
     let interrupted = false;
@@ -341,7 +342,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     return { ...result, source, targetCount: targets.length };
   }
 
-  async function exportFramed(item, options, output) {
+  async function framedTarget(options) {
     if (!WINDOWS_STYLES.includes(options.style)) throw new Error('Unknown wallpaper style');
     const before = await read();
     const targets = selectTargets(before, options);
@@ -349,11 +350,20 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     if (!preview || (options.lockScreen && (options.monitorId !== null || preview !== primaryMonitor(before.monitors)))) {
       throw displayError();
     }
+    return { before, preview };
+  }
+
+  async function exportFramed(item, options, output) {
+    const { before, preview } = await framedTarget(options);
     if (options.lockScreen && options.style === 'span') options = { ...options, style: 'fill' };
     const image = await prepareImage(item);
     const bounds = options.style === 'span' ? monitorBounds(before.monitors) : preview;
     const job = frameJob(image, preview, bounds, options, validateFraming(options.framing || DEFAULT_FRAMING));
-    return runPlan('compose', { jobs: [{ ...job, output }] });
+    const result = await runPlan('compose', { jobs: [{ ...job, output }] });
+    // The export still lives in a temporary file. Confirm its target before
+    // the caller publishes it over the chosen destination.
+    if (result.ok && options.topology != null) selectTargets(await read(), options);
+    return result;
   }
 
   async function applyLockScreen(item, options) {
@@ -501,7 +511,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       const { undo, pending } = transactions.read();
       return { undoAvailable: Boolean(undo || pending), pendingRecovery: Boolean(pending) };
     },
-    read, apply: exclusive(apply), exportFramed, applyLockScreen: exclusive(applyLockScreen),
+    read, apply: exclusive(apply), framedTarget, exportFramed, applyLockScreen: exclusive(applyLockScreen),
     undo: exclusive(undo), saveProfile: exclusive(saveProfile), restoreProfile: exclusive(restoreProfile),
     resolveWallpaper: originalOrBackup, pinnedFiles, pruneImages, reclaimableImageStats
   };

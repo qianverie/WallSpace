@@ -16,7 +16,7 @@ function openTransactions(directory, legacyUndo) {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       const receipt = legacyUndo();
-      state = receipt?.pendingRecovery
+      state = receipt?.pendingRecovery === true
         ? { undo: null, pending: { kind: 'apply', receipt, remaining: receipt.ids } }
         : { undo: receipt || null, pending: null };
     }

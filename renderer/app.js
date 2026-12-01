@@ -19,7 +19,7 @@ const I18N = {
   zh: {
     previewDisplay: '预览屏', nextDisplay: '切换预览屏', disconnected: '目标已断开，请重新选择',
     confirmDisplays: '正在确认显示器', measuringSource: '正在读取原图尺寸', measureFailed: '无法读取原图尺寸',
-    continueRecovery: '继续恢复', lockSaveFailed: '锁屏设置保存失败',
+    continueRecovery: '继续恢复', lockSaveFailed: '锁屏设置保存失败', undoSaveFailed: '桌面撤销记录保存失败',
     exportFramed: '导出当前构图', historyWriteFailed: '壁纸已应用，历史记录保存失败',
     searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', allFailed: '全部图源均失败',
     plannerFallback: 'AI 规划失败，已使用关键词搜索', pauseAuto: '暂停自动加载', resumeAuto: '继续自动加载',
@@ -102,7 +102,7 @@ const I18N = {
   en: {
     previewDisplay: 'Preview display', nextDisplay: 'Switch preview display', disconnected: 'Target disconnected. Select a target.',
     confirmDisplays: 'Confirming displays', measuringSource: 'Reading original image dimensions', measureFailed: 'Could not read original image dimensions',
-    continueRecovery: 'Continue recovery', lockSaveFailed: 'Lock screen settings could not be saved.',
+    continueRecovery: 'Continue recovery', lockSaveFailed: 'Lock screen settings could not be saved.', undoSaveFailed: 'Desktop undo record could not be saved.',
     exportFramed: 'Export current frame', historyWriteFailed: 'Wallpaper applied. History could not be saved.',
     searchLoading: 'Searching…', searchEmpty: 'No matching results', allFailed: 'All sources failed',
     plannerFallback: 'AI planning failed. Using keyword search.', pauseAuto: 'Pause auto-load', resumeAuto: 'Resume auto-load',
@@ -185,7 +185,7 @@ const I18N = {
   ja: {
     previewDisplay: 'プレビュー画面', nextDisplay: 'プレビュー画面を切り替え', disconnected: '対象画面が切断されました。再選択してください',
     confirmDisplays: 'ディスプレイを確認しています', measuringSource: '元画像のサイズを確認しています', measureFailed: '元画像のサイズを取得できません',
-    continueRecovery: '復元を続ける', lockSaveFailed: 'ロック画面設定を保存できませんでした',
+    continueRecovery: '復元を続ける', lockSaveFailed: 'ロック画面設定を保存できませんでした', undoSaveFailed: 'デスクトップの取り消し記録を保存できませんでした',
     exportFramed: '現在の構図を書き出す', historyWriteFailed: '壁紙を適用しましたが、履歴を保存できませんでした',
     searchLoading: '検索中…', searchEmpty: '一致する結果はありません', allFailed: 'すべての画像ソースで検索に失敗しました',
     plannerFallback: 'AI の計画に失敗したためキーワードで検索しました', pauseAuto: '自動読み込みを一時停止', resumeAuto: '自動読み込みを再開',
@@ -2049,7 +2049,7 @@ async function applyCurrent() {
   receipt.textContent = r.lockScreen ? t('lockApplied') :
     t('okLabel') + ' / ' + r.style.toUpperCase() + ' / ' + t('display') + ' ' + r.targetCount;
   const warnings = [
-    [r.persistence, 'lockSaveFailed'], [r.history, 'historyWriteFailed']
+    [r.persistence, r.lockScreen ? 'lockSaveFailed' : 'undoSaveFailed'], [r.history, 'historyWriteFailed']
   ].filter(([result]) => result?.ok === false);
   for (const [, key] of warnings) receipt.textContent += ' · ' + t(key);
   receipt.title = warnings.map(([result]) => result.error).filter(Boolean).join(' / ');
