@@ -90,7 +90,7 @@ function openApp(base, engine, backupFile) {
   };
   function load(id) {
     if (Object.hasOwn(doubles, id)) return doubles[id];
-    if (id.startsWith('node:') || ['./core/store', './core/desktop', './core/backup'].includes(id)) {
+    if (id.startsWith('node:') || ['./core/store', './core/desktop', './core/backup', './core/window-mode'].includes(id)) {
       return fromMain(id);
     }
     throw new Error('Unexpected main-process dependency: ' + id);

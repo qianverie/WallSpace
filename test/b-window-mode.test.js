@@ -148,7 +148,10 @@ test('settings, F IPC, tray, global shortcut and legacy IPC operate on one loade
     assert.deepEqual(await result, { ok: true, mode });
     assert.equal(invoke('window:mode').mode, mode);
     assert.equal(settings.windowMode, mode);
+    assert.equal(win.events.at(-1)[0], 'window:resized');
     assert.equal(win.events.at(-1)[1].mode, mode);
+    win.emit('resized');
+    assert.deepEqual(win.events.at(-1), ['window:resized']);
     assert.equal(win.visible, true);
   }
   assert.equal(windows.length, 1);
@@ -282,6 +285,14 @@ test('native exit and synchronous re-entry events update the live renderer', asy
 test('old size-only preferences retain their dimensions and center on the primary work area', () => {
   assert.deepEqual(normalPlacement(fakeScreen(), { width: 1000, height: 600 }, 16 / 9).bounds,
     { x: 460, y: 220, width: 1000, height: 600 });
+});
+
+test('unusable saved dimensions reopen at the normal default size', async () => {
+  const fallback = (await launch({ windowMode: 'window' })).win.bounds;
+  for (const [width, height] of [[1, 1], [400000, 600]]) {
+    const { win } = await launch({ windowMode: 'window', windowBounds: { width, height } });
+    assert.deepEqual(win.bounds, fallback);
+  }
 });
 
 test('missing native event resolves from actual state and an ignored transition can be retried', async t => {

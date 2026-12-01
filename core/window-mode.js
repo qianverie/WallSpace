@@ -26,11 +26,24 @@ function normalPlacement(screen, saved, aspect) {
   const wa = display.workArea;
   const widthLimit = Math.max(900, Math.round(wa.width * 0.78));
   const heightLimit = Math.max(600, Math.round(wa.height * 0.78));
-  const w = validSize ? saved.width : Math.min(widthLimit, Math.round(heightLimit * aspect));
-  const h = validSize ? saved.height : Math.round(w / aspect);
-  const scale = Math.min(1, wa.width / w, wa.height / h);
-  const width = Math.max(1, Math.round(w * scale));
-  const height = Math.max(1, Math.round(h * scale));
+  const defaultWidth = Math.max(1, Math.min(wa.width, widthLimit, Math.round(Math.min(wa.height, heightLimit) * aspect)));
+  const defaultHeight = Math.max(1, Math.min(wa.height, Math.round(defaultWidth / aspect)));
+  let width = defaultWidth, height = defaultHeight;
+  if (validSize) {
+    const scale = Math.min(1, wa.width / saved.width, wa.height / saved.height);
+    const fittedWidth = Math.round(saved.width * scale);
+    const fittedHeight = Math.round(saved.height * scale);
+    // Validate after fitting. A corrupt, very wide saved rect can otherwise
+    // become a one-pixel strip even when both stored dimensions look usable.
+    const minWidth = Math.min(defaultWidth, 900, Math.round(600 * aspect));
+    const minHeight = Math.min(defaultHeight, 560, Math.round(minWidth / aspect));
+    if (fittedWidth >= minWidth && fittedHeight >= minHeight) {
+      width = fittedWidth;
+      height = fittedHeight;
+    } else {
+      center = true;
+    }
+  }
   const oldX = Number.isFinite(saved?.workArea?.x) ? saved.workArea.x : wa.x;
   const oldY = Number.isFinite(saved?.workArea?.y) ? saved.workArea.y : wa.y;
   const offsetX = center ? (wa.width - width) / 2 : saved.x - oldX;
