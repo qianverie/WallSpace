@@ -890,7 +890,7 @@ function aiStatus() {
   if (S.aiBusy) return 'aiSearching';
   if (S.aiMeta?.stopped) return 'aiStopped';
   const status = searchOutcome(S.aiMeta || {});
-  return status === 'searchEmpty' && S.animeOnly && wallpaperSearch.characterQuery(S.query, 'anime')?.series
+  return status === 'searchEmpty' && selectedCharacterIntent()?.series
     ? 'noCharacterMatch' : status;
 }
 
@@ -1053,6 +1053,10 @@ function scopedItems() {
   return items.concat(named).filter(item => matchesFilters(item, 'neutral', S.scope === 'saved' || favoriteById.get(item.id) === item));
 }
 
+function selectedCharacterIntent() {
+  return S.animeOnly && !wallpaperSearch.isNonPeopleGenre(S.genre) ? wallpaperSearch.characterQuery(S.query, 'anime') : null;
+}
+
 function applyFilters() {
   if (S.aiResults) {
     S.filtered = S.aiResults.filter(item => matchesFilters(item));
@@ -1061,7 +1065,7 @@ function applyFilters() {
     return;
   }
   const words = wallpaperSearch.terms(S.query);
-  const intent = S.animeOnly && wallpaperSearch.characterQuery(S.query, 'anime');
+  const intent = selectedCharacterIntent();
   S.filtered = scopedItems().filter(item => intent ? wallpaperSearch.matchesCharacter(item, intent, customName(item)) :
     !words.length || (S.scope === 'all' && onlineItems.has(item.id)) ||
     wallpaperSearch.matches(wallpaperSearch.indexWithName(item, customName(item)), words));
@@ -2658,7 +2662,7 @@ function paintWallhavenMore() {
   else if (loadingMore || (page && !autoLoadPaused)) message = 'waitingForImages';
   if (onlineStatus) message = onlineStatus;
   if (S.aiResults) message = aiStatus() || 'searchEmpty';
-  if (message === 'searchEmpty' && S.animeOnly && wallpaperSearch.characterQuery(S.query, 'anime')?.series) message = 'noCharacterMatch';
+  if (message === 'searchEmpty' && selectedCharacterIntent()?.series) message = 'noCharacterMatch';
   empty.textContent = t(message);
 }
 

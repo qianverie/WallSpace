@@ -645,7 +645,8 @@ function seedWallhavenGenres() {
   if (wallhavenSeedsStarted) return;
   wallhavenSeedsStarted = true;
   const { genre, animeOnly, ratio, resolution, sort } = store.state.settings;
-  const genres = [...providers.wallhavenGenres].sort((a, b) => Number(b === genre) - Number(a === genre));
+  // Non-people anime pages verify individual details. Spend those requests on the active genre.
+  const genres = providers.wallhavenGenres.filter(g => !animeOnly || g === genre || g === 'all' || g === 'people').sort((a, b) => Number(b === genre) - Number(a === genre));
   const filters = { animeOnly, ratio, resolution: resolution === 'unknown' ? 'any' : resolution, sort };
   const schedule = (delay) => {
     if (app.isQuitting || !genres.length) return;

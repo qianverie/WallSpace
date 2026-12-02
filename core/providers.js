@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { json, deadline, within, searchStatus } = require('./fetch');
-const { characterQuery, matchesAnimeStyle, matchesGenre, genreIds, normalizeGenre, resolutionTier, resolutionFloors } = require('../renderer/search');
+const { characterQuery, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, resolutionTier, resolutionFloors } = require('../renderer/search');
 
 const GH_API = 'https://api.github.com';
 const GH_OWNER = 'DenverCoder1';
@@ -27,7 +27,11 @@ const COMMONS = 'https://commons.wikimedia.org';
 const COMMONS_CACHE = 'commons-tree.json';
 const WALLHAVEN_TTL = 15 * 60 * 1000;
 const WALLHAVEN_CACHE_LIMIT = 720;
-const WALLHAVEN_CACHE_VERSION = 6;
+const WALLHAVEN_CACHE_VERSION = 7;
+const ANIME_PERSON_EXCLUSIONS = '-girls -boys -women -men -girl -boy -1girl -2girls -animal_ears -catgirl -kemonomimi -nekomimi -waifu -original_characters -hair';
+const WALLHAVEN_PAGE_SIZE = 24;
+const DETAIL_PAGE_SIZE = 8;
+const animeListPages = new Map();
 const PHOTO_EXCLUSIONS = '-illustration -digital_art -painting -wlop -cgi -3d -render -artwork -game_art';
 const WALLHAVEN_RATIOS = {
   '16:9': '16x9',
@@ -416,7 +420,7 @@ async function wallhavenTags(item, access, signal, expectedCategory) {
   let detail = wallhavenTagCache.get(key);
   if (!detail) {
     const { data } = await json('https://wallhaven.cc/api/v1/w/' + id,
-      { ...wallhavenRequest(access), signal, timeout: 2200 });
+      { ...wallhavenRequest(access), signal, timeout: expectedCategory === 'anime' ? 4000 : 2200 });
     if (data?.id !== id || access.mask[ratings.indexOf(data.purity)] !== '1') return [];
     detail = { category: data.category, purity: data.purity,
       tags: (data.tags || []).filter(t => typeof t?.name === 'string' && t.name.trim()) };
@@ -434,6 +438,10 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, u
   const anime = animeOnly === true || genre === 'anime';
   const photo = !anime && (animeOnly === false || genre === 'people');
   const subjectGenre = genreIds.includes(genre) && genre !== 'all';
+  const verifyScene = anime && isNonPeopleGenre(genre);
+  const pagesPerList = verifyScene ? WALLHAVEN_PAGE_SIZE / DETAIL_PAGE_SIZE : 1;
+  const listPage = Math.ceil(page / pagesPerList);
+  const offset = ((page - 1) % pagesPerList) * DETAIL_PAGE_SIZE;
   const tag = genre === 'people' ? (anime ? 'character' : null) : subjectGenre && genre;
   let categories = '111';
   if (anime) categories = '010';
@@ -442,23 +450,35 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, u
   const minEdge = resolutionFloors[resolution] || 0;
   const params = new URLSearchParams({ categories, purity: access.mask,
     sorting: sort === 'popular' ? 'favorites' : sort === 'newest' || !query ? 'date_added' : 'relevance',
-    order: 'desc', page: String(page) });
+    order: 'desc', page: String(listPage) });
   if (minEdge) params.set('atleast', `${minEdge}x${minEdge}`);
   if (Object.hasOwn(WALLHAVEN_RATIOS, ratio)) params.set('ratios', WALLHAVEN_RATIOS[ratio]);
-  const exactTag = !photo && characterQuery(query, anime ? 'anime' : genre)?.wallhavenTag;
+  const exactTag = !photo && !verifyScene && characterQuery(query, anime ? 'anime' : genre)?.wallhavenTag;
   const photoTag = photo && genre !== 'abstract';
   const terms = [tag && !(exactTag && genre === 'people') && '+' + tag, exactTag ? 'id:' + exactTag.id : query,
-    photoTag && '+photography', photo && categories !== '001' && '-anime -manga', photo && PHOTO_EXCLUSIONS].filter(Boolean).join(' ');
+    verifyScene && ANIME_PERSON_EXCLUSIONS, verifyScene && (genre === 'animals' ? '-mask -furry -scenery -backpacks -riding -shoe -architecture -building -tram' : '-viewer'),
+    verifyScene && genre === 'space' && '-liminal -negative', photoTag && '+photography',
+    photo && categories !== '001' && '-anime -manga', photo && PHOTO_EXCLUSIONS].filter(Boolean).join(' ');
   if (terms) params.set('q', terms);
   const request = () => json(`https://wallhaven.cc/api/v1/search?${params}`, { timeout: 6000, signal, ...wallhavenRequest(access) });
-  const response = await request().catch(async error => {
+  // A public list has 24 rows but usually no tags. Keep its order across smaller
+  // verified pages so browsing does not skip unchecked rows or burst 24 detail calls.
+  const listKey = verifyScene && wallhavenScope(access) + '/' + params;
+  const cached = offset && animeListPages.get(listKey);
+  signal?.throwIfAborted();
+  const response = cached && Date.now() - cached.at < WALLHAVEN_TTL ? cached.response : await request().catch(async error => {
     if (signal?.aborted || error.code !== 'ECONNRESET') throw error;
     await new Promise(resolve => setTimeout(resolve, 300));
     return request();
   });
   if (!Array.isArray(response.data)) throw new Error('Unexpected Wallhaven response');
   const verifyAbstract = photo && genre === 'abstract';
-  const candidates = response.data.flatMap(image => {
+  if (verifyScene && response !== cached?.response) {
+    if (animeListPages.size >= 24) animeListPages.delete(animeListPages.keys().next().value);
+    animeListPages.set(listKey, { at: Date.now(), response });
+  }
+  const rows = verifyScene ? response.data.slice(offset, offset + DETAIL_PAGE_SIZE) : response.data;
+  const candidates = rows.flatMap(image => {
     const thumbnail = [image.thumbs?.original, image.thumbs?.small]
       .find(url => /^https:\/\/th\.wallhaven\.cc\//.test(url || ''));
     if (access.mask[ratings.indexOf(image.purity)] !== '1' || !/^[a-z0-9]+$/.test(image.id || '') ||
@@ -475,7 +495,7 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, u
     const tags = [...new Set([image.category, exactTag?.name, ...(image.tags || []).map(tag => typeof tag === 'string' ? tag : tag?.name)].filter(Boolean))];
     const labels = { anime: '动漫', people: '人物' };
     const categoryGenres = Object.hasOwn(labels, image.category) ? [image.category] : [];
-    const inferGenre = useQueryGenre && subjectGenre && !verifyAbstract;
+    const inferGenre = useQueryGenre && subjectGenre && !verifyAbstract && !verifyScene;
     const label = (typeof image.title === 'string' && image.title.trim()) ||
       tags.filter(tag => tag !== image.category).slice(0, 3).join(' / ');
     const item = {
@@ -493,31 +513,37 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, u
     };
     return [item];
   });
-  const eligible = item => matchesAnimeStyle(item, anime ? true : photo ? false : undefined, genre);
-  const items = candidates.filter(eligible);
-  // Wallhaven's list often omits all detail tags. Verify a small sample on
-  // empty abstract pages so browsing can still advance on the original cursor.
-  if (verifyAbstract && !items.length) {
-    const sample = candidates.filter(item => item.tags.length === 1 && !item.description &&
-      item.title === 'Wallhaven · ' + item.id.slice('wallhaven:'.length)).slice(0, 3);
-    const details = await Promise.all(sample.map(async item => {
-      try { return await wallhavenTags(item, access, signal, 'general'); }
-      catch (error) {
+  const eligible = item => matchesAnimeStyle(item, anime ? true : photo ? false : undefined, genre)
+    && (!verifyScene || matchesGenre(item, genre));
+  let items = candidates.filter(eligible);
+  if (verifyScene || (verifyAbstract && !items.length)) {
+    const missing = candidates.filter(item => item.tags.length === 1 &&
+      (verifyScene || (!item.description && item.title === 'Wallhaven · ' + item.id.slice('wallhaven:'.length))));
+    const sample = new Set(verifyScene ? missing : missing.slice(0, 3));
+    const verified = await Promise.all(candidates.map(async item => {
+      if (!sample.has(item)) return item;
+      try {
+        const tags = await wallhavenTags(item, access, signal, verifyScene ? 'anime' : 'general');
+        if (tags.length) {
+          const names = tags.map(tag => tag.name);
+          const title = item.title === 'Wallhaven · ' + item.id.slice('wallhaven:'.length)
+            ? names.slice(0, 3).join(' / ') : item.title;
+          return { ...item, title, tags: [...item.tags, ...names] };
+        }
+      } catch (error) {
         signal?.throwIfAborted();
         if (error.name === 'AbortError' || error.code === 'ABORT_ERR' ||
             error.code === 'COOLDOWN' || error.status === 429) throw error;
-        return []; // A failed resource supplies no tags. The list cursor is still valid.
       }
+      return null; // A failed or reclassified detail cannot supply subject evidence.
     }));
     signal?.throwIfAborted();
-    for (const [i, tags] of details.entries()) {
-      if (!tags.length) continue;
-      const item = { ...sample[i], tags: [...sample[i].tags, ...tags.map(tag => tag.name)] };
-      if (eligible(item)) items.push(item);
-    }
+    items = verified.filter(item => item && eligible(item));
   }
+  const moreOnList = verifyScene && offset + DETAIL_PAGE_SIZE < response.data.length;
+  const nextList = response.data.length && listPage < Number(response.meta?.last_page);
   return { items, total: Number(response.meta?.total) || 0,
-    nextPage: response.data.length && page < Number(response.meta?.last_page) ? page + 1 : null };
+    nextPage: moreOnList ? page + 1 : nextList ? listPage * pagesPerList + 1 : null };
 }
 
 async function wallhavenLatest(cacheDir, access, isCurrent) {

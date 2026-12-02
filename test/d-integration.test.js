@@ -671,7 +671,7 @@ test('old character requests share the people page only in the same style; filte
   const index = fs.readdirSync(data).find(name => name.startsWith('wallhaven-index-'));
   const file = path.join(data, index);
   const cached = JSON.parse(fs.readFileSync(file));
-  fs.writeFileSync(file, JSON.stringify({ ...cached, version: 5, nextPage: 99 }));
+  fs.writeFileSync(file, JSON.stringify({ ...cached, version: 6, nextPage: 99 }));
   checkHome(await wallhavenApp(dir, null).bootstrap(), [], null);
 });
 
@@ -1209,4 +1209,43 @@ test('search views show real provider deadline and degraded AI receipts through 
   assert.deepEqual(Array.from(h.state.filtered, i => i.fullUrl), [ready.fullUrl]);
   assert.match(h.$('#ai-banner-text').textContent, /搜索超时/);
   assert.match(h.$('#ai-banner-text').textContent, /规划失败/);
+});
+
+test('anime animal pages verify every list slot across cursors before it can reach the grid', async t => {
+  const pages = [], details = [];
+  const provider = wallhavenApp(tempDir(t), async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.includes('/w/')) {
+      const id = pathname.split('/').pop();
+      details.push(id);
+      if (id === 'a0') throw Error('HTTP 404');
+      const tags = { a1: ['anime girls', 'cats'], a2: ['1girl', 'raven'], a3: ['fox girl', 'fox'],
+        a4: ['Tingyun', 'animals'], a6: ['cats'], a8: ['dragon'], b0: ['whale'] }[id] || [];
+      return { data: { id, purity: 'sfw', category: id === 'a6' ? 'general' : 'anime', tags: tags.map(name => ({ name })) } };
+    }
+    const page = Number(searchParams.get('page'));
+    assert.equal(searchParams.get('purity'), '100');
+    assert.equal(searchParams.get('categories'), '010');
+    assert.match(searchParams.get('q'), /-girls/);
+    pages.push(page);
+    const row = { ...wallhavenResponse('base', 1, 2).data[0], category: 'anime' };
+    return { data: Array.from({ length: page === 1 ? 10 : 1 }, (_, i) =>
+      ({ ...row, title: i === 6 ? 'Anime cat' : '', id: (page === 1 ? 'a' : 'b') + i })), meta: { total: 11, last_page: 2 } };
+  });
+  const h = harness({ wallhavenMore: provider.wallhavenMore });
+  h.state.genre = 'animals';
+  h.state.animeOnly = true;
+  h.state.sources = [{ id: 'wallhaven', configured: true }];
+  h.state.items = [{ id: 'neko', source: 'nekos', title: 'Fox in the forest', tags: ['animals'] }];
+  for (const [nextPage, ids] of [[2, []], [4, ['a8']], [null, ['a8', 'b0']]]) {
+    await h.run('loadMoreWallhaven()');
+    assert.deepEqual(Array.from(h.state.filtered, i => i.id).sort(), ids.map(id => 'wallhaven:' + id));
+    assert.equal(h.run('wallhavenMorePage()'), nextPage);
+  }
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(details.length, 11);
+  assert.equal(new Set(details).size, 11);
+  h.state.genre = 'people';
+  h.run('renderSearch()');
+  assert.ok(Array.from(h.state.filtered, i => i.id).includes('neko'));
 });

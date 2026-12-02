@@ -7,7 +7,7 @@
 
 const crypto = require('node:crypto');
 const { get, json, sourceCooldown, deadline, within, searchStatus } = require('./fetch');
-const { characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, normalizeGenre, normalize } = require('../renderer/search');
+const { characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
 const { wallhavenAccess, wallhavenRequest } = require('./providers');
 
 const BLOCKED_HOSTS = [
@@ -281,8 +281,10 @@ const wallpaperModifiers = /\b(?:(?:(?:desktop|mobile|phone|vertical|horizontal|
 
 // Strip conflicting media before adding genre and resolution hints. The same
 // check at dispatch covers planner expansions and timeout fallbacks.
-function searchQuery(value, animeOnly) {
+function searchQuery(value, animeOnly, genre) {
   const text = String(value ?? '').trim();
+  if (animeOnly && isNonPeopleGenre(genre) &&
+      (matchesGenre({ title: text, medium: 'anime' }, 'people') || characterQuery(text)?.wallhavenTag)) return '';
   if (!text || animeOnly !== false) return text;
   const cleaned = text.normalize('NFKC')
     .replace(mediaExpression, ' ')
@@ -294,7 +296,7 @@ function searchQuery(value, animeOnly) {
 }
 
 function fallbackPlan(prompt, context = {}) {
-  const clean = searchQuery(prompt, context.animeOnly);
+  const clean = searchQuery(prompt, context.animeOnly, context.genre);
   const ratio = context.ratio && context.ratio !== 'any' ? context.ratio : 'any';
   const genre = normalizeGenre(context.genre || 'all');
   const anime = context.animeOnly === true || (context.animeOnly == null && genre === 'anime');
@@ -302,12 +304,13 @@ function fallbackPlan(prompt, context = {}) {
   const style = anime ? { en: 'anime illustration', zh: '动漫插画' }
     : context.animeOnly === false ? { en: 'photography', zh: '实拍摄影' } : null;
   const ratioHint = ratio === '16:10' ? '16:10' : ratio === 'ultrawide' ? 'ultrawide' : ratio === 'portrait' ? 'vertical' : '4k';
-  const subject = anime && characterQuery(clean, 'anime');
+  const subject = anime && !isNonPeopleGenre(genre) && characterQuery(clean, 'anime');
   const enBase = subject?.wallhavenTag ? subject.name : hasCjk(clean) ? translateZhToEn(clean) : clean;
   const expand = (base, ...words) => [base, ...words.filter(w => w && !base.toLowerCase().includes(w))].join(' ').trim();
+  const sceneHint = anime && isNonPeopleGenre(genre) ? hint : null;
   const webQueries = [expand(enBase, hint?.en, style?.en) + ' ' + ratioHint + ' wallpaper',
-    expand(enBase, style?.en) + ' wallpaper 4k'];
-  const zhQueries = [expand(clean, hint?.zh, style?.zh) + ' 4K 高清壁纸', expand(clean, style?.zh) + ' 4K 壁纸'];
+    expand(enBase, sceneHint?.en, style?.en) + ' wallpaper 4k'];
+  const zhQueries = [expand(clean, hint?.zh, style?.zh) + ' 4K 高清壁纸', expand(clean, sceneHint?.zh, style?.zh) + ' 4K 壁纸'];
   const wallhavenQueries = enBase ? [enBase] : [];
 
   return {
@@ -329,12 +332,14 @@ function modelSearchQueries(parsed, fallback, animeOnly) {
     if (!Array.isArray(parsed[field])) continue;
     const proposed = parsed[field].map(q => String(q || '').trim()).filter(Boolean);
     if (!proposed.length) continue;
-    const cleaned = proposed.map(q => searchQuery(q, animeOnly));
+    const cleaned = proposed.map(q => searchQuery(q, animeOnly, fallback.genre));
     const compatible = proposed.filter((q, i) => q === cleaned[i]);
     selected[field] = compatible.slice(0, 2);
     // An off-style expansion with a subject can use the original subject's
     // photo plan. A medium-only expansion leaves this channel empty.
-    if (!compatible.length && cleaned.some(Boolean)) selected[field] = fallback[field];
+    if (!compatible.length && (cleaned.some(Boolean) || (animeOnly && isNonPeopleGenre(fallback.genre)))) {
+      selected[field] = fallback[field];
+    }
   }
   const supplied = Object.values(selected);
   const mediaOnly = supplied.length > 0 && supplied.every(list => !list.length);
@@ -358,6 +363,9 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     '- webQueries: array of 2 concise English image-search queries ending with "wallpaper 4k" (or "vertical wallpaper" if portrait)',
     '- zhQueries: array of 1-2 concise Chinese wallpaper queries ending with "4K壁纸" (great for anime, games, movies, and Chinese scenes)',
     '- wallhavenQueries: array of 2 short English tag queries (1-3 words each, broad + specific, no punctuation) suitable for Wallhaven',
+    ...(context.animeOnly && isNonPeopleGenre(context.genre) ? [
+      'Keep the selected subject central in every query. Exclude human characters, animal-eared people and their companion animals.'
+    ] : []),
     '- tags: array of 3-6 concise lowercase English keywords',
     '- character and series: only for a named character from a specific work, copy both names verbatim from the user query; otherwise return empty strings',
     '- genre: one of ' + JSON.stringify(genreIds),
@@ -374,7 +382,7 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     const character = normalize(parsed.character), series = normalize(parsed.series);
     const original = normalize(prompt);
     const plan = {
-      ...(character && series && character !== series && original.includes(character) && original.includes(series)
+      ...(!isNonPeopleGenre(context.genre) && character && series && character !== series && original.includes(character) && original.includes(series)
         ? { characterIntent: { name: character, series, aliases: [series] } } : {}),
       summary: String(parsed.summary || prompt).trim().slice(0, 40),
       ...modelSearchQueries(parsed, fb, context.animeOnly),
@@ -853,14 +861,16 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
 
 async function searchChannels({ planned, cleanPrompt, credentials, context, providers, access, fetchFn, signal, parent, onProgress }) {
   const { plan } = planned;
-  const intent = context.animeOnly === false ? null : characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre) || plan.characterIntent;
+  const allowCharacter = context.animeOnly !== false && !isNonPeopleGenre(context.genre);
+  const intent = allowCharacter
+    ? characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre) || plan.characterIntent : null;
   const preciseQuery = intent && [intent.name, intent.series].filter(Boolean).map(word => '"' + word + '"').join(' ') + ' 壁纸';
-  const literal = normalize(searchQuery(cleanPrompt, context.animeOnly).replace(/(?:高清)?壁[纸紙]$/u, ''));
+  const literal = normalize(searchQuery(cleanPrompt, context.animeOnly, context.genre).replace(/(?:高清)?壁[纸紙]$/u, ''));
   const requireLiteral = !intent && !planned.aiUsed && hasCjk(literal) &&
     /^[\p{L}\p{M}]{2,16}$/u.test(literal) && translateZhToEn(literal) === literal;
   // Every outbound channel draws from these validated lists, including
   // fallback plans produced when the planner misses its deadline.
-  const outbound = values => [...new Set(values.map(q => searchQuery(q, context.animeOnly)).filter(Boolean))];
+  const outbound = values => [...new Set(values.map(q => searchQuery(q, context.animeOnly, context.genre)).filter(Boolean))];
   const [primaryWebQuery, secondaryWebQuery] = outbound(preciseQuery ? [preciseQuery] : plan.webQueries);
   const [zhQuery, zhQuery2] = outbound(intent?.chineseName ? [intent.chineseName + ' 壁纸']
     : preciseQuery ? [preciseQuery] : plan.zhQueries);
@@ -922,6 +932,7 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
       signal?.throwIfAborted();
       if (list.length >= 12 || intent?.wallhavenTag) return [];
       const query = whQuery2 && !hasCjk(whQuery2) ? whQuery2 : whQuery;
+      if (query === whQuery && targetRatio === 'any') return [];
       const result = await providers.wallhavenPage({ ...options, query, ratio: 'any' });
       return result.items || [];
     });

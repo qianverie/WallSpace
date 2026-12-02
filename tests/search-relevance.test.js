@@ -86,3 +86,42 @@ test('photo mode replaces off-style model expansions before dispatch', async () 
   assert.match(result.plan.zhQueries[0], /Alice 人像 实拍摄影/);
   assert.deepEqual(result.plan.wallhavenQueries, []);
 });
+
+test('anime non-people searches keep character expansions and character hits out of every result batch', async () => {
+  for (const [genre, subject] of [['animals', 'whale'], ['landscape', 'forest'], ['architecture', 'city'],
+    ['space', 'planet'], ['abstract', 'geometric texture']]) {
+    const good = 'Anime illustration of a ' + subject, seenQueries = [], updates = [];
+    const fetchFn = async url => {
+      const { hostname, searchParams } = new URL(url);
+      if (hostname === 'api.openai.com') {
+        const terms = ['anime girl with a ' + subject];
+        return Response.json({ choices: [{ message: { content: JSON.stringify({
+          genre: 'people', webQueries: terms, zhQueries: terms, wallhavenQueries: terms
+        }) } }] });
+      }
+      seenQueries.push(searchParams.get('q') || searchParams.get('word') || '');
+      return Response.json(hostname === 'image.baidu.com' ? { data: [good, 'anime girl with a ' + subject,
+        'foxgirl with a ' + subject, '2girls ' + subject].map((title, i) => ({
+          fromPageTitleEnc: title, hoverURL: 'https://example.org/' + i + '.jpg'
+        })) } : {});
+    };
+    const result = await search({ prompt: subject, context: { genre, animeOnly: true },
+      credentials: { aiApiKey: 'fixture' }, fetchFn, onProgress: value => updates.push(value.items) });
+    assert.ok(result.aiUsed && seenQueries.some(query => query.includes(subject)), genre);
+    assert.ok(seenQueries.every(query => !/girl/i.test(query)), genre);
+    assert.deepEqual(result.items.map(i => i.title), [good], genre);
+    assert.ok(updates.length && updates.every(items => items.every(i => i.title === good)), genre);
+  }
+});
+
+test('named character lookups stay in their selected subject', async () => {
+  const context = { genre: 'animals', animeOnly: true };
+  const calls = [];
+  const fetchFn = async url => { calls.push(new URL(url)); return Response.json({}); };
+  const result = await search({ prompt: '初音', context, fetchFn });
+  assert.equal(result.total, 0);
+  assert.equal(calls.length, 0);
+  await search({ prompt: '莉莉 鸣潮', context, fetchFn });
+  assert.ok(calls.length);
+  assert.ok(calls.every(u => /^(www\.bing\.com|image\.baidu\.com|api\.openverse\.org|commons\.wikimedia\.org)$/.test(u.hostname)));
+});

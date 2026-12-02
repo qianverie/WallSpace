@@ -70,7 +70,7 @@ test('Wallhaven enforces both axes on the wire, on received rows and on later pa
     requested = new URL(url).searchParams;
     const rows = ['anime', 'general', 'people', 'cgi'].map(id => ({
       id, category: id === 'cgi' ? 'people' : id,
-      tags: { cgi: ['3d render'], people: ['anime', 'portrait photography'], general: ['geometric texture'] }[id] || [],
+      tags: { anime: ['landscape', 'animals', 'architecture', 'space', 'abstract'], cgi: ['3d render'], people: ['anime', 'portrait photography'], general: ['geometric texture'] }[id] || [],
       purity: 'sfw', dimension_x: 1920, dimension_y: 1080,
       path: 'https://w.wallhaven.cc/full/demo.jpg', thumbs: { small: 'https://th.wallhaven.cc/demo.jpg' }
     }));
@@ -81,7 +81,9 @@ test('Wallhaven enforces both axes on the wire, on received rows and on later pa
     const people = genre === 'people' || genre === 'characters';
     for (const animeOnly of [true, false]) {
       for (const page of [1, 2]) {
-        const result = await wallhavenPage({ genre, animeOnly, page, query: 'night' });
+        const scene = animeOnly && !people && genre !== 'all';
+        const cursor = scene ? (page - 1) * 3 + 1 : page;
+        const result = await wallhavenPage({ genre, animeOnly, page: cursor, query: 'night' });
         const q = requested.get('q').split(' ');
         assert.equal(requested.get('categories'), animeOnly ? '010' : people ? '001' : genre === 'all' ? '101' : '100');
         assert.equal(requested.get('page'), String(page));
@@ -89,6 +91,9 @@ test('Wallhaven enforces both axes on the wire, on received rows and on later pa
         if (genre !== 'all') assert.ok(q.includes('+' + (people ? animeOnly ? 'character' : 'photography' : genre)));
         assert.equal(q.includes('-anime'), !animeOnly && !people);
         assert.equal(q.includes('-manga'), !animeOnly && !people);
+        for (const exclusion of ['-girls', '-boys', '-women', '-1girl', '-animal_ears', '-catgirl', '-waifu']) {
+          assert.equal(q.includes(exclusion), scene, genre + ' ' + exclusion);
+        }
         for (const word of ['-illustration', '-digital_art', '-cgi', '-3d', '-render', '-artwork']) {
           assert.equal(q.includes(word), !animeOnly, word);
         }
@@ -98,7 +103,7 @@ test('Wallhaven enforces both axes on the wire, on received rows and on later pa
           assert.ok(matchesGenre(item, genre) && matchesAnimeStyle(item, animeOnly, genre));
           assert.ok(!item.genres.includes('characters'));
         }
-        assert.equal(result.nextPage, page + 1);
+        assert.equal(result.nextPage, scene ? cursor + 3 : page + 1);
       }
     }
   }
@@ -165,4 +170,39 @@ test('abstract browsing requires subject evidence even on old rows with a query-
     assert.ok(matchesAnimeStyle({ ...general, description: text }, false, 'abstract'));
   }
   assert.ok(!matchesAnimeStyle({ ...general, description: 'geometric anime girl illustration' }, false, 'abstract'));
+});
+
+test('animal-eared people and illustrated people with companions belong only to people', () => {
+  const scenes = ['animals', 'landscape', 'architecture', 'space', 'abstract'];
+  for (const title of ['catgirl', 'fox girl', 'wolf_girl', 'bunny-girl', 'animal ears', 'cat ears',
+    'fox ears', 'kemonomimi', 'nekomimi', '猫娘', '狐娘停云', '兔女郎', '兽耳娘', '猫耳少女',
+    'anime girls with a raven', '1girl and a butterfly', '2girls and a pigeon', 'waifu with her cat',
+    'Straw Hat Pirates with a tiger', 'horse riding with two ravens', 'witch with her cat', 'girl walking her dog', 'woman and a wolf', 'portrait with a crow', 'character with a kitten']) {
+    const item = { title, medium: 'anime', genres: scenes, tags: ['animals', 'butterfly', 'city', 'space'] };
+    assert.ok(matchesAnimeStyle(item, true, 'people') && matchesGenre(item, 'people'), title);
+    for (const genre of scenes) assert.ok(!matchesGenre(item, genre), title + ' / ' + genre);
+  }
+  const neko = { source: 'nekos', title: 'KITSUNE · night photography', genres: scenes, tags: scenes };
+  assert.ok(matchesGenre(neko, 'people') && matchesAnimeStyle(neko, true));
+  for (const genre of scenes) assert.ok(!matchesGenre(neko, genre));
+  // A human player wearing a bird mask is tagged "animals" and "beak" on Wallhaven.
+  const avatar = { source: 'wallhaven', tags: ['anime', 'Sunraku', 'Shangri-La Frontier', 'beak', 'animals'] };
+  assert.ok(matchesGenre(avatar, 'people') && !matchesGenre(avatar, 'animals'));
+  const unknown = { id: 'wallhaven:hidden', title: 'Wallhaven · hidden', source: 'wallhaven', tags: ['anime'],
+    genres: ['anime', 'animals'] };
+  assert.ok(!matchesGenre(unknown, 'animals'), 'an old search-derived genre is not animal evidence');
+});
+
+test('illustrated animals retain their own subject, including animal portraits and mythical beasts', () => {
+  for (const title of ['Anime cat portrait', 'anime portrait of a dog', 'anime forest animals',
+    'Anime dragon', 'Anime fox in a witch hat', 'Anime dragon character', 'Anime whale', '插画森林里的鹿', '动漫神兽青龙', '猫咪插畫']) {
+    const animal = { title, tags: ['portrait display'] };
+    assert.ok(matchesGenre(animal, 'animals') && matchesAnimeStyle(animal, true, 'animals'), title);
+    assert.ok(!matchesGenre(animal, 'people'), title);
+  }
+  assert.ok(matchesGenre({ title: 'Woman with a dog', medium: 'photo' }, 'animals'));
+  assert.ok(!matchesGenre({ title: 'Liminal space illustration' }, 'space'));
+  const kaguya = { source: 'wallhaven', genres: ['anime'], tags: ['planet', 'space', 'looking at viewer',
+    'open mouth', 'Cosmic Princess Kaguya!', 'ahoge'] };
+  assert.ok(matchesGenre(kaguya, 'people') && !matchesGenre(kaguya, 'space'));
 });

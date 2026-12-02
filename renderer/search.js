@@ -11,11 +11,13 @@ const wallpaperSearch = (() => {
   const photoSubject = /\b(photograph(?:s|y|ic)?|photos?|photoshoots?|shot on|(?:shot|taken|captured) with (?:an? |the )?camera|convention portraits?|live action|cosplayers?|cosplay|astrophotography|dslr|long exposure)\b|摄影|攝影|实拍|實拍|相[机機]拍[摄攝]|漫展现场人像|漫展現場人像|照片|写真|寫真|真人|実写/u;
   const animeMedium = /\b(?:anime|manga) (?:style|styled|art)\b|アニメ風|动漫画风|動漫畫風/u;
   const realPerson = /\b(celebrit(?:y|ies)|actors?|actress(?:es)?|singers?|cosplayers?)\b|明星|艺人|藝人|演员|演員|歌手|模特|有名人/u;
-  const humanSubject = /\b(people|persons?|portraits?|females?|males?|women|woman|men|man|children|girls?|boys?|models?)\b|女性|男性|女孩|男孩|人物|人像|肖像|少女|少年|ポートレート/u;
+  const humanSubject = /\b(people|persons?|portraits?|females?|males?|women|woman|men|man|children|girls?|boys?|femboys?|models?)\b|女性|男性|女孩|男孩|人物|人像|肖像|少女|少年|ポートレート/u;
+  const animalPerson = /\b(?:(?:cat|fox|wolf|bunny|rabbit|dog|horse) ?(?:girls?|boys?)|(?:animal|cat|fox|wolf|bunny|rabbit|dog|horse) ears?|kemonomimi|nekomimi)\b|(?:猫|貓|狐|狼|兔|犬|马|馬)娘|兔女郎|[兽獸猫貓狐狼兔]耳|獣耳|ケモミミ|猫耳/u;
+  const animePeople = /\b(?:\d+\s*(?:girls?|boys?)|waifus?|vtubers?|virtual youtubers?|tingyun)\b|停[云雲]|美少女|美少年/u;
   const photoSources = new Set(['unsplash', 'pexels', 'bing', 'commons']);
   const genres = {
     landscape: /\b(landscapes?|scenery|mountains?|forests?|lakes?|oceans?|rivers?|beaches|waterfalls?|deserts?|sunsets?|sunrises?)\b|风景|風景|山脉|山脈|森林|树林|海洋|山水|瀑布|日落|日出|湖泊/u,
-    animals: /\b(animals?|wildlife|cats?|kittens?|felines?|dogs?|pupp(?:y|ies)|shiba|birds?|owls?|eagles?|fox(?:es)?|wolves|wolf|dolphins?|whales?|lions?|tigers?|pandas?|bears?|deer|rabbits?|bunn(?:y|ies)|butterfl(?:y|ies))\b|动物|動物|野生动物|猛兽|海豚|鲸|猫|猫咪|小猫|狗|小狗|柴犬|鸟|鳥|狐狸|狼|虎|狮|熊猫|鹿|兔/u,
+    animals: /\b(animals?|wildlife|cats?|kittens?|felines?|dogs?|pupp(?:y|ies)|shiba|dragons?|wyverns?|dinosaurs?|horses?|roosters?|chickens?|sharks?|snakes?|creatures?|crows?|ravens?|doves?|pigeons?|birds?|owls?|eagles?|fox(?:es)?|wolves|wolf|dolphins?|whales?|lions?|tigers?|pandas?|bears?|deer|rabbits?|bunn(?:y|ies)|butterfl(?:y|ies))\b|动物|動物|野生动物|[神猛]兽|神獸|[龍龙]|海豚|鲸|鯨|蝴蝶|乌鸦|烏鴉|鸽|鴿|貓|猫|猫咪|小猫|狗|小狗|柴犬|鸟|鳥|狐狸|狼|虎|狮|熊猫|鹿|兔/u,
     architecture: /\b(architecture|cityscapes?|cities|city|buildings?|skyscrapers?|bridges?|castles?)\b|建筑|建築|城市|都市|楼宇|桥梁|天际线|街景/u,
     space: /\b(astronomy|galax(?:y|ies)|nebulae?|planets?|stars?|milky way|space)\b|太空|宇宙|星系|星云|行星|星空|銀河/u,
     abstract: /\b(abstract|minimal(?:ism|ist)?|geometr(?:ic|ical|y)|monochrome|gradients?|fractals?|textures?|light and shadow)\b|抽象|极简|極簡|几何|幾何|渐变|漸變|纹理|紋理|光影|ミニマル/u
@@ -81,13 +83,16 @@ const wallpaperSearch = (() => {
 
   const genreIds = Object.freeze(['all', 'people', 'landscape', 'animals', 'architecture', 'space', 'abstract']);
   const normalizeGenre = genre => genre === 'characters' ? 'people' : genre;
-  const characterLabel = /\b(characters?|protagonists?|waifu|hatsune miku|miku hatsune)\b|角色|主人公|キャラクター|初音(?:未来|未來|ミク)/u;
+  const isNonPeopleGenre = genre => Object.hasOwn(genres, genre);
+  const characterLabel = /\b(characters?|protagonists?|waifu|hatsune miku|miku hatsune|sunraku)\b|角色|主人公|キャラクター|初音(?:未来|未來|ミク)/u;
 
   function classify(item, tags, themeText) {
     const scores = new Map();
     const declared = new Set(item.genres || []);
+    // Older Wallhaven snapshots may declare the requested genre without any item evidence.
+    const animeListing = item.source === 'wallhaven' && (declared.has('anime') || tags.includes('anime'));
     for (const [genre, pattern] of Object.entries(genres)) {
-      if (declared.has(genre)) scores.set(genre, 3);
+      if (!animeListing && declared.has(genre)) scores.set(genre, 3);
       else if (tags.some(tag => pattern.test(tag))) scores.set(genre, 2);
       else if (pattern.test(themeText)) scores.set(genre, 1);
     }
@@ -106,12 +111,32 @@ const wallpaperSearch = (() => {
     const explicitAnime = animeMedium.test(themeText) || animeSubject.test(medium) ||
       ((curatedAnime || taggedStyle) && !photoContext);
     const series = !photo && seriesNames.some(names => names.some(alias => hasName(themeText, normalize(alias))));
-    const illustrated = drawn || explicitAnime || (!photo && animeSubject.test(themeText)) || series;
+    const animalCostume = animalPerson.test(themeText);
+    const animeFigure = animePeople.test(themeText);
+    const illustrated = item.source === 'nekos' || drawn || explicitAnime || (!photo && (animeSubject.test(themeText) || animalCostume || animeFigure)) || series;
     if (illustrated) scores.set('anime', curatedAnime ? 3 : 2);
 
+    // Wallhaven uses "portrait display" for image orientation, including animal wallpapers.
+    // An explicitly animal portrait likewise supplies no human subject on its own.
+    const animalSubjectPhrase = (phrase, subject) => genres.animals.test(subject) ? subject : phrase;
+    const figureText = themeText.replace(/\b(?:no|without) (?:people|characters?|humans?)\b/g, '')
+      .replace(/\bportrait (?:display|orientation|aspect ratio)\b/g, '')
+      .replace(/\bportrait of (?:an? |the )?(\w+)\b/g, animalSubjectPhrase)
+      .replace(/\b(\w+) (?:portrait|character)\b/g, animalSubjectPhrase);
+    const characterRole = illustrated && /\b(?:horse(?:back)? riding|horseback riders?|pirates?|witch(?:es)?)\b/.test(
+      figureText.replace(/\b(?:witch|pirate)(?: s)? (?:hats?|costumes?)\b/g, ''));
+    const characterPose = illustrated && !scores.has('animals') && /\blooking at viewer\b/.test(figureText) &&
+      /\b(?:open mouth|hair between eyes|twintails|princess)\b/.test(figureText);
     if (declared.has('people') || declared.has('characters') || item.source === 'nekos') scores.set('people', 3);
-    else if (characterLabel.test(themeText) || realPerson.test(themeText) || humanSubject.test(themeText) ||
+    else if (animalCostume || animeFigure || characterRole || characterPose || characterLabel.test(figureText) || realPerson.test(figureText) || humanSubject.test(figureText) ||
         /\bcosplay\b/u.test(themeText)) scores.set('people', 2);
+
+    if (illustrated && /\b(?:negative|liminal) space\b/.test(themeText) && !genres.space.test(themeText.replace(/\b(?:negative|liminal) space\b/g, ''))) {
+      scores.delete('space');
+    }
+    if (illustrated && scores.has('people')) {
+      for (const genre of Object.keys(genres)) scores.delete(genre);
+    } else if (animalCostume) scores.delete('animals');
 
     let style = 'unknown';
     if (illustrated) style = 'illustration';
@@ -239,7 +264,7 @@ const wallpaperSearch = (() => {
     return 'sd';
   }
 
-  return { resolutionFloors, resolutionTier, genreIds, normalizeGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
+  return { resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;
