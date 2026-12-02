@@ -3221,8 +3221,7 @@ function bindApiEvents() {
   });
   api.on('wallhaven:updated', updateWallhavenIndex);
   api.on('similar:hidden', revoked => {
-    if (!similarTicket || revoked.generation !== similarTicket.generation ||
-        revoked.requestId !== similarTicket.requestId) return;
+    if (!similarTicket || similarTicket.generation > revoked.generation) return;
     similarTicket = null;
     similarRequest++;
     $('#similar-grid').replaceChildren();

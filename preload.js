@@ -44,7 +44,7 @@ contextBridge.exposeInMainWorld('wsp', {
   pickFolder: () => ipcRenderer.invoke('folders:pick'),
   readStatus: (force = false) => ipcRenderer.invoke('status:read', force),
   openExternal: url => ipcRenderer.invoke('shell:open', url),
-  hide: () => ipcRenderer.invoke('window:hide'),
+  hide: () => ipcRenderer.invoke('window:hide', ipcRenderer.sendSync('window:generation')),
   setWindowMode: mode => ipcRenderer.invoke('window:setMode', { mode }),
   toggleWindowMode: () => ipcRenderer.invoke('window:toggleMode'),
   getWindowMode: () => ipcRenderer.invoke('window:mode'),
@@ -58,8 +58,15 @@ contextBridge.exposeInMainWorld('wsp', {
   quit: () => ipcRenderer.invoke('window:quit'),
   on: (channel, fn) => {
     if (!EVENTS.has(channel)) return () => {};
-    const listener = (_e, payload) => fn(payload);
+    const listener = (_event, payload) => {
+      fn(payload);
+      if (channel === 'similar:hidden') ipcRenderer.send('similar:cleared', payload);
+    };
     ipcRenderer.on(channel, listener);
-    return () => ipcRenderer.removeListener(channel, listener);
+    if (channel === 'similar:hidden') ipcRenderer.on('similar:before-show', listener);
+    return () => {
+      ipcRenderer.removeListener(channel, listener);
+      if (channel === 'similar:hidden') ipcRenderer.removeListener('similar:before-show', listener);
+    };
   }
 });

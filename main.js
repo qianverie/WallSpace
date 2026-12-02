@@ -178,14 +178,12 @@ function createWindow() {
     }, null, 2));
   }
   window.once('ready-to-show', () => {
-    window.show();
+    revealWindow(window);
     controller.start();
-    window.focus();
   });
   window.on('hide', () => {
     if (!window.isVisible()) revokeSimilarWindow(window);
   });
-  window.on('show', () => { similarState(window.webContents).hidden = false; });
   window.on('close', e => {
     controller.saveNormal();
     if (!app.isQuitting) { e.preventDefault(); hideWindow(window); }
@@ -228,10 +226,14 @@ function revokeSimilarWindow(window) {
   state.generation++;
   state.ticket = null;
   similarJobs.get(sender.id)?.abort();
-  if (revoked) sender.send('similar:hidden', revoked);
+  if (revoked) {
+    state.pendingClear = revoked;
+    sender.send('similar:hidden', revoked);
+  }
 }
 
 function hideWindow(window) {
+  similarState(window.webContents).showRequested = false;
   revokeSimilarWindow(window);
   window.hide();
 }
@@ -241,10 +243,22 @@ function showWindow() {
     createWindow();
     return;
   }
-  if (win.isMinimized()) win.restore();
-  if (!win.isVisible()) win.show();
-  try { win.moveTop(); } catch (e) { /* ignore */ }
-  win.focus();
+  revealWindow(win);
+}
+
+function revealWindow(window) {
+  const state = similarState(window.webContents);
+  if (state.pendingClear) {
+    state.showRequested = true;
+    window.webContents.send('similar:before-show', state.pendingClear);
+    return;
+  }
+  state.showRequested = false;
+  state.hidden = false;
+  if (window.isMinimized()) window.restore();
+  if (!window.isVisible()) window.show();
+  try { window.moveTop(); } catch (e) { /* ignore */ }
+  window.focus();
 }
 
 /* ---------- tray + shortcuts ---------- */
@@ -1120,9 +1134,21 @@ ipcMain.on('window:dragMove', () => {
 });
 ipcMain.on('window:dragEnd', () => { dragOrigin = null; });
 
-ipcMain.handle('window:hide', ({ sender }) => {
+ipcMain.on('similar:cleared', ({ sender }, ticket) => {
+  const state = similarState(sender);
+  if (!state.pendingClear || state.pendingClear.generation !== ticket?.generation ||
+      state.pendingClear.requestId !== ticket.requestId) return;
+  state.pendingClear = null;
   const window = BrowserWindow.fromWebContents(sender);
-  if (window) hideWindow(window);
+  if (state.showRequested && window && !window.isDestroyed()) revealWindow(window);
+});
+ipcMain.on('window:generation', event => {
+  event.returnValue = similarVisible(event.sender) ? similarState(event.sender).generation : null;
+});
+ipcMain.handle('window:hide', ({ sender }, generation) => {
+  const window = BrowserWindow.fromWebContents(sender);
+  if (!window || generation !== similarState(sender).generation) return false;
+  hideWindow(window);
   return true;
 });
 ipcMain.handle('window:fullscreen', toggleWindowMode);
@@ -1184,7 +1210,7 @@ if (!gotLock) {
         if (process.env.WS_DRAG === '1') {
           setTimeout(() => {
             // The probe must actually receive the OS mouse events.
-            win.show(); win.focus(); win.moveTop();
+            showWindow();
             try { win.setAlwaysOnTop(true); } catch (e) { /* ignore */ }
             const before = win.getBounds();
             const nh = win.getNativeWindowHandle();

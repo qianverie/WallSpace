@@ -126,7 +126,7 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, transport
       isDestroyed() { return false; }
       isMinimized() { return false; }
       isVisible() { return this.visible; }
-      show() { this.visible = true; }
+      show() { this.visible = true; windowEvents.onShow?.(); }
       hide() { this.visible = false; }
       focus() {}
       loadFile() {}
@@ -1531,6 +1531,64 @@ test('changing the key during a thumbnail fetch leaves the shared origin availab
   await released.promise;
   assert.deepEqual((await find()).map(row => row.item.id), ['current']);
   assert.equal(signals.length, 2);
+});
+
+test('show waits for a painted panel to clear while the hidden notification is delayed', async t => {
+  const events = { shortcuts: new Map() }, delayed = {};
+  const api = openApp(tempDir(t), {}, null, { windowEvents: events, transport: {
+    notify(channel, deliver) { delayed[channel] = deliver; }
+  }, modules: {
+    './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
+    './core/similar': require('../core/similar')
+  } });
+  const h = harness({ ...api, bootstrap: () => new Promise(() => {}) });
+  const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  h.open('seed');
+  h.state.current.tags = ['Hatsune Miku'];
+  h.state.animeOnly = true;
+  h.state.filtered = [{ id: 'old', title: 'Old', tags: ['Hatsune Miku'] }];
+  await h.run('openSimilar()');
+  assert.equal(grid.children.length, 1);
+  await api.hide();
+  let shown = 0;
+  events.onShow = () => {
+    shown++;
+    assert.equal(dialog.open, false);
+    assert.equal(grid.children.length, 0);
+    assert.equal(h.run('similarTicket'), null);
+  };
+  events.shortcuts.get('CommandOrControl+Alt+W')();
+  assert.equal(events.window.isVisible(), false);
+  delayed['similar:before-show']();
+  assert.equal(shown, 1);
+  assert.equal(events.window.isVisible(), true);
+  delayed['similar:hidden']();
+});
+
+test('delayed window:hide cannot hide the reopened window or abort its new result', async t => {
+  const events = { shortcuts: new Map() };
+  const delayed = Promise.withResolvers(), result = Promise.withResolvers();
+  let signal;
+  const api = openApp(tempDir(t), {}, null, { windowEvents: events, transport: {
+    invoke(channel, deliver) { return channel === 'window:hide' ? delayed.promise.then(deliver) : deliver(); }
+  }, modules: {
+    './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
+    './core/similar': { ...require('../core/similar'), findSimilar(opts) { signal = opts.signal; return result.promise; } }
+  } });
+  const old = api.hide();
+  const toggle = events.shortcuts.get('CommandOrControl+Alt+W');
+  toggle();
+  toggle();
+  const ticket = api.beginSimilar();
+  const fresh = api.findSimilar({ id: 'ref' }, [], {}, ticket);
+  delayed.resolve();
+  assert.equal(await old, false);
+  assert.ok(events.window.isVisible() && api.similarCurrent(ticket));
+  assert.equal(signal.aborted, false);
+  result.resolve([{ item: { id: 'fresh' } }]);
+  assert.equal((await fresh)[0].item.id, 'fresh');
 });
 
 test('late hide, find, completion and cancel stay with the originating window ticket', async t => {
