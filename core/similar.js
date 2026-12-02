@@ -400,7 +400,11 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
     if (row && !itemTags(row.item).length) legacy.push(row);
     else if (!pool.wallhavenIds.has(id)) legacy.push({ id });
   }
-  const nativeRows = remote.filter(row => row.nativeRank).sort((a, b) => a.nativeRank - b.nativeRank);
+  const nativeRows = remote.filter(row => row.nativeRank);
+  const firstRank = nativeRows.reduce((rank, row) => Math.min(rank, row.nativeRank), Infinity);
+  // Guarantee the first eligible like hit a read, then use merged evidence for the remaining slots.
+  nativeRows.sort((a, b) => Number(b.nativeRank === firstRank) - Number(a.nativeRank === firstRank) ||
+    b.preliminary.score - a.preliminary.score || a.nativeRank - b.nativeRank);
   const directed = remote.filter(row => row.targeted);
   const jobs = new Map();
   // Take turns across recall paths, returning unused slots to the other paths.

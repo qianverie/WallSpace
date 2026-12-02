@@ -1390,6 +1390,43 @@ function wallImage(id, tags) {
     path: 'https://w.wallhaven.cc/full/' + id, thumbs: { small: 'https://th.wallhaven.cc/' + id } };
 }
 
+test('like reserves its first detail and verifies a seventh hit promoted by catalog evidence', async t => {
+  const reads = [], pages = [];
+  let active = 0, peak = 0;
+  const character = { id: 3, name: 'Hatsune Miku', category: 'Characters' };
+  const providers = isolatedProviders(async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/search')) {
+      const query = searchParams.get('q');
+      pages.push(query);
+      return { data: query === 'like:seed' ? Array.from({ length: 7 }, (_, i) => wallImage(String(i + 1), [])) : [] };
+    }
+    const id = pathname.split('/').pop();
+    reads.push(id);
+    peak = Math.max(peak, ++active);
+    await new Promise(setImmediate);
+    active--;
+    const tags = id === 'seed' ? [character, 'night'] : id === '7' ? [character] : [];
+    return { data: wallImage(id, tags) };
+  });
+  const api = openApp(tempDir(t), {}, null, {
+    fetch: async () => new Response(null, { status: 404 }),
+    modules: {
+      './core/fetch': require('../core/fetch'), './core/providers': providers, './core/similar': require('../core/similar')
+    }
+  });
+  const item = (id, tags) => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw',
+    evidence: { scope: accessScope(), category: 'anime', tags } });
+  const rows = await api.findSimilar(item('seed', []), [item('7', ['night'])], { animeOnly: true });
+  assert.deepEqual(pages, ['like:seed', 'id:3', 'night']);
+  assert.deepEqual(reads, ['seed', '1', '7', '2', '3', '4', '5']);
+  assert.equal(peak, 2);
+  assert.deepEqual(rows.map(row => row.item.id), ['wallhaven:7']);
+  assert.deepEqual(rows[0].recallSources, ['native', 'catalog']);
+  assert.deepEqual(rows[0].entity.sources, ['wallhaven-detail', 'wallhaven-detail']);
+  assert.deepEqual(rows[0].themes.map(theme => theme.key), ['night']);
+});
+
 for (const method of ['favorite', 'history']) {
   test(method + ' round trip keeps only currently scoped Wallhaven evidence in similar IPC', async t => {
     const dir = tempDir(t), data = path.join(dir, 'data');
