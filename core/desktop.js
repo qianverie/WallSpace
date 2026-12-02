@@ -527,7 +527,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     collect(activeDesktop);
     keep(store.state.settings.lastWallpaperPath);
     keep(store.state.settings.lastLockWallpaperPath);
-    for (const item of store.state.favorites) keep(item.localPath);
+    for (const item of [...store.state.favorites, ...(store.state.history || [])]) keep(item.localPath);
     const { undo, pending } = transactions.read();
     for (const receipt of [undo, pending?.receipt]) {
       collect(receipt?.before);

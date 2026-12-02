@@ -52,11 +52,10 @@ function favoriteFields(item) {
   const favorite = pick(item);
   for (const [key, value] of Object.entries(favorite)) {
     if (['tags', 'tagsCn', 'genres'].includes(key)) {
-      favorite[key] = list(value) ? value.filter(word => text(word, 256)).slice(0, 128) : [];
+      if (value != null) check(list(value) && value.every(word => text(word, 8192)));
+      favorite[key] = value;
     } else if (key === 'stats') {
-      favorite.stats = record(value)
-        ? Object.fromEntries(Object.entries(value).filter(([key, number]) => text(key, 80) && Number.isFinite(number)).slice(0, 24))
-        : undefined;
+      if (value != null) check(record(value) && Object.values(value).every(Number.isFinite));
     } else if (key === 'ext') {
       favorite.ext = typeof value === 'string' && /^\.(?:jpg|jpeg|png|webp|bmp)$/i.test(value) ? value : undefined;
     } else if (key !== 'localPath' && value != null) {
@@ -98,71 +97,138 @@ async function atomicWrite(file, contents) {
   } finally { await fs.rm(temporary, { force: true }); }
 }
 
+async function readJson(file) {
+  const stat = await fs.stat(file);
+  check(stat.isFile() && stat.size <= MAX_BYTES, 'BACKUP_TOO_LARGE');
+  const source = await fs.readFile(file);
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(source)); }
+  catch { check(false); }
+}
+
+const validTime = at => Number.isSafeInteger(at) && at >= 0 && at <= 8640000000000000;
+
 function createBackup({ store, desktop, imageDirectory }) {
-  async function exportTo(file, savedFramings) {
-    const { favorites, desktop: { profiles } } = store.snapshot();
-    const assets = new Map();
-    const references = new Map();
+  let pending;
+  async function portable(state, framings, legacyRoot) {
+    const { favorites, history = [], desktop: { profiles = {} } = {} } = state;
+    check(list(favorites) && list(history) && record(profiles));
+    const issues = { missing: 0, overLimit: 0 };
+    const assets = new Map(), references = new Map();
     let totalBytes = 0;
     async function collect(image) {
       if (references.has(image)) return references.get(image);
-      const size = (await fs.stat(image).catch(() => ({ size: 0 }))).size;
-      check(size, 'BACKUP_IMAGE_MISSING');
-      check(size <= MAX_ASSET_BYTES, 'BACKUP_TOO_LARGE');
-      const bytes = await fs.readFile(image);
+      check(typeof image === 'string' && image, 'BACKUP_IMAGE_MISSING');
+      let file = legacyRoot ? path.resolve(legacyRoot, image) : image;
+      let stat = await fs.stat(file).catch(() => null);
+      // Portable installs can move. Recover assets beneath the selected root.
+      if (!stat && legacyRoot) {
+        const relative = image.replaceAll('\\', '/').match(/(?:^|\/)((?:data|cache)\/.+)$/i)?.[1];
+        if (relative) {
+          const candidate = path.resolve(legacyRoot, relative);
+          if (!path.relative(legacyRoot, candidate).startsWith('..')) {
+            file = candidate;
+            stat = await fs.stat(file).catch(() => null);
+          }
+        }
+      }
+      check(stat?.isFile(), 'BACKUP_IMAGE_MISSING');
+      check(stat.size <= MAX_ASSET_BYTES, 'BACKUP_TOO_LARGE');
+      const bytes = await fs.readFile(file);
       check(imageExtension(bytes), 'BACKUP_IMAGE_UNSUPPORTED');
       const id = hash(bytes);
       if (!assets.has(id)) {
+        check(totalBytes + bytes.length <= MAX_ASSET_BYTES, 'BACKUP_TOO_LARGE');
         totalBytes += bytes.length;
-        check(totalBytes <= MAX_ASSET_BYTES, 'BACKUP_TOO_LARGE');
         assets.set(id, bytes.toString('base64'));
       }
       references.set(image, id);
       return id;
     }
-
-    const favoriteItems = [];
-    for (const item of favorites) {
-      const favorite = favoriteFields(item);
-      if (item.localPath) {
-        favorite.asset = await collect(item.localPath);
-        delete favorite.fullUrl;
-        delete favorite.originalUrl;
-        delete favorite.thumbUrl;
-        delete favorite.pageUrl;
-        delete favorite.description;
-      } else {
-        check(validHttps(item.fullUrl), 'BACKUP_IMAGE_UNSUPPORTED');
+    async function copyItems(rows, timed) {
+      const items = [];
+      if (rows.length > 10000) {
+        check(legacyRoot, 'BACKUP_TOO_LARGE');
+        issues.overLimit += rows.length - 10000;
       }
-      favoriteItems.push(favorite);
+      for (const item of rows.slice(0, 10000)) {
+        const entry = favoriteFields(item);
+        if (timed) {
+          if (!validTime(item.at) && legacyRoot) continue;
+          check(validTime(item.at));
+          entry.at = item.at;
+        }
+        try {
+          if (item.localPath) {
+            entry.asset = await collect(item.localPath);
+            for (const key of ['fullUrl', 'thumbUrl', 'originalUrl', 'pageUrl']) {
+              if (!validHttps(entry[key])) delete entry[key];
+            }
+          } else check(validHttps(entry.fullUrl), 'BACKUP_IMAGE_MISSING');
+        } catch (e) {
+          if (!legacyRoot || !['BACKUP_TOO_LARGE','BACKUP_IMAGE_MISSING','BACKUP_IMAGE_UNSUPPORTED'].includes(e.code)) throw e;
+          issues[e.code === 'BACKUP_TOO_LARGE' ? 'overLimit' : 'missing']++;
+          continue;
+        }
+        items.push(entry);
+      }
+      return items;
     }
+    const favoriteItems = await copyItems(favorites, false);
+    const historyItems = await copyItems(history, true);
     const displayProfiles = [];
     for (const profile of Object.values(profiles)) {
       const layout = portableProfile(profile);
-      for (const [index, monitor] of profile.monitors.entries()) {
-        layout.monitors[index].asset = monitor.wallpaper ? await collect(desktop.resolveWallpaper(monitor)) : null;
+      try {
+        for (const [index, monitor] of profile.monitors.entries()) {
+          let asset = null;
+          if (monitor.wallpaper) {
+            if (!legacyRoot) asset = await collect(desktop.resolveWallpaper(monitor));
+            else {
+              try { asset = await collect(monitor.wallpaper); }
+              catch (e) { if (!monitor.backup) throw e; asset = await collect(monitor.backup); }
+            }
+          }
+          layout.monitors[index].asset = asset;
+        }
+        displayProfiles.push(layout);
+      } catch (e) {
+        if (!legacyRoot) throw e;
+        issues[e.code === 'BACKUP_TOO_LARGE' ? 'overLimit' : 'missing']++;
       }
-      displayProfiles.push(layout);
     }
-    const framings = framingEntries(savedFramings);
-    const contents = JSON.stringify({
-      format: FORMAT, version: 1, favorites: favoriteItems, framings, profiles: displayProfiles,
-      assets: Object.fromEntries(assets)
-    });
-    check(Buffer.byteLength(contents) <= MAX_BYTES, 'BACKUP_TOO_LARGE');
-    await atomicWrite(file, contents);
-    return { favorites: favoriteItems.length, framings: framings.length, profiles: displayProfiles.length };
+    return { data: { format: FORMAT, version: 2, favorites: favoriteItems, history: historyItems,
+      framings: framingEntries(framings), profiles: displayProfiles, assets: Object.fromEntries(assets) }, issues };
   }
 
-  async function importFrom(file) {
-    const stat = await fs.stat(file);
-    check(stat.isFile() && stat.size <= MAX_BYTES, 'BACKUP_TOO_LARGE');
-    const source = await fs.readFile(file, 'utf8');
-    let backup;
-    try { backup = JSON.parse(source); }
-    catch { check(false); }
-    check(record(backup) && backup.format === FORMAT && backup.version === 1 && list(backup.favorites) &&
-      backup.favorites.length <= 10000 && list(backup.profiles) && backup.profiles.length <= 256 && record(backup.assets));
+  async function exportTo(file, savedFramings = []) {
+    const state = store.snapshot();
+    const frames = [...new Map([...(state.libraryFramings || []), ...framingEntries(savedFramings)])];
+    const { data } = await portable(state, frames);
+    const contents = JSON.stringify(data);
+    check(Buffer.byteLength(contents) <= MAX_BYTES, 'BACKUP_TOO_LARGE');
+    await atomicWrite(file, contents);
+    return { favorites: data.favorites.length, history: data.history.length, framings: frames.length, profiles: data.profiles.length };
+  }
+
+  async function legacy(directory) {
+    let file = path.join(directory, 'state.json');
+    try { await fs.access(file); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; file = path.join(directory, 'data', 'state.json'); }
+    check(path.resolve(file).toLowerCase() !== path.resolve(store.file).toLowerCase());
+    const state = await readJson(file);
+    check(record(state) && (list(state.favorites) || list(state.history)));
+    const dataDir = path.dirname(file);
+    const root = path.basename(dataDir).toLowerCase() === 'data' ? path.dirname(dataDir) : dataDir;
+    return portable({ ...state, favorites: state.favorites ?? [] }, state.libraryFramings || state.framings || [], root);
+  }
+
+  async function prepare(backup, issues, localFramings) {
+    check(record(backup) && backup.format === FORMAT && [1, 2].includes(backup.version) &&
+      list(backup.favorites) && list(backup.profiles) && record(backup.assets));
+    check(backup.favorites.length <= 10000 && backup.profiles.length <= 256, 'BACKUP_TOO_LARGE');
+    const historyRows = backup.version === 1 ? [] : backup.history;
+    check(list(historyRows));
+    check(historyRows.length <= 10000, 'BACKUP_TOO_LARGE');
     const framings = framingEntries(backup.framings);
     const assets = new Map();
     let totalBytes = 0;
@@ -173,34 +239,48 @@ function createBackup({ store, desktop, imageDirectory }) {
       check(totalBytes <= MAX_ASSET_BYTES, 'BACKUP_TOO_LARGE');
       const extension = imageExtension(bytes);
       check(extension && hash(bytes) === id && encoded === bytes.toString('base64'));
-      assets.set(id, { bytes, file: path.join(imageDirectory, 'import-' + id + extension) });
+      const file = path.join(imageDirectory, 'import-' + id + extension);
+      assets.set(id, { bytes, file });
     }
     const used = new Set();
     function resolveAsset(id) {
-      check(assetId(id) && assets.has(id));
+      check(assetId(id));
+      check(assets.has(id), 'BACKUP_IMAGE_MISSING');
       used.add(id);
       return assets.get(id).file;
     }
-    const favorites = backup.favorites.map(item => {
-      const favorite = favoriteFields(item);
-      if (item.asset) {
-        favorite.localPath = resolveAsset(item.asset);
-        favorite.thumbUrl = favorite.fullUrl = 'wsp://local/' + encodeURIComponent(favorite.localPath);
-        delete favorite.pageUrl;
-        delete favorite.originalUrl;
-      } else {
-        check(validHttps(favorite.fullUrl));
+    function loadItems(rows, timed) {
+      return rows.flatMap(item => {
+        const favorite = favoriteFields(item);
+        if (timed) {
+          check(validTime(item.at));
+          favorite.at = item.at;
+        }
+        if (Object.hasOwn(item, 'asset')) {
+          if (assetId(item.asset) && !assets.has(item.asset)) { issues.missing++; return []; }
+          favorite.localPath = resolveAsset(item.asset);
+          const url = 'wsp://local/' + encodeURIComponent(favorite.localPath);
+          if (!validHttps(favorite.fullUrl)) favorite.fullUrl = url;
+          if (!validHttps(favorite.thumbUrl)) favorite.thumbUrl = url;
+        } else {
+          check(validHttps(favorite.fullUrl));
+          if (!validHttps(favorite.thumbUrl)) favorite.thumbUrl = favorite.fullUrl;
+        }
         if (!validHttps(favorite.originalUrl)) delete favorite.originalUrl;
-        if (!validHttps(favorite.thumbUrl)) favorite.thumbUrl = favorite.fullUrl;
         if (!validHttps(favorite.pageUrl)) delete favorite.pageUrl;
-      }
-      return favorite;
-    });
+        return [favorite];
+      });
+    }
+    const favorites = loadItems(backup.favorites, false), history = loadItems(historyRows, true);
     const current = backup.profiles.length ? await desktop.read().catch(() => null) : null;
     const profiles = {};
     let unmatched = 0;
     for (const sourceProfile of backup.profiles) {
       const profile = portableProfile(sourceProfile);
+      if (sourceProfile.monitors.some(m => assetId(m.asset) && !assets.has(m.asset))) {
+        issues.missing++;
+        continue;
+      }
       const matches = current ? matchDisplayLayout(profile.monitors, current.monitors) : null;
       profile.portable = true;
       if (!matches) unmatched++;
@@ -211,21 +291,69 @@ function createBackup({ store, desktop, imageDirectory }) {
       });
       profiles[topologyKey(profile.monitors)] = profile;
     }
-    await fs.mkdir(imageDirectory, { recursive: true });
-    for (const id of used) {
-      const asset = assets.get(id);
-      const existing = await fs.readFile(asset.file).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      });
-      if (!existing?.equals(asset.bytes)) await atomicWrite(asset.file, asset.bytes);
-    }
-    return {
-      favorites: store.mergeLibrary(favorites, profiles), framings, unmatched,
-      count: { favorites: favorites.length, framings: framings.length, profiles: Object.keys(profiles).length }
-    };
+    return { favorites, history, profiles, framings, localFramings, assets, used, unmatched, ...issues };
   }
 
-  return { exportTo, importFrom };
+  // Hash existing local files without blocking the UI on a disk-sized sync read.
+  // Recheck the collection references after each await to include concurrent additions.
+  async function merged(plan, commit) {
+    const hashes = new Map([...plan.assets].map(([id, asset]) => [asset.file, id]));
+    if (!plan.favorites.some(i => i.localPath) && !plan.history.some(i => i.localPath)) return store.mergeLibrary(plan, hashes, commit);
+    const inspected = new Set(hashes.keys());
+    for (;;) {
+      const paths = new Set([...store.state.favorites, ...store.state.history].map(i => i.localPath).filter(Boolean));
+      const next = [...paths].filter(p => !inspected.has(p));
+      if (!next.length) return store.mergeLibrary(plan, hashes, commit);
+      for (const file of next) {
+        inspected.add(file);
+        try {
+          const stat = await fs.stat(file);
+          if (stat.isFile() && stat.size <= MAX_ASSET_BYTES) hashes.set(file, hash(await fs.readFile(file)));
+        } catch (e) {
+          if (e.code !== 'ENOENT') throw e;
+          hashes.set(file, null);
+        }
+      }
+    }
+  }
+  async function preview(file, kind = 'backup', savedFramings = []) {
+    pending = null;
+    const source = kind === 'legacy' ? await legacy(file) :
+      { data: await readJson(file), issues: { missing: 0, overLimit: 0 } };
+    const plan = await prepare(source.data, source.issues, framingEntries(savedFramings));
+    const { summary } = await merged(plan, false);
+    const token = randomUUID();
+    pending = { token, plan };
+    return { token, summary };
+  }
+  function cancel(token) { if (pending?.token === token) pending = null; }
+  async function confirm(token) {
+    check(pending && pending.token === token);
+    const { plan } = pending;
+    pending = null;
+    const created = [];
+    let result;
+    try {
+      if (plan.used.size) await fs.mkdir(imageDirectory, { recursive: true });
+      for (const id of plan.used) {
+        const asset = plan.assets.get(id);
+        const existing = await fs.readFile(asset.file).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (!existing?.equals(asset.bytes)) {
+          await atomicWrite(asset.file, asset.bytes);
+          if (!existing) created.push(asset.file);
+        }
+      }
+      result = await merged(plan, true);
+    } catch (error) {
+      const referenced = new Set([...store.state.favorites, ...store.state.history].map(item => item.localPath));
+      for (const file of created) if (!referenced.has(file)) await fs.rm(file, { force: true });
+      throw error;
+    }
+    return { ...result, unmatched: plan.unmatched, count: { favorites: plan.favorites.length, history: plan.history.length,
+      framings: plan.framings.length, profiles: Object.keys(plan.profiles).length } };
+  }
+  return { exportTo, preview, cancel, confirm };
 }
-
 module.exports = { createBackup, imageExtension };

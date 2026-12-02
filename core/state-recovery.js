@@ -108,6 +108,12 @@ function cleanState(parsed, defaults) {
   }
   state.favorites = list(parsed?.favorites, cleanItem);
   state.history = list(parsed?.history, cleanItem);
+  state.libraryFramings = list(parsed?.libraryFramings, entry => {
+    if (!accept(Array.isArray(entry) && entry.length === 2 && identifier(entry[0]))) return;
+    const frame = entry[1];
+    if (accept(record(frame) && [frame.zoom, frame.x, frame.y].every(Number.isFinite) &&
+        frame.zoom >= 0.25 && frame.zoom <= 5 && Math.abs(frame.x) <= 100 && Math.abs(frame.y) <= 100)) return [entry];
+  });
   for (const k of ['motionLibrary', 'customFolders']) state[k] = list(parsed?.[k], v => accept(identifier(v)) ? v : null);
   fields(parsed?.credentials, state.credentials, (_k, v) => string(v));
   fields(parsed?.settings, state.settings, (k, v) => {

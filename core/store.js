@@ -10,6 +10,7 @@ const { normalizeGenre } = require('../renderer/search');
 const DEFAULTS = {
   favorites: [],
   history: [],
+  libraryFramings: [],
   settings: {
     style: 'fill',
     wallhavenPurity: '100',
@@ -128,23 +129,84 @@ class Store {
     catch (error) { this.state.desktop = previous; throw error; }
   }
 
-  mergeLibrary(favorites, profiles) {
-    const previous = this.state;
-    const merged = new Map(previous.favorites.map(item => [item.id, item]));
-    for (const item of favorites) {
-      const existing = merged.get(item.id);
-      if (!existing) merged.set(item.id, item);
-      else if (item.localPath && existing.localPath && !fs.existsSync(existing.localPath)) {
-        merged.set(item.id, { ...item, ...(existing.customName ? { customName: existing.customName } : {}) });
+  // Rebase a prepared import on the live collections. This method is synchronous
+  // through update(), so a toggle or wallpaper receipt cannot be lost at commit.
+  mergeLibrary(plan, hashes, commit = false) {
+    const current = this.state;
+    const summary = { added: 0, duplicate: 0, conflict: 0, missing: plan.missing, overLimit: plan.overLimit };
+    const incomingAssets = new Map([...plan.favorites, ...plan.history].filter(i => i.source === 'local' && i.localPath)
+      .map(i => [i.id, hashes.get(i.localPath)]));
+    function identity(item) {
+      if (item.source === 'local' && item.localPath) {
+        const digest = hashes.get(item.localPath);
+        const asset = digest === null ? incomingAssets.get(item.id) : digest;
+        if (asset) return 'asset:' + asset;
       }
+      return JSON.stringify([item.source, item.sourceId || item.id]);
     }
-    this.state = {
-      ...previous, favorites: [...merged.values()],
-      desktop: { ...previous.desktop, profiles: { ...profiles, ...previous.desktop.profiles } }
-    };
-    try { this.save(); }
-    catch (error) { this.state = previous; throw error; }
-    return this.state.favorites;
+    const byKey = new Map(), ids = new Map(), remap = new Map();
+    for (const item of [...current.favorites, ...current.history]) {
+      const key = identity(item);
+      if (!byKey.has(key)) byKey.set(key, item.id);
+      ids.set(item.id, key);
+    }
+    function resolve(item) {
+      const key = identity(item);
+      let id = byKey.get(key);
+      if (!id) {
+        id = item.id;
+        if (ids.has(id) && ids.get(id) !== key) {
+          summary.conflict++;
+          id = item.localPath ? 'local:' + hashes.get(item.localPath) : item.source + ':' + id;
+          while (ids.has(id) && ids.get(id) !== key) id += '~';
+        }
+        ids.set(id, key);
+        byKey.set(key, id);
+      }
+      if (!remap.has(item.id)) remap.set(item.id, id);
+      return id !== item.id && item.source !== 'local'
+        ? { ...item, id, sourceId: item.sourceId || item.id } : { ...item, id };
+    }
+    function merge(existing, incoming, history) {
+      const rows = new Map(existing.map(i => [identity(i), i]));
+      for (const original of incoming) {
+        const item = resolve(original), key = identity(original), local = rows.get(key);
+        if (local) {
+          summary.duplicate++;
+          if (item.customName && local.customName && item.customName !== local.customName) summary.conflict++;
+          let kept = local;
+          if (item.localPath && hashes.get(local.localPath) === null) {
+            kept = { ...local, localPath: item.localPath, fullUrl: item.fullUrl, thumbUrl: item.thumbUrl };
+          }
+          if (history && (!Number.isSafeInteger(local.at) || local.at < 0 || local.at > 8640000000000000 || item.at > local.at)) {
+            kept = { ...kept, at: item.at };
+          }
+          rows.set(key, kept);
+        } else {
+          rows.set(key, item);
+          summary.added++;
+        }
+      }
+      return [...rows.values()];
+    }
+    const allFavorites = merge(current.favorites, plan.favorites, false);
+    const favorites = allFavorites.slice(0, Math.max(10000, current.favorites.length));
+    summary.overLimit += allFavorites.length - favorites.length;
+    const history = merge(current.history, plan.history, true).sort((a, b) => (b.at || 0) - (a.at || 0));
+    const historyLimit = Math.max(60, current.history.length);
+    summary.overLimit += Math.max(0, history.length - historyLimit);
+    const frames = new Map(current.libraryFramings || []);
+    const localFrames = new Map(plan.localFramings);
+    for (const [sourceId, frame] of plan.framings) {
+      const id = remap.get(sourceId) || sourceId;
+      const local = localFrames.get(id) || frames.get(id);
+      if (!local) frames.set(id, frame);
+      else if (['x', 'y', 'zoom'].some(k => frame[k] !== local[k])) summary.conflict++;
+    }
+    const libraryFramings = [...frames];
+    if (commit) this.update({ favorites, history: history.slice(0, historyLimit), libraryFramings,
+      desktop: { ...current.desktop, profiles: { ...plan.profiles, ...current.desktop.profiles } } });
+    return { favorites, history: history.slice(0, historyLimit), framings: libraryFramings, summary };
   }
 
   setMotionLibrary(files) {
@@ -193,7 +255,7 @@ class Store {
 
 function pick(i) {
   return {
-    id: i.id, source: i.source, purity: i.purity, title: i.title, author: i.author,
+    id: i.id, source: i.source, ...(i.sourceId ? { sourceId: i.sourceId } : {}), purity: i.purity, title: i.title, author: i.author,
     sourceLabel: i.sourceLabel, description: i.description, license: i.license, tone: i.tone,
     tags: i.tags, tagsCn: i.tagsCn, genres: i.genres, medium: i.medium, date: i.date, stats: i.stats,
     thumbUrl: i.thumbUrl, fullUrl: i.fullUrl, originalUrl: i.originalUrl, localPath: i.localPath,

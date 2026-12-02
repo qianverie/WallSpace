@@ -109,6 +109,7 @@ function harness(overrides = {}, reduced = true) {
   Object.assign(window, { wsp: api, framingGeometry: geometry, innerWidth: 1600, innerHeight: 900 });
   context.framingGeometry = geometry;
   const run = code => vm.runInContext(code, context);
+  run(source('core/character-catalog.js'));
   run(source('renderer/search.js'));
   run(source('renderer/app.js'));
   run('bind(); bindWindowDrag(); bindApiEvents();');

@@ -286,6 +286,13 @@ function extFor(url) {
   return m ? (m[1].toLowerCase() === 'jpeg' ? '.jpg' : '.' + m[1].toLowerCase()) : '.jpg';
 }
 
+function cachedImagePath(item) {
+  const url = item.fullUrl;
+  const hash = crypto.createHash('sha1').update(url).digest('hex').slice(0, 18);
+  const ext = /^\.(?:jpe?g|png|webp|bmp|gif|avif)$/i.test(item.ext) ? item.ext : extFor(url);
+  return path.join(CACHE, hash + ext);
+}
+
 async function findImageSource(item, progress) {
   let source = null;
   let cachedDownload = false;
@@ -298,9 +305,7 @@ async function findImageSource(item, progress) {
       if (!fs.existsSync(p)) throw Object.assign(new Error('Local file missing: ' + p), { code: 'IMAGE_MISSING' });
       source = p;
     } else {
-      const hash = crypto.createHash('sha1').update(url).digest('hex').slice(0, 18);
-      const ext = /^\.(?:jpe?g|png|webp|bmp|gif|avif)$/i.test(item.ext) ? item.ext : extFor(url);
-      const dest = path.join(CACHE, hash + ext);
+      const dest = cachedImagePath(item);
       if (!fs.existsSync(dest)) {
         progress?.('download');
         await downloadImage(url, dest);
@@ -381,10 +386,20 @@ const motion = createMotion({
   }
 });
 
+function referencedCacheFiles(activeDesktop) {
+  const pinned = desktop.pinnedFiles(activeDesktop);
+  for (const item of store.state.history) {
+    if (typeof item.fullUrl === 'string' && /^https?:\/\//i.test(item.fullUrl)) {
+      pinned.add(path.resolve(cachedImagePath(item)).toLowerCase());
+    }
+  }
+  return pinned;
+}
+
 function cacheStats(activeDesktop = null) {
   if (desktop.status.desktopRecovery.kind === 'damaged') return { bytes: 0, count: 0 };
   let bytes = 0, count = 0;
-  const pinned = desktop.pinnedFiles(activeDesktop);
+  const pinned = referencedCacheFiles(activeDesktop);
   if (fs.existsSync(CACHE)) {
     for (const f of fs.readdirSync(CACHE)) {
       const p = path.join(CACHE, f);
@@ -404,7 +419,8 @@ async function pruneCaches(maxAgeMs = CACHE_TTL_MS) {
   if (desktop.status.desktopRecovery.kind === 'damaged') {
     return { ok: false, code: 'DESKTOP_RECOVERY_DAMAGED', removed: 0, bytes: 0, count: 0 };
   }
-  const pinned = desktop.pinnedFiles(activeDesktop);
+  if (backupBusy) return { ok: false, code: 'BACKUP_BUSY', removed: 0, bytes: 0, count: 0 };
+  const pinned = referencedCacheFiles(activeDesktop);
   const now = Date.now();
   let removed = 0;
   if (fs.existsSync(CACHE)) {
@@ -700,6 +716,7 @@ function bootstrapPayload() {
       aspect: metrics.aspect
     },
     favorites: store.state.favorites,
+    libraryFramings: store.state.libraryFramings || [],
     history: store.state.history,
     credentials: publicCredentials(),
     folders: store.state.customFolders,
@@ -784,16 +801,11 @@ ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = 
   try {
     const signal = controller.signal;
     const access = currentWallhavenAccess();
-    const local = providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal });
-    if (filters?.animeOnly === false || !characterQuery(query, filters?.animeOnly ? 'anime' : genre)) return await local;
-    const [catalog, web] = await Promise.all([local, aiSearch.search({ prompt: query, context: { ...filters, genre },
-      access, signal, timeoutMs: 12000, fetchFn: (url, options) => sender.session.fetch(url, options) })]);
-    signal.throwIfAborted();
-    const items = catalog.items.concat(web.items);
-    const issues = [...catalog.issues, ...web.issues];
-    const total = catalog.total + web.total;
-    return { ...catalog, items, issues, total, status: searchStatus(items, issues, total),
-      failed: [...new Set([...catalog.failed, ...web.failed])] };
+    if (characterQuery(query, filters?.animeOnly ? 'anime' : genre)) {
+      return await aiSearch.search({ prompt: query, context: { ...filters, genre }, access, signal, timeoutMs: 12000,
+        fetchFn: (url, options) => sender.session.fetch(url, options) });
+    }
+    return await providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal });
   } catch (error) {
     if (controller.signal.aborted) return { canceled: true, items: [], failed: [], issues: [] };
     throw error;
@@ -850,11 +862,14 @@ ipcMain.handle('backup:export', (_event, framings) => transferBackup(async () =>
   if (chosen.canceled) return { ok: false, canceled: true };
   return { ok: true, count: await backup.exportTo(chosen.filePath, framings) };
 }));
-ipcMain.handle('backup:import', () => transferBackup(async () => {
-  const chosen = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: backupFilters });
+ipcMain.handle('backup:import', (_event, kind, framings) => transferBackup(async () => {
+  const options = kind === 'legacy' ? { properties: ['openDirectory'] } : { properties: ['openFile'], filters: backupFilters };
+  const chosen = await dialog.showOpenDialog(win, options);
   if (chosen.canceled) return { ok: false, canceled: true };
-  return { ok: true, ...await backup.importFrom(chosen.filePaths[0]) };
+  return { ok: true, ...await backup.preview(chosen.filePaths[0], kind, framings) };
 }));
+ipcMain.handle('backup:confirm', (_event, token) => transferBackup(async () => ({ ok: true, ...await backup.confirm(token) })));
+ipcMain.handle('backup:cancel', (_event, token) => backup.cancel(token));
 
 async function saveImage(item, framing) {
   try {

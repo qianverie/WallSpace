@@ -204,11 +204,11 @@ test('ordinary character search shares cancellation, deadlines and cooldowns wit
       './core/ai-search': { search: opts => require('../core/ai-search').search({ ...opts, cooldown }) }
     },
     fetch: async (url, opts) => {
-      if (new URL(url).hostname === 'image.baidu.com') {
+      if (new URL(url).hostname === 'safebooru.org') {
         limited++;
         return new Response('', { status: 429, headers: { 'retry-after': '180' } });
       }
-      if (new URL(url).hostname === 'www.bing.com') { signals.push(opts.signal); return slow.promise; }
+      if (new URL(url).hostname === 'konachan.net') { signals.push(opts.signal); return slow.promise; }
       return Response.json({});
     }
   });
@@ -221,7 +221,7 @@ test('ordinary character search shares cancellation, deadlines and cooldowns wit
   t.mock.timers.tick(12000);
   const result = await next;
   assert.equal(result.status, 'timeout');
-  assert.deepEqual(result.items, [ready]);
+  assert.deepEqual(result.items, []);
   assert.ok(result.issues.some(e => e.code === 'COOLDOWN' && Number.isFinite(e.retryAt)));
   assert.ok(result.issues.some(e => e.code === 'TIMEOUT'));
   assert.equal(limited, 1);
@@ -794,13 +794,16 @@ test('portable favorites, framings and a dual-display profile survive import, re
   const framings = [[item.id, { x: 0.12, y: -0.2, zoom: 1.5 }]];
   const exported = await exporting.exportBackup(framings);
   assert.equal(exported.ok, true, exported.error);
-  assert.deepEqual(exported.count, { favorites: 1, framings: 1, profiles: 1 });
+  assert.deepEqual(exported.count, { favorites: 1, history: 0, framings: 1, profiles: 1 });
   fs.unlinkSync(source);
 
   const monitors = screens('NEW-LEFT', 'NEW-PRIMARY').reverse();
   const engine = fakeDesktop(monitors);
   const target = path.join(dir, 'importer');
-  const imported = await openApp(target, engine, backupFile).importBackup();
+  const importer = openApp(target, engine, backupFile);
+  const preview = await importer.importBackup();
+  assert.equal((await importer.bootstrap()).favorites.length, 0);
+  const imported = await importer.confirmBackup(preview.token);
   assert.equal(imported.ok, true, imported.error);
   assert.equal(imported.unmatched, 0);
   assert.deepEqual(imported.framings, framings);
@@ -814,6 +817,23 @@ test('portable favorites, framings and a dual-display profile survive import, re
   const restored = await reopened.restoreDesktopProfile();
   assert.equal(restored.ok, true, restored.error);
   assert.deepEqual(engine.batches, [[{ id: 'NEW-LEFT', wallpaper: favorite.localPath }]]);
+});
+
+test('manual cache clear retains a remote original referenced only by history', async t => {
+  const dir = tempDir(t), cache = path.join(dir, 'cache');
+  const url = 'https://example.org/library-history.png';
+  const store = new Store(path.join(dir, 'data'));
+  store.pushHistory({ id: 'old', source: 'commons', title: 'old', fullUrl: url });
+  store.pushHistory({ id: 'current', source: 'commons', title: 'current', fullUrl: url + '?2' });
+  fs.mkdirSync(cache, { recursive: true });
+  const digest = require('node:crypto').createHash('sha1').update(url).digest('hex').slice(0, 18);
+  const file = path.join(cache, digest + '.png');
+  fs.writeFileSync(file, png);
+  fs.writeFileSync(path.join(cache, 'unused.png'), png);
+  const api = openApp(dir, fakeDesktop(screens('left', 'primary')));
+  assert.equal((await api.cacheClear()).ok, true);
+  assert.deepEqual(fs.readFileSync(file), png);
+  assert.ok(!fs.existsSync(path.join(cache, 'unused.png')));
 });
 
 test('detail export and apply carry the displayed physical crop through preload and main', async t => {
