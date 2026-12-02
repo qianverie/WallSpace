@@ -440,7 +440,9 @@ async function wallhavenTags(item, access, signal, expectedCategory, withFields 
       { ...wallhavenRequest(access), signal, timeout: expectedCategory === 'anime' ? 4000 : 2200 });
     signal?.throwIfAborted();
     if (data?.id !== id || access.mask[ratings.indexOf(data.purity)] !== '1') return withFields ? null : [];
-    detail = { ...wallhavenFields(data, 'wallhaven-detail'), scope: wallhavenScope(access) };
+    detail = { ...wallhavenFields(data, 'wallhaven-detail'), scope: wallhavenScope(access),
+      fullUrl: /^https:\/\/w\.wallhaven\.cc\/full\//.test(data.path) ? data.path : '',
+      thumbUrl: [data.thumbs?.original, data.thumbs?.small].find(url => /^https:\/\/th\.wallhaven\.cc\//.test(url)) || '' };
     if (wallhavenTagCache.size >= 256) wallhavenTagCache.delete(wallhavenTagCache.keys().next().value);
     wallhavenTagCache.set(key, detail);
   }
@@ -448,6 +450,18 @@ async function wallhavenTags(item, access, signal, expectedCategory, withFields 
   if (withFields && (item.purity && item.purity !== detail.purity ||
       item.evidence?.category && item.evidence.category !== detail.category)) return null;
   return withFields ? detail : detail.tags;
+}
+
+async function recoverWallhavenItem(id, access, signal) {
+  const evidence = await wallhavenTags({ id, source: 'wallhaven' }, access, signal, undefined, true);
+  if (signal.aborted || !evidence?.fullUrl || evidence.scope !== wallhavenScope(access) ||
+      id !== 'wallhaven:' + evidence.id || access.mask[ratings.indexOf(evidence.purity)] !== '1') return null;
+  return { id, source: 'wallhaven', sourceLabel: 'WALLHAVEN', purity: evidence.purity, evidence,
+    title: evidence.title || 'Wallhaven · ' + evidence.id, description: evidence.description,
+    tags: [evidence.category, ...evidence.tags.map(tag => tag.name)].filter(Boolean),
+    width: evidence.width, height: evidence.height, ratio: ratioOf(evidence.width, evidence.height),
+    fullUrl: evidence.fullUrl, originalUrl: evidence.fullUrl, thumbUrl: evidence.thumbUrl,
+    pageUrl: 'https://wallhaven.cc/w/' + evidence.id };
 }
 
 async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, recall = false, useQueryGenre = true, ratio, resolution, sort, signal, access = wallhavenAccess() } = {}) {
@@ -721,4 +735,4 @@ async function searchOnline(credentials, query, selectedSource = 'all', genre = 
 // Exported so the anime index can be warmed once, serially, into the local
 // cache; concurrent cold requests are what trip the TLS reset.
 module.exports = { loadAll, loadCached, searchOnline, ratioOf, TAG_CN, animeGithub, commonsCollection,
-  wallhavenPage, wallhavenTags, wallhavenAccess, wallhavenScope, wallhavenRequest, saveWallhavenIndex, wallhavenGenres: genreIds };
+  wallhavenPage, wallhavenTags, recoverWallhavenItem, wallhavenAccess, wallhavenScope, wallhavenRequest, saveWallhavenIndex, wallhavenGenres: genreIds };

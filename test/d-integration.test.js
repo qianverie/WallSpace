@@ -62,14 +62,40 @@ function fakeDesktop(monitors, size = { width: 1, height: 1 }) {
   return { run, batches, compositions, locks };
 }
 
-function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, windowEvents, screen = new EventEmitter() } = {}) {
+function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, transport = {}, windowEvents, screen = new EventEmitter() } = {}) {
   const handlers = new Map();
-  const listeners = new EventEmitter();
-  const sender = Object.assign(new EventEmitter(), {
-    id: 1, session: { fetch },
-    isDestroyed: () => false,
-    send: (channel, data) => listeners.emit(channel, {}, structuredClone(data))
-  });
+  const windows = new Map();
+  function connect(id) {
+    const listeners = new EventEmitter();
+    const sender = Object.assign(new EventEmitter(), {
+      id, session: { fetch }, isDestroyed: () => false,
+      send(channel, data) {
+        const deliver = () => listeners.emit(channel, {}, structuredClone(data));
+        if (transport.notify) transport.notify(channel, deliver);
+        else deliver();
+      }
+    });
+    const ipc = Object.assign(listeners, {
+      sendSync(channel, ...args) {
+        const event = { sender };
+        handlers.get(channel)(event, ...structuredClone(args));
+        return structuredClone(event.returnValue);
+      },
+      send(channel, ...args) {
+        const deliver = () => handlers.get(channel)({ sender }, ...structuredClone(args));
+        if (transport.send) transport.send(channel, deliver);
+        else deliver();
+      },
+      async invoke(channel, ...args) {
+        const payload = structuredClone(args);
+        onInvoke?.(channel, ...payload);
+        const deliver = () => handlers.get(channel)({ sender }, ...payload);
+        return structuredClone(await (transport.invoke ? transport.invoke(channel, deliver) : deliver()));
+      }
+    });
+    return { sender, ipc };
+  }
+  const { sender, ipc } = connect(1);
   let bridge;
   const electron = {
     // Main registers IPC before taking its single-instance lock. Stop before
@@ -79,14 +105,7 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, windowEve
     session: { defaultSession: { fetch } },
     contextBridge: { exposeInMainWorld(_name, value) { bridge = value; } },
     ipcMain: { on: (channel, fn) => handlers.set(channel, fn), handle: (channel, fn) => handlers.set(channel, fn) },
-    ipcRenderer: Object.assign(listeners, {
-      send: (channel, ...args) => handlers.get(channel)({ sender }, ...structuredClone(args)),
-      invoke: async (channel, ...args) => {
-        const payload = structuredClone(args);
-        onInvoke?.(channel, ...payload);
-        return structuredClone(await handlers.get(channel)({ sender }, ...payload));
-      }
-    }),
+    ipcRenderer: ipc,
     screen: Object.assign(screen, { getPrimaryDisplay: () => ({
       bounds: { x: 0, y: 0, width: 1920, height: 1080 },
       workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1
@@ -115,6 +134,8 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, windowEve
     };
     electron.globalShortcut = { register: (key, fn) => windowEvents.shortcuts.set(key, fn) };
   }
+  electron.BrowserWindow ||= class {};
+  electron.BrowserWindow.fromWebContents = contents => windows.get(contents);
   const doubles = {
     electron,
     './renderer/search': require('../renderer/search'),
@@ -142,6 +163,14 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, windowEve
       load, root, fakeProcess, { isDestroyed: () => false, webContents: sender }
     );
   }
+  windows.set(sender, windowEvents?.window || { isVisible: () => true });
+  if (windowEvents) windowEvents.peer = () => {
+    const peer = connect(windows.size + 1);
+    windows.set(peer.sender, { isVisible: () => true });
+    const boundary = { ...electron, ipcRenderer: peer.ipc };
+    compileFunction(fs.readFileSync(path.join(root, 'preload.js'), 'utf8'), ['require'])(() => boundary);
+    return bridge;
+  };
   return bridge;
 }
 
@@ -297,7 +326,7 @@ for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pendin
       } }
     } });
     const h = harness({ on: api.on, setWallhaven: api.setWallhaven, startSources: api.startSources,
-      cancelSimilar: api.cancelSimilar, findSimilar(...args) {
+      beginSimilar: api.beginSimilar, similarCurrent: api.similarCurrent, cancelSimilar: api.cancelSimilar, findSimilar(...args) {
         const reply = api.findSimilar(...args);
         replies.push(reply);
         return reply;
@@ -1341,7 +1370,7 @@ test('the production similar IPC returns independently verified directed hits th
         title: 'Hatsune Miku', tags: [{ id: 3, name: 'Hatsune Miku', category: 'Characters' }] }
     }
   } });
-  const h = harness({ findSimilar: api.findSimilar, cancelSimilar: api.cancelSimilar });
+  const h = harness({ findSimilar: api.findSimilar, beginSimilar: api.beginSimilar, similarCurrent: api.similarCurrent, cancelSimilar: api.cancelSimilar });
   h.open('seed');
   h.state.current = row('seed', ['anime']);
   h.state.animeOnly = true;
@@ -1407,7 +1436,7 @@ for (const hide of ['close to tray', 'global shortcut']) {
     const api = openApp(tempDir(t), {}, null, { windowEvents: events, modules: {
       './core/fetch': require('../core/fetch'), './core/providers': providers, './core/similar': require('../core/similar')
     } });
-    const h = harness({ on: api.on, findSimilar: api.findSimilar, cancelSimilar: api.cancelSimilar });
+    const h = harness({ on: api.on, findSimilar: api.findSimilar, beginSimilar: api.beginSimilar, similarCurrent: api.similarCurrent, cancelSimilar: api.cancelSimilar });
     const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
     dialog.showModal = () => { dialog.open = true; };
     dialog.close = () => { dialog.open = false; };
@@ -1452,7 +1481,7 @@ test('a similar reply already returned by IPC cannot repaint after hiding and re
   } });
   const arrived = Promise.withResolvers(), release = Promise.withResolvers();
   let calls = 0;
-  const h = harness({ on: api.on, cancelSimilar: api.cancelSimilar, async findSimilar(...args) {
+  const h = harness({ on: api.on, beginSimilar: api.beginSimilar, similarCurrent: api.similarCurrent, cancelSimilar: api.cancelSimilar, async findSimilar(...args) {
     const rows = await api.findSimilar(...args);
     if (++calls === 1) { arrived.resolve(rows); await release.promise; }
     return rows;
@@ -1502,4 +1531,131 @@ test('changing the key during a thumbnail fetch leaves the shared origin availab
   await released.promise;
   assert.deepEqual((await find()).map(row => row.item.id), ['current']);
   assert.equal(signals.length, 2);
+});
+
+test('late hide, find, completion and cancel stay with the originating window ticket', async t => {
+  const events = { shortcuts: new Map() }, delayed = {}, reads = [];
+  const api = openApp(tempDir(t), {}, null, { windowEvents: events, transport: {
+    notify(channel, deliver) { if (channel === 'similar:hidden') delayed.hide = deliver; else deliver(); },
+    invoke(channel, deliver) {
+      if (channel === 'similar:find' && delayed.queue) {
+        delayed.queue = false;
+        const gate = Promise.withResolvers();
+        delayed.invoke = () => gate.resolve(deliver());
+        return gate.promise;
+      }
+      return deliver();
+    },
+    send(channel, deliver) { if (channel === 'similar:cancel') delayed.cancel = deliver; else deliver(); }
+  }, modules: {
+    './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
+    './core/similar': { ...require('../core/similar'), findSimilar(opts) {
+      const gate = Promise.withResolvers();
+      reads.push({ ...gate, ...opts });
+      return gate.promise;
+    } }
+  } });
+  const peer = events.peer();
+  const elsewhere = peer.findSimilar({ id: 'peer' }, [], {});
+  const h = harness({ ...api, bootstrap: () => new Promise(() => {}) });
+  h.open('seed');
+  const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; dialog.fire('close'); };
+  const first = h.run('openSimilar()');
+  const old = h.run('similarTicket');
+  dialog.close();
+  delayed.queue = true;
+  const queued = h.run('openSimilar()');
+  const queuedTicket = h.run('similarTicket');
+  await api.hide();
+  assert.ok(reads[1].signal.aborted);
+  assert.equal(api.beginSimilar(), null);
+  assert.deepEqual(await api.findSimilar({ id: 'hidden' }, [], {}, queuedTicket), []);
+  events.shortcuts.get('CommandOrControl+Alt+W')();
+  const fresh = h.run('openSimilar()'); // The old hide notification is still queued.
+  const next = h.run('similarTicket');
+  assert.ok(next.generation > old.generation && next.requestId > queuedTicket.requestId);
+  delayed.hide();
+  delayed.cancel();
+  delayed.invoke();
+  const result = title => [{ item: { id: title, title, medium: 'photo' }, shared: [] }];
+  reads[1].resolve(result('old'));
+  await Promise.all([first, queued]);
+  assert.ok(dialog.open);
+  assert.equal(grid.children.length, 0);
+  assert.equal(reads.length, 3);
+  assert.ok(!reads[0].signal.aborted && !reads[2].signal.aborted);
+  reads[0].resolve(result('peer'));
+  reads[2].resolve(result('new'));
+  assert.equal((await elsewhere)[0].item.title, 'peer');
+  await fresh;
+  assert.deepEqual(grid.children.map(button => button.children[1].textContent), ['new']);
+});
+
+test('unscoped saved IDs recover references and candidates only from current authorized details', async t => {
+  const dir = tempDir(t);
+  const store = new Store(path.join(dir, 'data'));
+  store.setWallhaven('100', 'current-key');
+  const legacy = id => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw',
+    title: 'obsolete-title', tags: ['Hatsune Miku'], fullUrl: 'https://old.invalid/old-key' });
+  for (const id of ['ok', 'empty', 'denied', 'wrong']) {
+    store.toggleFavorite(legacy(id));
+    store.pushHistory(legacy(id));
+  }
+  const calls = [];
+  const providers = isolatedProviders(async (url, options) => {
+    assert.equal(options.headers['X-API-Key'], 'current-key');
+    assert.ok(url.startsWith('https://wallhaven.cc/api/v1/'));
+    if (url.includes('/search?')) return { data: [] };
+    const id = url.split('/').pop();
+    calls.push(id);
+    return { data: { ...wallImage(id === 'wrong' ? 'other' : id, id === 'empty' ? [] : ['Hatsune Miku']),
+      purity: id === 'denied' ? 'nsfw' : 'sfw' } };
+  });
+  const api = openApp(dir, {}, null, { modules: { './core/fetch': require('../core/fetch'),
+    './core/providers': providers, './core/similar': require('../core/similar') } });
+  const local = { id: 'seed', tags: ['Hatsune Miku'] };
+  const [hit, ...others] = await api.findSimilar(local, [], {});
+  assert.equal(others.length, 0);
+  assert.equal(hit.item.id, 'wallhaven:ok');
+  assert.equal(hit.item.evidence.scope, accessScope('100', 'current-key'));
+  assert.equal(hit.item.fullUrl, wallImage('ok').path);
+  assert.ok(hit.item.title !== 'obsolete-title');
+  assert.deepEqual(calls.sort(), ['denied', 'empty', 'ok', 'wrong']);
+  assert.deepEqual((await api.findSimilar(legacy('ok'), [local], {})).map(r => r.item.id), ['seed']);
+  for (const id of ['empty', 'denied', 'wrong']) assert.deepEqual(await api.findSimilar(legacy(id), [local], {}), []);
+});
+
+test('legacy recovery shares six candidate reads and stops pending recovery on key revocation', async t => {
+  const dir = tempDir(t), store = new Store(path.join(dir, 'data'));
+  store.setWallhaven('100', 'first-key');
+  for (let i = 0; i < 12; i++) store.pushHistory({ id: 'wallhaven:saved' + i, source: 'wallhaven', tags: ['old'] });
+  const calls = [], pending = Promise.withResolvers(), started = Promise.withResolvers();
+  let hold = false;
+  const providers = isolatedProviders(async (url, { headers, signal }) => {
+    if (url.includes('/search?')) return { data: [wallImage('directed', ['Hatsune Miku'])] };
+    const id = url.split('/').pop();
+    calls.push({ id, key: headers['X-API-Key'], signal });
+    if (hold) { started.resolve(); await pending.promise; }
+    return { data: wallImage(id, ['Hatsune Miku']) };
+  });
+  const api = openApp(dir, {}, null, { modules: { './core/fetch': require('../core/fetch'),
+    './core/providers': providers, './core/similar': require('../core/similar') } });
+  const run = () => api.findSimilar({ id: 'seed', tags: ['Hatsune Miku'] }, [], {});
+  assert.equal((await run()).length, 6);
+  assert.equal(new Set(calls.map(c => c.id)).size, 6);
+  assert.equal(calls.length, 6);
+  await api.setWallhaven('100', 'next-key');
+  hold = true;
+  const old = run();
+  await started.promise;
+  await api.setWallhaven('100', 'last-key');
+  const blocked = calls.slice(6);
+  assert.equal(blocked.length, 2);
+  assert.ok(blocked.every(c => c.key === 'next-key' && c.signal.aborted));
+  pending.resolve();
+  assert.deepEqual(await old, []);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 8);
 });

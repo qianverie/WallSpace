@@ -11,8 +11,11 @@ contextBridge.exposeInMainWorld('wsp', {
   startSources: (onlyWallhaven = false) => ipcRenderer.send('sources:start', onlyWallhaven),
   readStartupPaper: () => ipcRenderer.invoke('wallpaper:startupPaper'),
   refreshSources: () => ipcRenderer.invoke('sources:refresh'),
-  findSimilar: (reference, extra, filters) => ipcRenderer.invoke('similar:find', { reference, extra, filters }),
-  cancelSimilar: () => ipcRenderer.send('similar:cancel'),
+  beginSimilar: () => ipcRenderer.sendSync('similar:begin'),
+  similarCurrent: ticket => ipcRenderer.sendSync('similar:current', ticket),
+  findSimilar: (reference, extra, filters, ticket = ipcRenderer.sendSync('similar:begin')) =>
+    ipcRenderer.invoke('similar:find', { reference, extra, filters, ticket }),
+  cancelSimilar: ticket => ipcRenderer.send('similar:cancel', ticket),
   searchSources: (query, genre, filters) => ipcRenderer.invoke('sources:search', { query, genre, filters }),
   aiSearch: (id, prompt, context) => ipcRenderer.invoke('ai:search', { id, prompt, context }),
   aiCancel: id => ipcRenderer.send('ai:cancel', id),

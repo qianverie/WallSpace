@@ -1836,12 +1836,13 @@ function detailMetadata(item) {
 
 let previewSequence = null;
 let similarRequest = 0;
+let similarTicket = null;
 let wallhavenAccessRevision = 0;
 
 function openSimilar() {
   const dialog = $('#similar-dialog');
-  if (!S.current || dialog.open) return;
-  dialog.showModal();
+  if (!S.current || dialog.open && api.similarCurrent(similarTicket)) return;
+  if (!dialog.open) dialog.showModal();
   return refreshSimilar();
 }
 
@@ -1851,11 +1852,14 @@ async function refreshSimilar(extra = previewSequence || S.filtered) {
   const grid = $('#similar-grid');
   const status = $('#similar-status');
   const request = ++similarRequest;
+  const ticket = similarTicket = api.beginSimilar();
   grid.replaceChildren();
+  if (!ticket) { dialog.close(); return; }
+  const current = () => request === similarRequest && dialog.open && api.similarCurrent(ticket);
   status.textContent = t('similarLoading');
   try {
-    const found = await api.findSimilar(reference, extra, onlineFilters());
-    if (request !== similarRequest || !dialog.open) return;
+    const found = await api.findSimilar(reference, extra, onlineFilters(), ticket);
+    if (!current()) return;
     status.textContent = found.length ? '' : t('similarEmpty');
     const sequence = found.map(row => row.item);
     for (const {item, shared = [], entity, themes = []} of found) {
@@ -1875,14 +1879,14 @@ async function refreshSimilar(extra = previewSequence || S.filtered) {
       button.title = reason.textContent;
       button.append(img, title, reason);
       button.addEventListener('click', () => {
-        if (request !== similarRequest || !dialog.open) return;
+        if (!current()) return;
         dialog.close();
         openDetail(item, cardsById.get(item.id), 0, sequence);
       });
       grid.appendChild(button);
     }
   } catch {
-    if (request === similarRequest && dialog.open) status.textContent = t('searchUnavailable');
+    if (current()) status.textContent = t('searchUnavailable');
   }
 }
 
@@ -2876,7 +2880,8 @@ function bind() {
   $('#similar-dialog').addEventListener('close', () => {
     if ($('#similar-dialog').open) return;
     similarRequest++;
-    api.cancelSimilar();
+    api.cancelSimilar(similarTicket);
+    similarTicket = null;
     $('#similar-grid').replaceChildren();
   });
   $('#sort-control').addEventListener('click', event => {
@@ -3215,7 +3220,10 @@ function bindApiEvents() {
     if (applyingPreview && applyingPreview === S.previewImage && key) $('#receipt').textContent = t(key);
   });
   api.on('wallhaven:updated', updateWallhavenIndex);
-  api.on('similar:hidden', () => {
+  api.on('similar:hidden', revoked => {
+    if (!similarTicket || revoked.generation !== similarTicket.generation ||
+        revoked.requestId !== similarTicket.requestId) return;
+    similarTicket = null;
     similarRequest++;
     $('#similar-grid').replaceChildren();
     const dialog = $('#similar-dialog');

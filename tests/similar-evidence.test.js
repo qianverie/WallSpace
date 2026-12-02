@@ -154,7 +154,8 @@ test('measured flat thumbnails exclude a palette-only admission while missing th
 
 for (const stop of ['cancel', 'thumbnail timeout']) {
   test(stop + ' releases a late thumbnail 429 without cooling the next request', async t => {
-    const limit = new AbortController(), job = new AbortController();
+    let limit = new AbortController();
+    const job = new AbortController();
     t.mock.method(AbortSignal, 'timeout', () => limit.signal);
     const origin = 'https://' + stop.replaceAll(' ', '-') + '.test';
     const reference = { id: 'ref', tags: ['Hatsune Miku'], thumbUrl: origin + '/ref' };
@@ -173,7 +174,7 @@ for (const stop of ['cancel', 'thumbnail timeout']) {
     late.resolve(limited());
     await first;
     assert.equal(releases, 1);
-    t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
+    limit = new AbortController();
     const scope = 'A';
     const before = Date.now();
     await find(new AbortController().signal, scope);
@@ -185,3 +186,72 @@ for (const stop of ['cancel', 'thumbnail timeout']) {
     assert.equal(requests, 2);
   });
 }
+
+test('thumbnail budget rejects the 29th palette-only hit and retains an unmeasured 56-point series', async t => {
+  thumbnailDecoder(t);
+  const series = { name: 'City Almanac', category: 'Series' };
+  const item = (id, tags) => ({ ...photo, title: 'City architecture', id, tags,
+    colors: ['#aa3344'], thumbUrl: 'https://budget.test/' + id });
+  const reference = item('ref', ['brutalism', series]);
+  const rows = Array.from({length: 29}, (_, i) => item(String(i + 1), ['brutalism']));
+  const strong = { ...item('series', [series]), colors: [] };
+  const calls = [];
+  const run = (pool, scope) => findSimilar({ reference, searchPage: async () => pool, scope,
+    allowed: () => true, signal: new AbortController().signal, fetch: async url => {
+      calls.push(url);
+      return new Response(url === reference.thumbUrl ? pattern(false) : Buffer.alloc(256, 128));
+    } });
+  assert.equal(score(reference, rows[28]).score, 56);
+  assert.equal(score(reference, rows[28], { lowTexture: true }).score, 50);
+  assert.deepEqual(await run(rows, '29 candidates'), []);
+  assert.equal(calls.length, 29);
+  assert.ok(!calls.includes(rows[28].thumbUrl));
+  calls.length = 0;
+  const results = await run([...rows, strong], 'series control');
+  assert.deepEqual(results.map(hit => [hit.item.id, hit.score, hit.dimensions.V]), [['series', 56, 0]]);
+  assert.equal(calls.length, 29);
+  assert.ok(!calls.includes(rows[28].thumbUrl) && !calls.includes(strong.thumbUrl));
+  await run([...rows, strong], 'series control');
+  assert.equal(calls.length, 31); // All previously decoded signatures were reused.
+});
+
+test('a missing reference thumbnail still measures flat candidates and preserves confirmed missing controls', async t => {
+  thumbnailDecoder(t);
+  const item = { ...photo, title: 'City architecture', colors: ['#aa3344'], tags: ['brutalism'] };
+  const rows = await findSimilar({ reference: { ...item, id: 'ref' },
+    searchPage: async () => ['flat', '404', '503', 'missing'].map(id =>
+      ({ ...item, id, thumbUrl: id === 'missing' ? '' : 'https://missing.test/' + id })),
+    allowed: () => true, signal: new AbortController().signal, fetch: async url => url.endsWith('/flat') ?
+      new Response(Buffer.alloc(256, 128)) : new Response(null, { status: Number(url.split('/').pop()) }) });
+  assert.deepEqual(rows.map(hit => [hit.item.id, hit.score]), [['404', 56], ['missing', 56]]);
+});
+
+test('original URL bridges merge both components before IDF and exclude all reference aliases in either order', async () => {
+  const item = (id, url, tags) => ({ ...photo, id, tags, title: 'City architecture',
+    fullUrl: 'https://preview/' + id + '/' + url, originalUrl: 'https://original/' + url });
+  const tags = ['Hatsune Miku', 'brutalism'];
+  const ref = item('ref', 'self', tags);
+  const a = item('A', 'one', tags), b = item('B', 'two', tags), bridge = item('A', 'two', []);
+  for (const [native, catalog, directed] of [[a, b, bridge], [b, a, bridge], [bridge, b, a]]) {
+    const rows = await findSimilar({ reference: ref, related: [native], catalog: [catalog,
+      item('other', 'three', tags), item('copy', 'four', tags)], searchPage: async () => [
+        directed, item('copy', 'self', []), item('different-preview', 'two', [])],
+      allowed: () => true, signal: new AbortController().signal });
+    assert.equal(rows.length, 2);
+    const hit = rows.find(row => row.item.id !== 'other');
+    assert.deepEqual(hit.recallSources.sort(), ['catalog', 'directed', 'native']);
+    assert.equal(hit.dimensions.L, 3);
+    assert.match(hit.item.originalUrl, /^https:\/\/original\/(one|two)$/);
+    assert.ok(Math.abs(hit.dimensions.T - 30 * (1 - Math.log(2) / Math.log(27))) < 1e-8);
+  }
+});
+
+test('original URL components remain separate across ratings and evidence scopes', async () => {
+  const row = (purity, scope) => ({ id: 'wallhaven:alias', source: 'wallhaven', purity,
+    evidence: { scope, tags: ['Hatsune Miku'] }, originalUrl: 'https://original/one' });
+  const rows = await findSimilar({ reference: { id: 'ref', tags: ['Hatsune Miku'] },
+    catalog: [row('sfw', 'first'), row('nsfw', 'first'), row('sfw', 'second')],
+    allowed: () => true, signal: new AbortController().signal });
+  assert.deepEqual(rows.map(r => [r.item.purity, r.item.evidence.scope]), [
+    ['sfw', 'first'], ['nsfw', 'first'], ['sfw', 'second']]);
+});

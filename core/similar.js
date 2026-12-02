@@ -9,7 +9,8 @@ const fingerprints = new Map();
 const commonTags = new Set(['general', 'anime', 'people', 'wallpaper', 'wallpapers', 'collection', 'local', 'art', 'artwork', 'illustration', 'digital art', 'anime girls', 'anime boys', 'women', 'men', 'sfw', '动漫', '二次元', '壁纸']);
 async function fingerprint(item, fetch, signal, scope) {
   const url = item.thumbUrl || '';
-  if (!url || signal.aborted) return null;
+  if (!url) return null;
+  if (signal.aborted) return undefined;
   const key = scope + '/' + url;
   if (fingerprints.has(key)) return fingerprints.get(key);
   try {
@@ -18,25 +19,29 @@ async function fingerprint(item, fetch, signal, scope) {
       const { nativeImage } = require('electron');
       img = await nativeImage.createThumbnailFromPath(item.localPath, { width: 64, height: 64 });
     } else {
-      if (!url.startsWith('https://')) return null;
+      if (!url.startsWith('https://')) return undefined;
       const origin = new URL(url).origin;
       sourceCooldown.check(origin);
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(2200)]);
       const response = await fetch(url, { signal: deadline, credentials: 'omit', referrerPolicy: 'no-referrer' });
       if (deadline.aborted) {
         await response.body?.cancel();
-        return null;
+        return undefined;
       }
       if (response.status === 429) {
         sourceCooldown.limited(origin, response.headers.get('retry-after'));
         await response.body?.cancel();
+        return undefined;
+      }
+      if (response.status === 404 || response.status === 410) {
+        await response.body?.cancel();
         return null;
       }
-      if (!response.body) return null;
+      if (!response.body) return undefined;
       const limit = 1024 * 1024;
       if (!response.ok || Number(response.headers.get('content-length')) > limit) {
         await response.body.cancel();
-        return null;
+        return undefined;
       }
       const reader = response.body.getReader();
       const chunks = [];
@@ -45,20 +50,20 @@ async function fingerprint(item, fetch, signal, scope) {
         const { value, done } = await reader.read();
         if (done) break;
         length += value.length;
-        if (length > limit) { await reader.cancel(); return null; }
+        if (length > limit) { await reader.cancel(); return undefined; }
         chunks.push(value);
       }
       deadline.throwIfAborted();
       img = require('electron').nativeImage.createFromBuffer(Buffer.concat(chunks, length));
     }
-    if (signal.aborted || img.isEmpty()) return null;
+    if (signal.aborted || img.isEmpty()) return undefined;
     const pixels = img.resize({ width: 8, height: 8, quality: 'best' }).toBitmap();
-    if (pixels.length !== 256) return null;
+    if (pixels.length !== 256) return undefined;
     if (fingerprints.size >= 384) fingerprints.delete(fingerprints.keys().next().value);
     const signature = describePixels(pixels);
     fingerprints.set(key, signature);
     return signature;
-  } catch { return null; }
+  } catch { return undefined; }
 }
 
 function describePixels(pixels) {
@@ -279,8 +284,45 @@ function withDetails(item, details) {
     width, height, ratio: ratioOf(width, height) || item.ratio };
 }
 
+// Index every alias of a component so a later row can join two existing components.
+function recallComponents() {
+  const aliases = new Map(), rows = new Set();
+  const verifiedIds = new Set();
+  function collect(item, source, nativeRank = 0) {
+    if (!item?.id) return;
+    const wall = item.source === 'wallhaven';
+    const id = wall ? item.id.toLowerCase() : item.id;
+    if (wall) verifiedIds.add(id);
+    const boundary = JSON.stringify([wall, item.purity || '', item.evidence?.scope || '']);
+    const original = item.originalUrl || item.fullUrl;
+    const keys = [boundary + '/id/' + id];
+    if (/^https:\/\//i.test(original)) keys.push(boundary + '/url/' + original);
+    const matches = [...new Set(keys.map(key => aliases.get(key)).filter(Boolean))];
+    const row = matches[0] || { item, keys: new Set(), sources: new Set(), nativeRank: 0 };
+    function mergeItem(other) {
+      row.item = withDetails(row.item, { width: other.width, height: other.height,
+        ...other.evidence, tags: itemTags(other) });
+      if (!row.item.originalUrl && other.originalUrl) row.item.originalUrl = other.originalUrl;
+    }
+    for (const donor of matches.slice(1)) {
+      mergeItem(donor.item);
+      for (const key of donor.keys) { row.keys.add(key); aliases.set(key, row); }
+      for (const origin of donor.sources) row.sources.add(origin);
+      if (donor.nativeRank) row.nativeRank = Math.min(row.nativeRank || Infinity, donor.nativeRank);
+      rows.delete(donor);
+    }
+    if (matches.length) mergeItem(item);
+    row.sources.add(source);
+    row.targeted = row.sources.has('directed');
+    if (nativeRank) row.nativeRank = Math.min(row.nativeRank || Infinity, nativeRank);
+    for (const key of keys) { row.keys.add(key); aliases.set(key, row); }
+    rows.add(row);
+  }
+  return { collect, verifiedIds, candidates: () => [...rows].filter(row => !row.sources.has('reference')) };
+}
+
 async function findSimilar({ reference, catalog = [], related = [], filters = {}, allowed, canRead = () => true,
-  scope = '', fetch, readTags, searchPage, nativeQuery, signal }) {
+  scope = '', fetch, readTags, searchPage, nativeQuery, signal, legacyIds = [], recover, recoveredReference }) {
   const search = async query => {
     if (!searchPage || signal.aborted) return [];
     try { return await searchPage(query); } catch { return []; }
@@ -289,43 +331,30 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
     if (!readTags || item.source !== 'wallhaven' || signal.aborted) return [];
     try { return await readTags(item); } catch { return []; }
   };
-  const [raw, native] = await Promise.all([detail(reference), nativeQuery ? search(nativeQuery) : related]);
+  const [raw, native] = await Promise.all([recoveredReference ? [] : detail(reference), nativeQuery ? search(nativeQuery) : related]);
   if (signal.aborted || raw === null) return [];
   const base = evidenceProfile(withDetails(reference, raw));
-  const records = new Map(), images = new Map();
-  const identityOf = item => item.source === 'wallhaven' ? item.id.toLowerCase() : item.id;
-  const referenceId = identityOf(reference);
-  function collect(item, nativeRank = 0, targeted = false) {
-    if (!item?.id || !canRead(item) || identityOf(item) === referenceId || (item.fullUrl && item.fullUrl === reference.fullUrl)) return;
-
-    // An exact HTTPS original can identify a cross-source copy. Keep Wallhaven
-    // identities inside their rating boundary when merging catalog evidence.
-    const identity = /^https:\/\//i.test(item.fullUrl) && (item.source === 'wallhaven' ? 'wh/' : '') + item.fullUrl;
-    const id = identityOf(item);
-    const row = records.get(id) || images.get(identity);
-    if (row) {
-      if (row.item.purity !== item.purity) return;
-      row.item = withDetails(row.item, { width: item.width, height: item.height, ...item.evidence, tags: itemTags(item) });
-      row.nativeRank ||= nativeRank;
-      row.targeted ||= targeted;
-      records.set(id, row);
-      if (identity) images.set(identity, row);
-    } else {
-      const entry = { item, nativeRank, targeted };
-      records.set(id, entry);
-      if (identity) images.set(identity, entry);
-    }
+  const pool = recallComponents();
+  pool.collect(reference, 'reference');
+  function collect(item, source, rank) {
+    if (item?.id && canRead(item)) pool.collect(item, source, rank);
   }
-  native.forEach((item, i) => collect(item, i + 1));
-  catalog.forEach(item => collect(item));
-  const rows = () => [...new Set(records.values())];
-  // Directed results are selected by the query itself. Estimate rarity on the independent pool.
-  const independent = rows();
+  native.forEach((item, i) => collect(item, 'native', i + 1));
+  catalog.forEach(item => collect(item, 'catalog'));
+  const independent = pool.candidates();
   const recallWeights = weightsFor(independent.map(row => evidenceProfile(row.item)));
   const pages = await Promise.all(recallQueries(base, recallWeights).map(search));
   if (signal.aborted) return [];
-  pages.forEach(page => page.forEach(item => collect(item, 0, true)));
-  const candidates = rows();
+  pages.forEach(page => page.forEach(item => collect(item, 'directed')));
+  const detailBudget = 6;
+  const directedSlots = Math.min(2, pool.candidates().filter(row => row.targeted && row.item.source === 'wallhaven').length);
+  const missing = [...new Set(legacyIds)].filter(id => !pool.verifiedIds.has(id)).slice(0, detailBudget - directedSlots);
+  await eachLimit(missing, 2, signal, async id => {
+    const item = await recover(id);
+    if (item) collect(item, 'catalog');
+  });
+  if (signal.aborted) return [];
+  const candidates = pool.candidates();
   for (const row of candidates) {
     row.profile = evidenceProfile(row.item);
     row.preliminary = scoreEvidence(base, row.profile, { nativeRank: row.nativeRank, weights: recallWeights });
@@ -333,7 +362,7 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
   candidates.sort((a,b) => b.preliminary.score - a.preliminary.score || Number(b.targeted) - Number(a.targeted));
   const remote = candidates.filter(row => row.item.source === 'wallhaven' && (row.nativeRank || row.targeted));
   // Reserve verification for independent directed hits even when the native page is full.
-  const verify = [...new Set([...remote.filter(row => row.targeted).slice(0, 2), ...remote])].slice(0, 6);
+  const verify = [...new Set([...remote.filter(row => row.targeted).slice(0, 2), ...remote])].slice(0, detailBudget - missing.length);
   await eachLimit(verify, 2, signal, async row => {
     const data = await detail(row.item);
     if (data === null) row.denied = true;
@@ -343,7 +372,8 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
     }
   });
   if (signal.aborted) return [];
-  const weights = weightsFor(independent.filter(row => !row.denied).map(row => row.profile));
+  const weights = weightsFor(candidates.filter(row => !row.denied &&
+    (row.sources.has('catalog') || row.sources.has('native'))).map(row => row.profile));
   const finalists = [];
   for (const row of candidates) {
     if (row.denied || filters.ratio && filters.ratio !== 'any' && row.item.ratio !== filters.ratio ||
@@ -356,18 +386,34 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
   finalists.sort((a,b) => b.result.score - a.result.score);
   const referenceThumb = finalists.length ? await fingerprint(reference, fetch, signal, scope) : null;
   const thumbnails = new Map();
-  if (referenceThumb?.lowTexture) {
-    for (const f of finalists) f.result = scoreEvidence(base, f.profile, { ...f.row, weights, lowTexture: true });
-  } else if (referenceThumb) await eachLimit(finalists.slice(0, 28), 4, signal, async finalist => {
-    const item = finalist.row.item;
-    if (!thumbnails.has(item.thumbUrl)) thumbnails.set(item.thumbUrl, fingerprint(item, fetch, signal, scope));
-    const other = await thumbnails.get(item.thumbUrl);
+  if (!referenceThumb?.lowTexture) {
+    const pending = [];
+    for (const { row: { item } } of finalists) {
+      const url = item.thumbUrl;
+      if (!url || thumbnails.has(url)) continue;
+      const cached = fingerprints.get(scope + '/' + url);
+      if (cached) thumbnails.set(url, cached);
+      else if (pending.length < 28) {
+        thumbnails.set(url, null);
+        pending.push(item);
+      }
+    }
+    await eachLimit(pending, 4, signal, async item => {
+      thumbnails.set(item.thumbUrl, await fingerprint(item, fetch, signal, scope));
+    });
+  }
+  for (const finalist of finalists) {
+    const url = finalist.row.item.thumbUrl;
+    // null means confirmed absent, undefined means texture is unknown.
+    const other = url ? thumbnails.get(url) : null;
+    const unmeasured = referenceThumb === undefined || other === undefined;
     finalist.result = scoreEvidence(base, finalist.profile, { ...finalist.row, weights,
-      lowTexture: other?.lowTexture, layout: compareLayout(referenceThumb, other) });
-  });
+      lowTexture: referenceThumb?.lowTexture || other?.lowTexture || unmeasured,
+      layout: compareLayout(referenceThumb, other) });
+  }
   if (signal.aborted) return [];
   return finalists.filter(f => f.result.accepted).sort((a,b) => b.result.score - a.result.score ||
-    a.row.item.id.localeCompare(b.row.item.id)).slice(0,18).map(f => ({ item: f.row.item, ...f.result }));
+    a.row.item.id.localeCompare(b.row.item.id)).slice(0,18).map(f => ({ item: f.row.item, recallSources: [...f.row.sources], ...f.result }));
 }
 
 module.exports = { findSimilar, visualMatch, evidenceProfile, scoreEvidence, recallQueries };

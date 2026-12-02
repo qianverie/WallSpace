@@ -182,6 +182,10 @@ function createWindow() {
     controller.start();
     window.focus();
   });
+  window.on('hide', () => {
+    if (!window.isVisible()) revokeSimilarWindow(window);
+  });
+  window.on('show', () => { similarState(window.webContents).hidden = false; });
   window.on('close', e => {
     controller.saveNormal();
     if (!app.isQuitting) { e.preventDefault(); hideWindow(window); }
@@ -215,9 +219,20 @@ function toggleWindowMode() {
   return setWindowMode(current === 'window' ? 'immersive' : 'window');
 }
 
+function revokeSimilarWindow(window) {
+  const sender = window.webContents;
+  const state = similarState(sender);
+  if (state.hidden) return;
+  state.hidden = true;
+  const revoked = state.ticket;
+  state.generation++;
+  state.ticket = null;
+  similarJobs.get(sender.id)?.abort();
+  if (revoked) sender.send('similar:hidden', revoked);
+}
+
 function hideWindow(window) {
-  similarJobs.get(window.webContents.id)?.abort();
-  window.webContents.send('similar:hidden');
+  revokeSimilarWindow(window);
   window.hide();
 }
 
@@ -737,8 +752,37 @@ ipcMain.on('sources:start', ({ sender }, onlyWallhaven) => {
 ipcMain.handle('wallpaper:startupPaper', () => loadStartupPaper());
 
 const similarJobs = new Map();
-ipcMain.on('similar:cancel', ({ sender }) => similarJobs.get(sender.id)?.abort());
-ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filters = {} }) => {
+const similarWindows = new WeakMap();
+function similarState(sender) {
+  if (!similarWindows.has(sender)) similarWindows.set(sender, { generation: 0, sequence: 0, ticket: null, hidden: false });
+  return similarWindows.get(sender);
+}
+function similarVisible(sender) {
+  return Boolean(BrowserWindow.fromWebContents(sender)?.isVisible());
+}
+function currentTicket(sender, ticket) {
+  const active = similarState(sender).ticket;
+  return Boolean(active && ticket && active.generation === ticket.generation &&
+    active.requestId === ticket.requestId && active.revision === wallhavenAccessRevision);
+}
+ipcMain.on('similar:begin', event => {
+  const state = similarState(event.sender);
+  if (!similarVisible(event.sender)) { event.returnValue = null; return; }
+  state.hidden = false;
+  similarJobs.get(event.sender.id)?.abort();
+  state.ticket = { generation: state.generation, requestId: ++state.sequence, revision: wallhavenAccessRevision };
+  event.returnValue = state.ticket;
+});
+ipcMain.on('similar:current', (event, ticket) => {
+  event.returnValue = currentTicket(event.sender, ticket) && similarVisible(event.sender);
+});
+ipcMain.on('similar:cancel', ({ sender }, ticket) => {
+  if (!currentTicket(sender, ticket)) return;
+  similarState(sender).ticket = null;
+  similarJobs.get(sender.id)?.abort();
+});
+ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filters = {}, ticket }) => {
+  if (!currentTicket(sender, ticket) || !similarVisible(sender)) return [];
   similarJobs.get(sender.id)?.abort();
   const job = new AbortController();
   const id = sender.id;
@@ -750,9 +794,27 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
   try {
     const access = currentWallhavenAccess();
     const scope = providers.wallhavenScope(access);
-    const allowed = item => item.source !== 'wallhaven' ||
-      item.evidence?.scope === scope && access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity)] === '1';
-    if (!allowed(reference)) return [];
+    const current = () => !signal.aborted && currentTicket(sender, ticket) && similarVisible(sender) &&
+      similarJobs.get(id) === job && revision === wallhavenAccessRevision &&
+      scope === providers.wallhavenScope(currentWallhavenAccess());
+    const allowed = item => current() && (item.source !== 'wallhaven' ||
+      item.evidence?.scope === scope && access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity)] === '1');
+    const saved = [...store.state.favorites, ...store.state.history];
+    const legacyIds = new Set(saved.filter(item => item.source === 'wallhaven' && !item.evidence?.scope &&
+      /^wallhaven:[a-z0-9]+$/.test(item.id)).map(item => item.id));
+    const recover = async id => {
+      if (!current() || access.mask === '000') return null;
+      const item = await providers.recoverWallhavenItem(id, access, signal).catch(() => null);
+      return item && item.id === id && allowed(item) ? item : null;
+    };
+    let recoveredReference = false;
+    if (!allowed(reference)) {
+      if (reference.source !== 'wallhaven' || reference.evidence?.scope || !legacyIds.has(reference.id)) return [];
+      const indexed = items.find(item => item.id === reference.id && item.source === 'wallhaven' && allowed(item));
+      reference = indexed || await within(recover(reference.id), signal);
+      if (!reference || !current()) return [];
+      recoveredReference = !indexed;
+    }
     const allowedCandidate = item => allowed(item) && matchesAnimeStyle(item, filters.animeOnly, filters.genre) &&
       matchesGenre(item, filters.genre || 'all');
     const wh = reference.source === 'wallhaven' && /^wallhaven:([a-z0-9]+)$/.exec(reference.id);
@@ -763,13 +825,12 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
     };
     const { findSimilar, evidenceProfile } = require('./core/similar');
     const found = await within(findSimilar({ reference, filters, allowed: allowedCandidate, signal,
-      canRead: allowed, scope,
+      canRead: allowed, scope, legacyIds, recover, recoveredReference,
       nativeQuery: wh && 'like:' + wh[1], searchPage: access.mask !== '000' ? searchPage : null,
       fetch: (url, options) => sender.session.fetch(url, options),
       readTags: item => providers.wallhavenTags(item, access, signal, undefined, true),
       catalog: [...extra, ...store.state.favorites, ...items, ...store.state.history] }), signal);
-    if (signal.aborted || revision !== wallhavenAccessRevision || similarJobs.get(id) !== job ||
-      scope !== providers.wallhavenScope(currentWallhavenAccess())) return [];
+    if (!current()) return [];
     return found.filter(row => allowedCandidate(evidenceProfile(row.item).clean));
   } catch (error) {
     if (signal.aborted) return [];
@@ -1059,7 +1120,11 @@ ipcMain.on('window:dragMove', () => {
 });
 ipcMain.on('window:dragEnd', () => { dragOrigin = null; });
 
-ipcMain.handle('window:hide', () => { if (win) hideWindow(win); return true; });
+ipcMain.handle('window:hide', ({ sender }) => {
+  const window = BrowserWindow.fromWebContents(sender);
+  if (window) hideWindow(window);
+  return true;
+});
 ipcMain.handle('window:fullscreen', toggleWindowMode);
 ipcMain.handle('window:quit', () => { app.isQuitting = true; app.quit(); return true; });
 
