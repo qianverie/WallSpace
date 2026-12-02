@@ -110,6 +110,22 @@ function thumbnailDecoder(t) {
   });
 }
 
+test('six legacy IDs leave a detail slot for the first native character hit', async () => {
+  const ref = { id: 'seed', tags: ['Hatsune Miku'] };
+  const hero = { id: 'wallhaven:hero', source: 'wallhaven', evidence: { tags: [] } };
+  const calls = [];
+  const result = await findSimilar({ reference: ref, nativeQuery: 'like:seed',
+    searchPage: async query => query === 'like:seed' ? [hero] : [],
+    legacyIds: [...Array.from({ length: 6 }, (_, i) => 'wallhaven:old' + i), hero.id],
+    readTags: async row => { calls.push(row.id); return [{ name: 'Hatsune Miku', category: 'Characters' }]; },
+    recover: async id => { calls.push(id); return null; },
+    allowed: () => true, signal: new AbortController().signal });
+  assert.equal(calls.length, 6);
+  assert.equal(new Set(calls).size, 6);
+  assert.ok(calls.some(id => id.startsWith('wallhaven:old')));
+  assert.deepEqual(result.map(row => [row.item.id, row.entity.kind]), [[hero.id, 'character']]);
+});
+
 test('verified independent details determine final IDF ahead of native palette and rank', async t => {
   thumbnailDecoder(t);
   const common = ['night', 'clouds', 'moon'];
@@ -246,12 +262,46 @@ test('original URL bridges merge both components before IDF and exclude all refe
   }
 });
 
+test('Bing original URLs exclude Wallhaven self aliases and count each ranked image once for IDF', async () => {
+  const original = id => 'https://w.wallhaven.cc/full/' + id;
+  const html = ['self', 'copy'].map(id => {
+    const meta = { murl: original(id), turl: 'https://thumb.test/' + id, t: 'Hatsune Miku Brutalism' };
+    return '<a class="iusc" m="' + JSON.stringify(meta).replaceAll('"', '&quot;') + '">';
+  }).join('');
+  const { items: web } = await require('../core/ai-search').search({ prompt: 'wallpaper',
+    fetchFn: async url => new Response(url.includes('www.bing.com') ? html : '{}') });
+  assert.deepEqual(web.map(item => item.originalUrl).sort(), [original('copy'), original('self')]);
+  const wall = id => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', originalUrl: original(id),
+    evidence: { tags: ['Hatsune Miku', 'Brutalism'], scope: 'current' } });
+  const find = (reference, catalog) => findSimilar({ reference, catalog, allowed: () => true,
+    signal: new AbortController().signal, fetch: async () => new Response(null, { status: 404 }) });
+  const ref = wall('self');
+  const rows = await find(ref, [...web, wall('copy'), wall('other')]);
+  assert.deepEqual(rows.map(hit => hit.item.originalUrl).sort(), [original('copy'), original('other')]);
+  for (const hit of rows) assert.ok(Math.abs(hit.dimensions.T - 30 * (1 - Math.log(2) / Math.log(27))) < 1e-8);
+  assert.deepEqual(await find(web.find(row => row.originalUrl === ref.originalUrl), [ref]), []);
+  const emptyWeb = { ...web.find(row => row.originalUrl === original('copy')), title: 'unrelated' };
+  const onlyWeb = await findSimilar({ reference: ref, catalog: [emptyWeb, wall('copy')],
+    allowed: row => row.source === 'aiweb', signal: new AbortController().signal });
+  assert.deepEqual(onlyWeb, []);
+  const restricted = await findSimilar({ reference: ref, catalog: [emptyWeb, wall('copy')],
+    canRead: row => row.source !== 'wallhaven', allowed: () => true, signal: new AbortController().signal });
+  assert.deepEqual(restricted, []);
+});
+
 test('original URL components remain separate across ratings and evidence scopes', async () => {
   const row = (purity, scope) => ({ id: 'wallhaven:alias', source: 'wallhaven', purity,
     evidence: { scope, tags: ['Hatsune Miku'] }, originalUrl: 'https://original/one' });
   const rows = await findSimilar({ reference: { id: 'ref', tags: ['Hatsune Miku'] },
     catalog: [row('sfw', 'first'), row('nsfw', 'first'), row('sfw', 'second')],
     allowed: () => true, signal: new AbortController().signal });
-  assert.deepEqual(rows.map(r => [r.item.purity, r.item.evidence.scope]), [
-    ['sfw', 'first'], ['nsfw', 'first'], ['sfw', 'second']]);
+  assert.equal(rows.length, 1);
+  for (const [purity, scope] of [['sfw', 'first'], ['nsfw', 'first'], ['sfw', 'second']]) {
+    const allowed = item => item.purity === purity && item.evidence.scope === scope;
+    const copies = [row('sfw', 'first'), row('nsfw', 'first'), row('sfw', 'second')];
+    copies.find(allowed).evidence.tags = [];
+    const restricted = await findSimilar({ reference: { id: 'ref', tags: ['Hatsune Miku'] },
+      catalog: copies, allowed, signal: new AbortController().signal });
+    assert.deepEqual(restricted, []);
+  }
 });

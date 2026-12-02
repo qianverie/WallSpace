@@ -1724,6 +1724,35 @@ test('unscoped saved IDs recover references and candidates only from current aut
   for (const id of ['empty', 'denied', 'wrong']) assert.deepEqual(await api.findSimilar(legacy(id), [local], {}), []);
 });
 
+test('untagged current index rows matching legacy IDs read fresh authorized details once', async t => {
+  const dir = tempDir(t), store = new Store(path.join(dir, 'data'));
+  store.setWallhaven('100', 'new-key');
+  for (const id of ['current', 'empty']) store.pushHistory({ id: 'wallhaven:' + id, source: 'wallhaven',
+    tags: ['Hatsune Miku', 'obsolete'] });
+  const calls = [];
+  const providers = isolatedProviders(async (url, { headers }) => {
+    if (url.includes('/search?')) return { data: [] };
+    assert.equal(headers['X-API-Key'], 'new-key');
+    const id = url.split('/').pop();
+    calls.push(id);
+    return { data: wallImage(id, id === 'empty' ? [] : ['Hatsune Miku']) };
+  });
+  const scope = accessScope('100', 'new-key');
+  providers.loadCached = () => ({ items: ['current', 'empty'].map(id => ({
+    id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', evidence: { scope, tags: [] }
+  })), sources: [] });
+  const api = openApp(dir, {}, null, { modules: { './core/fetch': require('../core/fetch'),
+    './core/providers': providers, './core/similar': require('../core/similar') } });
+  const index = await api.setWallhaven('100', 'new-key');
+  assert.equal(index.items.length, 2);
+  const rows = await api.findSimilar({ id: 'ref', tags: ['Hatsune Miku'] }, [], {});
+  assert.deepEqual(calls.sort(), ['current', 'empty']);
+  assert.deepEqual(rows.map(row => row.item.id), ['wallhaven:current']);
+  assert.equal(rows[0].item.evidence.scope, scope);
+  assert.equal(rows[0].entity.sources[1], 'wallhaven-detail');
+  assert.ok(!rows[0].item.tags.includes('obsolete'));
+});
+
 test('legacy recovery shares six candidate reads and stops pending recovery on key revocation', async t => {
   const dir = tempDir(t), store = new Store(path.join(dir, 'data'));
   store.setWallhaven('100', 'first-key');
