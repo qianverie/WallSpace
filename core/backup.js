@@ -201,23 +201,26 @@ async function ensureImportDirectory(directory, created) {
 function createBackup({ store, desktop, imageDirectory, currentProfile }) {
   let pending;
   const pinned = () => desktop.pinnedFiles?.(null) || pinnedStateFiles(store.state);
-  async function portable(state, framings, legacyRoot, historicalRoot) {
+  async function portable(state, framings, legacyRoot, historicalRoot, managedImages) {
     const { favorites, history = [], desktop: { profiles = {} } = {} } = state;
     check(list(favorites) && list(history) && record(profiles));
     const issues = { missing: 0, overLimit: 0, skippedRows: [] };
     const assets = new Map(), references = new Map();
     let totalBytes = 0;
-    async function collect(image, expected) {
-      if (references.has(image)) {
-        const id = references.get(image);
+    async function collect(image, expected, managedCandidate) {
+      check(typeof image === 'string' && image, 'BACKUP_IMAGE_MISSING');
+      let file = managedCandidate ? await fileInInstallation(legacyRoot, managedCandidate)
+        : legacyRoot ? path.resolve(legacyRoot, image) : image;
+      check(file, 'BACKUP_IMAGE_MISSING');
+      const reference = file;
+      if (references.has(reference)) {
+        const id = references.get(reference);
         check(!expected || expected === id, 'BACKUP_IMAGE_MISSING');
         return id;
       }
-      check(typeof image === 'string' && image, 'BACKUP_IMAGE_MISSING');
-      let file = legacyRoot ? path.resolve(legacyRoot, image) : image;
       let stat = await fs.stat(file).catch(() => null);
       // Portable installs can move. Recover assets beneath the selected root.
-      if (!stat && legacyRoot) {
+      if (!stat && legacyRoot && !managedCandidate) {
         file = await relocatedImage(legacyRoot, historicalRoot, image);
         if (file) stat = await fs.stat(file).catch(() => null);
       }
@@ -232,8 +235,18 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
         totalBytes += bytes.length;
         assets.set(id, bytes.toString('base64'));
       }
-      references.set(image, id);
+      references.set(reference, id);
       return id;
+    }
+    function collectItemImage(image) {
+      if (managedImages && typeof image === 'string' && absoluteInstallationPath(image)) {
+        // Row references carry their own content proof. Use only the fixed
+        // installation location, without establishing a root for other paths.
+        const suffix = path.normalize(image).split(path.sep).slice(-4).join('/');
+        const match = /^data\/desktop\/images\/import-([a-f0-9]{64})\.(?:png|jpe?g|bmp|webp)$/i.exec(suffix);
+        if (match) return collect(image, match[1].toLowerCase(), path.join(managedImages, path.basename(image)));
+      }
+      return collect(image);
     }
     async function copyItems(rows, timed) {
       const items = [];
@@ -251,7 +264,7 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
         }
         try {
           if (item.localPath) {
-            entry.asset = await collect(item.localPath);
+            entry.asset = await collectItemImage(item.localPath);
             for (const key of ['fullUrl', 'thumbUrl', 'originalUrl', 'pageUrl']) {
               if (!validHttps(entry[key])) delete entry[key];
             }
@@ -339,7 +352,9 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
     const chromium = await legacyFramings(root, dataDir, currentProfile);
     const frames = combinedFramings(state.libraryFramings || state.framings || [], chromium);
     const historicalRoot = await historicalInstallationRoot(root, dataDir, state.desktop?.profiles || {});
-    return portable({ ...state, favorites: state.favorites ?? [] }, frames, root, historicalRoot);
+    const managedImages = path.relative(path.join(root, 'data'), dataDir) === ''
+      ? path.join(dataDir, 'desktop', 'images') : null;
+    return portable({ ...state, favorites: state.favorites ?? [] }, frames, root, historicalRoot, managedImages);
   }
 
   async function prepare(backup, issues, localFramings) {

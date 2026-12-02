@@ -66,6 +66,81 @@ test('read-only old installation preview, concurrent favorite, content identity 
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['state.json']);
 });
 
+function movedManagedLibrary(t) {
+  const { root, old, store, backup, imageDirectory } = fixture(t);
+  const source = new Store(path.join(old, 'data'));
+  const images = path.join(source.dir, 'desktop', 'images');
+  fs.mkdirSync(images, { recursive: true });
+  const photos = [png, Buffer.concat([png, Buffer.from('history')])];
+  const rows = photos.map((bytes, i) => {
+    const localPath = path.join(images, 'import-' + digest(bytes) + '.png');
+    fs.writeFileSync(localPath, bytes);
+    return { id: 'local:' + localPath, source: 'local', title: ['favorite', 'history'][i], localPath };
+  });
+  const framings = rows.map((row, i) => [row.id, { ...frame, x: i + 1, owner: { asset: digest(photos[i]) } }]);
+  const standalone = Buffer.concat([png, Buffer.from('standalone')]);
+  const standalonePath = path.join(images, 'import-' + digest(standalone) + '.png');
+  fs.writeFileSync(standalonePath, standalone);
+  const at = 1700000000123;
+  source.update({ favorites: [rows[0]], history: [{ ...rows[1], at }],
+    libraryFramings: [...framings, ['local:' + standalonePath, frame]] });
+  assert.deepEqual(source.state.desktop.profiles, {});
+  const moved = path.join(root, 'moved');
+  fs.renameSync(old, moved);
+  assert.ok(rows.every(row => !fs.existsSync(row.localPath)));
+  const data = path.join(moved, 'data');
+  return { moved, data, images: path.join(data, 'desktop', 'images'), store, backup, imageDirectory,
+    rows, photos, framings, at };
+}
+
+for (const selection of ['installation', 'data']) {
+  test('moved managed favorite and history-only asset survive reopening from ' + selection, async t => {
+    const { moved, data, store, backup, imageDirectory, rows, photos, framings, at } = movedManagedLibrary(t);
+    const preview = await backup.preview(selection === 'data' ? data : moved, 'legacy');
+    assert.equal(preview.summary.missing, 0);
+    assert.equal(preview.summary.unidentified, 1);
+    assert.equal(preview.summary.added, 2);
+    assert.equal(fs.existsSync(imageDirectory), false);
+    const result = await backup.confirm(preview.token);
+    assert.deepEqual(result.framings, framings);
+    const reopened = new Store(store.dir).state;
+    assert.deepEqual(reopened.favorites, JSON.parse(JSON.stringify(result.favorites)));
+    assert.deepEqual(reopened.history, JSON.parse(JSON.stringify(result.history)));
+    assert.deepEqual(reopened.libraryFramings, framings);
+    assert.deepEqual(reopened.favorites.map(item => item.id), [rows[0].id]);
+    assert.deepEqual(reopened.history.map(item => [item.id, item.at]), [[rows[1].id, at]]);
+    [reopened.favorites[0], reopened.history[0]].forEach((item, i) => {
+      assert.equal(item.localPath, path.join(imageDirectory, path.basename(rows[i].localPath)));
+      assert.deepEqual(fs.readFileSync(item.localPath), photos[i]);
+    });
+  });
+}
+
+for (const reason of ['digest mismatch', 'junction outside the installation']) {
+  test('moved managed rows and their framings are skipped for ' + reason, async t => {
+    const { moved, images, store, backup, imageDirectory, rows, photos } = movedManagedLibrary(t);
+    if (reason === 'digest mismatch') {
+      rows.forEach((row, i) => fs.writeFileSync(path.join(images, path.basename(row.localPath)), photos[1 - i]));
+    } else {
+      const outside = moved + '-sibling';
+      fs.renameSync(images, outside);
+      fs.symlinkSync(outside, images, 'junction');
+    }
+    const reads = t.mock.method(require('node:fs/promises'), 'readFile');
+    const preview = await backup.preview(moved, 'legacy');
+    assert.equal(preview.summary.missing, 2);
+    assert.equal(preview.summary.added, 0);
+    if (reason.startsWith('junction')) {
+      assert.ok(!reads.mock.calls.some(call => path.basename(String(call.arguments[0])).startsWith('import-')));
+    }
+    const result = await backup.confirm(preview.token);
+    assert.deepEqual([result.favorites, result.history, result.framings], [[], [], []]);
+    const reopened = new Store(store.dir).state;
+    assert.deepEqual([reopened.favorites, reopened.history, reopened.libraryFramings], [[], [], []]);
+    assert.equal(fs.existsSync(imageDirectory), false);
+  });
+}
+
 test('v2 preserves history-only assets, timestamps, framings and same ID with different bytes', async t => {
   const { root, store, backup, old, file } = fixture(t);
   const current = path.join(store.dir, 'same.png'), other = path.join(old, 'same.png');
