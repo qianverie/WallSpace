@@ -388,6 +388,7 @@ let desktopRecovery = { kind: 'none' };
 let refreshMotionRecovery = () => {};
 let apiEventsBound = false;
 let previewDisplayId = null, targetDisconnected = false;
+let removalRevision = 0, selectedRevision = 0;
 let cancelPreviewGesture = () => {};
 let pointerRect = null;
 let applyingPreview = null;
@@ -1453,7 +1454,21 @@ function validDisplays(active) {
     new Set(active.map(m => m.id)).size === active.length;
 }
 
+function invalidateDisplaySelection(revision) {
+  if (!(revision > removalRevision)) return;
+  removalRevision = revision;
+  displayQuery = null;
+  displayState = 'pending';
+  if (S.monitorId != null) targetDisconnected = true;
+  cancelPreviewGesture();
+  paintModeSelection();
+  paintPreview();
+  paintSide();
+}
+
 function receiveDisplays(status) {
+  if (status && (status.removalRevision ?? 0) < removalRevision) return;
+  invalidateDisplaySelection(status?.removalRevision);
   const active = activeDisplays(status);
   const valid = validDisplays(active);
   S.status = status;
@@ -2138,7 +2153,7 @@ function framedPayload() {
   const topology = previewMonitors().map(({ id, x, y, width, height }) => ({ id, x, y, width, height }));
   const { width, height } = previewLayout;
   return { item: S.current, style: previewStyle(), monitorId: applyMonitorId(), lockScreen: S.lockScreen,
-    topology, framing: { ...S.framing }, viewport: { width, height } };
+    topology, removalRevision: selectedRevision, framing: { ...S.framing }, viewport: { width, height } };
 }
 
 async function exportFramedWallpaper() {
@@ -2933,6 +2948,7 @@ function bind() {
   });
   $('#btn-monitor').addEventListener('click', () => {
     if (S.busy || displayState !== 'ready') return;
+    selectedRevision = removalRevision;
     if (targetDisconnected) {
       const monitors = previewMonitors();
       const next = monitors.find(m => m.id === S.monitorId) || monitors[0];
@@ -3181,7 +3197,9 @@ function bindApiEvents() {
       if (S.scope === 'history') renderSearch();
     }
   });
+  api.on('displays:removed', invalidateDisplaySelection);
   api.on('displays:changed', status => {
+    if (status && (status.removalRevision ?? 0) < removalRevision) return;
     if (status) updateRecovery(status);
     if (displayQuery) {
       displayQuery.notice = status;

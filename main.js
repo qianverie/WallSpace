@@ -64,6 +64,7 @@ let displayTimer;
 let displayStatus = null;
 let displayRead = null;
 let displayRevision = 0;
+let removalRevision = 0;
 let modeController = null;
 let windowMode = store.state.settings.windowMode === 'window' ? 'window' : 'immersive';
 // Self-check override: WS_MODE=window proves the regular window renders.
@@ -492,7 +493,7 @@ function refreshDisplayStatus(force = false) {
   const revision = ++displayRevision;
   displayRead = wallpaper.run('status').then(status => {
     if (revision !== displayRevision) return null;
-    displayStatus = { ...status, ...desktop.status };
+    displayStatus = { ...status, ...desktop.status, removalRevision };
     if (win && !win.isDestroyed()) win.webContents.send('displays:changed', displayStatus);
     if (status.ok && status.monitors?.some(m => m.active)) motion.displaysChanged(status.monitors);
     return displayStatus;
@@ -500,6 +501,28 @@ function refreshDisplayStatus(force = false) {
     if (revision === displayRevision) displayRead = null;
   });
   return displayRead;
+}
+
+function bindDisplayEvents() {
+  screen.on('display-added', onDisplaysChanged);
+  screen.on('display-removed', () => {
+    // Electron IDs and IDesktopWallpaper device paths are different namespaces.
+    // Invalidate the current single-display choice before coalescing topology reads.
+    removalRevision++;
+    displayRevision++;
+    displayRead = null;
+    displayStatus = null;
+    if (win && !win.isDestroyed()) win.webContents.send('displays:removed', removalRevision);
+    onDisplaysChanged();
+  });
+  screen.on('display-metrics-changed', (_event, _display, metrics) => {
+    if (metrics.some(metric => ['bounds', 'rotation', 'scaleFactor'].includes(metric))) onDisplaysChanged();
+  });
+}
+
+function framedOptions(payload) {
+  return { ...payload, requireTopology: true,
+    targetCurrent: () => payload?.monitorId == null || (payload.removalRevision ?? 0) === removalRevision };
 }
 
 function onDisplaysChanged() {
@@ -795,7 +818,7 @@ ipcMain.handle('item:apply', async (event, payload = {}) => {
   const progress = stage => {
     if (!event.sender.isDestroyed()) event.sender.send('wallpaper:applyProgress', stage);
   };
-  try { return await applyItem(payload?.item, { ...payload, requireTopology: true, progress }); } finally { applying = false; }
+  try { return await applyItem(payload?.item, { ...framedOptions(payload), progress }); } finally { applying = false; }
 });
 ipcMain.handle('desktop:undo', () => runDesktopAction(desktop.undo));
 ipcMain.handle('desktop:saveProfile', () => runDesktopAction(desktop.saveProfile));
@@ -850,7 +873,7 @@ ipcMain.handle('wallpaper:measure-source', async (_event, item) => {
   } catch (error) { return { ok: false, code: error.code, error: error.message }; }
 });
 ipcMain.handle('wallpaper:export-framed', (_event, payload) =>
-  saveImage(payload?.item, { ...payload, requireTopology: true }));
+  saveImage(payload?.item, framedOptions(payload)));
 
 ipcMain.handle('item:favorite', (_e, item) => store.toggleFavorite(item));
 ipcMain.handle('item:renameFavorite', (_e, { id, name }) => store.renameFavorite(id, name));
@@ -1052,11 +1075,7 @@ if (!gotLock) {
     createWindow();
     buildTray();
     registerShortcuts();
-    screen.on('display-added', onDisplaysChanged);
-    screen.on('display-removed', onDisplaysChanged);
-    screen.on('display-metrics-changed', (_event, _display, metrics) => {
-      if (metrics.some(metric => ['bounds', 'rotation', 'scaleFactor'].includes(metric))) onDisplaysChanged();
-    });
+    bindDisplayEvents();
 
     // Opt-in self-check hooks. Normal launches never run them.
     if (process.env.WS_SHOT === '1' || process.env.WS_SELFTEST === '1' ||

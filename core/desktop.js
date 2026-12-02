@@ -63,6 +63,7 @@ function validTopology(monitors) {
 }
 
 function selectTargets(before, options) {
+  if (options.targetCurrent && !options.targetCurrent()) throw displayError();
   const id = options.monitorId;
   const monitors = before.monitors;
   if ((options.requireTopology || options.topology != null) && (!validTopology(options.topology) ||
@@ -160,9 +161,13 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     throw new Error('The saved wallpaper backup failed verification');
   }
 
-  async function batch(before, position, changes) {
+  async function batch(before, position, changes, targetCurrent) {
     const { undo, pending } = transactions.read();
     const writer = await currentWriter();
+    if (targetCurrent && !targetCurrent()) {
+      const error = displayError();
+      return { ok: false, code: error.code, error: error.message };
+    }
     if (writer.writerPid && (writer.writerPid !== pending.writerPid || writer.writerCreated !== pending.writerCreated)) {
       transactions.write({ undo, pending: { ...pending, writerPid: writer.writerPid, writerCreated: writer.writerCreated } });
     }
@@ -301,7 +306,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       error: complete ? undefined : 'Desktop recovery is incomplete' };
   }
 
-  async function change(before, position, changes, owned = false) {
+  async function change(before, position, changes, owned = false, targetCurrent) {
     requireIdleTransaction();
     changes = changes.filter(change => !samePath(change.wallpaper, before.monitors.find(m => m.id === change.id).wallpaper));
     if (!changes.length && before.position === position) return { ok: true, desktop: before };
@@ -312,7 +317,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     const ids = changes.map(m => m.id);
     const receipt = { before: backup(before, new Set(ids)), after, ids, privateOutputs: owned };
     await begin(owned ? 'apply' : 'profile', receipt);
-    const result = await batch(before, position, changes);
+    const result = await batch(before, position, changes, targetCurrent);
     if (result.ok) {
       try { transactions.write({ undo: receipt, pending: null }); }
       catch (error) { return { ...result, persistence: { ok: false, error: error.message } }; }
@@ -379,7 +384,8 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     }
     options.progress?.('write');
     if (!sameDesktop(before, await read())) throw displayError();
-    const result = await change(before, position, changes, true);
+    if (options.targetCurrent && !options.targetCurrent()) throw displayError();
+    const result = await change(before, position, changes, true, options.targetCurrent);
     return { ...result, source, targetCount: targets.length };
   }
 

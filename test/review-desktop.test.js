@@ -110,7 +110,7 @@ for (const checkpoint of [true, false]) {
         return result;
       } });
       app.invoke('desktop:undo').then(() => process.exit(1));
-    `, require.resolve('../test-support/review-desktop'), dir, String(checkpoint)], { encoding: 'utf8', timeout: 8000 });
+    `, require.resolve('../test-support/review-desktop'), dir, String(checkpoint)], { encoding: 'utf8', timeout: 8000, windowsHide: true });
     assert.equal(child.status, 87, child.stderr);
     const pending = app.journal().pending;
     assert.equal(pending.kind, 'undo');

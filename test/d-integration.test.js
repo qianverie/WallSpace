@@ -58,7 +58,7 @@ function fakeDesktop(monitors, size = { width: 1, height: 1 }) {
   return { run, batches, compositions, locks };
 }
 
-function openApp(base, engine, dialogFile, { modules, fetch, onInvoke } = {}) {
+function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, screen = new EventEmitter() } = {}) {
   const handlers = new Map();
   const listeners = new EventEmitter();
   const sender = Object.assign(new EventEmitter(), {
@@ -74,18 +74,19 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke } = {}) {
     protocol: { registerSchemesAsPrivileged() {} },
     session: { defaultSession: { fetch } },
     contextBridge: { exposeInMainWorld(_name, value) { bridge = value; } },
-    ipcMain: { on() {}, handle: (channel, fn) => handlers.set(channel, fn) },
+    ipcMain: { on: (channel, fn) => handlers.set(channel, fn), handle: (channel, fn) => handlers.set(channel, fn) },
     ipcRenderer: Object.assign(listeners, {
+      send: (channel, ...args) => handlers.get(channel)({ sender }, ...structuredClone(args)),
       invoke: async (channel, ...args) => {
         const payload = structuredClone(args);
         onInvoke?.(channel, ...payload);
         return structuredClone(await handlers.get(channel)({ sender }, ...payload));
       }
     }),
-    screen: { getPrimaryDisplay: () => ({
+    screen: Object.assign(screen, { getPrimaryDisplay: () => ({
       bounds: { x: 0, y: 0, width: 1920, height: 1080 },
       workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1
-    }) },
+    }) }),
     dialog: {
       showSaveDialog: async () => ({ filePath: dialogFile }),
       showOpenDialog: async () => ({ filePaths: [dialogFile] })
@@ -112,13 +113,53 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke } = {}) {
   const fakeProcess = { env: { WSP_BASE: base }, platform: 'win32', versions: process.versions };
   for (const name of ['main.js', 'preload.js']) {
     const filename = path.join(root, name);
-    const attachWindow = name === 'main.js' ? '\nwin = windowDouble;' : '';
+    const attachWindow = name === 'main.js' ? '\nwin = windowDouble; bindDisplayEvents();' : '';
     compileFunction(fs.readFileSync(filename, 'utf8') + attachWindow, ['require', '__dirname', 'process', 'windowDouble'], { filename })(
       load, root, fakeProcess, { isDestroyed: () => false, webContents: sender }
     );
   }
   return bridge;
 }
+
+test('native display removal locks the old single-screen target across a reconnect inside 250 ms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = tempDir(t);
+  const source = path.join(dir, 'fixture.png');
+  fs.writeFileSync(source, png);
+  const screen = new EventEmitter();
+  const monitors = screens('left', 'primary').map((m, index) => ({ ...m, active: true, index }));
+  const engine = fakeDesktop(monitors);
+  const api = openApp(dir, engine, null, { screen });
+  let attempts = 0;
+  const h = harness({ on: api.on, readStatus: api.readStatus, apply(payload) { attempts++; return api.apply(payload); } });
+  const item = { id: 'fixture', localPath: source, fullUrl: 'wsp://local/' + encodeURIComponent(source) };
+  h.run('openDetail')(item, null);
+  await h.images.at(-1).onload();
+  await new Promise(setImmediate);
+  h.$('#btn-monitor').fire('click');
+  const old = h.run('framedPayload()');
+  assert.equal(old.monitorId, 'left');
+  const detached = monitors.shift();
+  screen.emit('display-removed', {}, { id: 7 });
+  assert.equal(h.$('#apply-bar').disabled, true);
+  await h.run('applyCurrent()');
+  t.mock.timers.tick(125);
+  monitors.unshift(detached);
+  screen.emit('display-added', {}, { id: 7 });
+  t.mock.timers.tick(250);
+  await new Promise(setImmediate);
+  assert.equal(h.$('#apply-bar').disabled, true);
+  await h.run('applyCurrent()');
+  assert.equal(attempts, 0);
+  assert.equal((await api.apply(old)).code, 'DESKTOP_CHANGED');
+  assert.equal(engine.batches.length, 0);
+  h.$('#btn-monitor').fire('click');
+  assert.equal(h.state.monitorId, 'left');
+  assert.equal(h.$('#apply-bar').disabled, false);
+  await h.run('applyCurrent()');
+  assert.equal(attempts, 1);
+  assert.deepEqual(engine.batches[0].map(change => change.id), ['left']);
+});
 
 test('ordinary character search shares cancellation, deadlines and cooldowns with the web results', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

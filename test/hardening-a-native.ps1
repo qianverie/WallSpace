@@ -69,7 +69,21 @@ try {
         x = 5; y = 3; imageWidth = 16; imageHeight = 12; tile = $false; color = 0 }) }
   [IO.File]::WriteAllText($planFile, ($compose | ConvertTo-Json -Depth 4))
   $native = Join-Path $PSScriptRoot '..\core\wallpaper.ps1'
-  $receipt = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $native -Action compose -PlanFile $planFile | ConvertFrom-Json
+  $start = [Diagnostics.ProcessStartInfo]::new()
+  $start.FileName = Join-Path $PSHOME 'powershell.exe'
+  $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Action compose -PlanFile "{1}"' -f $native, $planFile
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $child = [Diagnostics.Process]::Start($start)
+  try {
+    $errorsRead = $child.StandardError.ReadToEndAsync()
+    $json = $child.StandardOutput.ReadToEnd()
+    $child.WaitForExit()
+    if ($child.ExitCode) { throw $errorsRead.GetAwaiter().GetResult() }
+    $receipt = $json | ConvertFrom-Json
+  } finally { $child.Dispose() }
   if (-not $receipt.ok) { throw $receipt.error }
   $frame = [Drawing.Bitmap]::new($output)
   try {
