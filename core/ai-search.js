@@ -8,7 +8,8 @@
 const crypto = require('node:crypto');
 const { get, json, sourceCooldown, deadline, within, searchStatus } = require('./fetch');
 const { characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
-const { wallhavenAccess, wallhavenRequest } = require('./providers');
+const { searchCharacter } = require('./character-sources');
+const { wallhavenAccess } = require('./providers');
 
 const BLOCKED_HOSTS = [
   'shutterstock.com', 'gettyimages.com', 'istockphoto.com', 'alamy.com',
@@ -284,7 +285,7 @@ const wallpaperModifiers = /\b(?:(?:(?:desktop|mobile|phone|vertical|horizontal|
 function searchQuery(value, animeOnly, genre) {
   const text = String(value ?? '').trim();
   if (animeOnly && isNonPeopleGenre(genre) &&
-      (matchesGenre({ title: text, medium: 'anime' }, 'people') || characterQuery(text)?.wallhavenTag)) return '';
+      (matchesGenre({ title: text, medium: 'anime' }, 'people') || characterQuery(text)?.id)) return '';
   if (!text || animeOnly !== false) return text;
   const cleaned = text.normalize('NFKC')
     .replace(mediaExpression, ' ')
@@ -323,6 +324,18 @@ function fallbackPlan(prompt, context = {}) {
     tone: context.tone || 'any',
     ratio
   };
+}
+
+function genericCharacterPlan(parsed) {
+  const proposals = ['webQueries', 'zhQueries', 'wallhavenQueries', 'tags'].flatMap(key =>
+    Array.isArray(parsed[key]) ? parsed[key] : []).filter(value => typeof value === 'string');
+  return proposals.length > 0 && proposals.every(value => {
+    const subject = normalize(value.replace(mediaExpression, ' ').replace(qualityModifiers, ' ')
+      .replace(resolutionModifiers, ' ').replace(wallpaperModifiers, ' '))
+      .replace(/\b(?:anime|girls?|boys?|1girl|1boy|solo|beautiful|portrait|sfw|general|art|hd|desktop)\b/gu, '')
+      .replace(/二次元|动漫|動漫|插画|插畫|少女|少年|美女|唯美|美丽|漂亮|人物|人像/gu, '');
+    return !/[\p{L}\p{N}]/u.test(subject);
+  });
 }
 
 function modelSearchQueries(parsed, fallback, animeOnly) {
@@ -368,6 +381,7 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     ] : []),
     '- tags: array of 3-6 concise lowercase English keywords',
     '- character and series: only for a named character from a specific work, copy both names verbatim from the user query; otherwise return empty strings',
+    '- characterTag and workTag: optional exact booru character and copyright tokens for the named subject, never generic descriptors',
     '- genre: one of ' + JSON.stringify(genreIds),
     '- tone: one of ["any","warm","cool","green","mono","neutral"]',
     '- ratio: one of ["any","16:9","16:10","4:3","1:1","ultrawide","portrait"] (use "any" unless the user explicitly specifies an orientation/ratio)'
@@ -381,9 +395,19 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     const validRatios = ['any', '16:9', '16:10', '4:3', '1:1', 'ultrawide', 'portrait'];
     const character = normalize(parsed.character), series = normalize(parsed.series);
     const original = normalize(prompt);
+    const mentions = name => (" " + original + " ").includes(" " + name + " ");
+    const nameLike = /^[\p{Script=Han}\p{Script=Katakana}]{2,12}$/u.test(original) ||
+      /^[A-Z][a-z]+(?:[ -][A-Z][a-z]+)?$/.test(prompt);
+    const pendingName = context.animeOnly !== false && !isNonPeopleGenre(context.genre) && nameLike &&
+      translateZhToEn(original) === original && genericCharacterPlan(parsed);
+    const claimedIdentity = character && series && !isNonPeopleGenre(context.genre);
+    const matchedIdentity = claimedIdentity && character !== series && mentions(character) && mentions(series);
     const plan = {
-      ...(!isNonPeopleGenre(context.genre) && character && series && character !== series && original.includes(character) && original.includes(series)
+      ...(pendingName || (claimedIdentity && !matchedIdentity) ? { characterIntent: { pending: true } } : {}),
+      ...(matchedIdentity
         ? { characterIntent: { name: character, series, aliases: [series] } } : {}),
+      ...(typeof parsed.characterTag === 'string' && typeof parsed.workTag === 'string' ?
+        { candidateTags: [parsed.characterTag.slice(0, 80), parsed.workTag.slice(0, 80)] } : {}),
       summary: String(parsed.summary || prompt).trim().slice(0, 40),
       ...modelSearchQueries(parsed, fb, context.animeOnly),
       tags: (Array.isArray(parsed.tags) ? parsed.tags : []).map(t => String(t || '').trim().toLowerCase()).filter(Boolean).slice(0, 8),
@@ -468,93 +492,6 @@ async function searchBingWeb(query, ratio, fetchFn) {
     });
   }
   return items;
-}
-
-const rosterCache = new Map();
-// Desktop and mobile originals from the publisher's wallpaper announcement.
-const publisherWallpapers = [
-  ['HX92EghawAAJcCO', 3840, 2160], ['HX92FziakAAASJ4', 2160, 3840]
-].map(([media, width, height]) => ({
-  id: 'wuwa:' + media, source: 'official', sourceLabel: 'WUTHERING WAVES · OFFICIAL', aiWeb: true,
-  title: '莉莉 · Lily · Wuthering Waves', tags: ['莉莉', 'Lily', 'リリー', '鸣潮', '鳴潮', 'Wuthering Waves'],
-  author: 'Wuthering Waves', genres: ['anime'], width, height, ratio: ratioOf(width, height),
-  fullUrl: `https://pbs.twimg.com/media/${media}?format=jpg&name=orig`,
-  thumbUrl: `https://pbs.twimg.com/media/${media}?format=jpg&name=small`,
-  pageUrl: 'https://x.com/WW_JP_Official/status/2125801722152911090', license: 'Official wallpaper / see source'
-}));
-async function rosterFor(language, fetchFn, pending) {
-  const cached = rosterCache.get(language);
-  if (cached && cached.expires > Date.now()) return cached.roster;
-  if (pending.has(language)) return pending.get(language);
-  const prefix = language === 'en' ? '' : '/' + language;
-  const request = httpText(`https://wuthering.gg${prefix}/characters`, { timeout: 4500 }, fetchFn).then(html => {
-    const roster = new Map();
-    for (const card of html.matchAll(/<a\b[^>]*href="(?:\/[\w-]+)?\/characters\/([\w-]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
-      const name = card[2].match(/<div\b[^>]*class="name"[^>]*>([^<]+)<\/div>/i)?.[1];
-      if (name) roster.set(card[1], decodeHtmlEntities(name).trim());
-    }
-    if (!roster.size) throw new Error('Character directory unavailable');
-    rosterCache.set(language, { roster, expires: Date.now() + 86400000 });
-    return roster;
-  });
-  pending.set(language, request);
-  return request;
-}
-
-async function resolveCharacter(intent, language, fetchFn, pending) {
-  const inputLanguage = /[\u3040-\u30ff]/u.test(intent.name) ? 'ja' : hasCjk(intent.name) ? 'zh-Hans' : 'en';
-  const [source, target] = await Promise.all([rosterFor(inputLanguage, fetchFn, pending), rosterFor(language, fetchFn, pending)]);
-  const ids = [...source].filter(([, name]) => normalize(name) === intent.name);
-  if (ids.length !== 1) return null;
-  const id = ids[0][0], name = target.get(id);
-  return name ? { name, others: [...target].filter(([key]) => key !== id).map(([, other]) => normalize(other)) } : null;
-}
-
-async function localizedCharacterSearch(intent, ratio, language, resolved, fetchFn, signal) {
-  const identity = await resolved;
-  if (!identity) return [];
-  signal?.throwIfAborted();
-  const { name, others } = identity;
-  const query = language === 'ja' ? `${name} 鳴潮 壁紙` : `${name} Wuthering Waves wallpaper`;
-  const results = await searchBingWeb(query, ratio, fetchFn);
-  // Attach the original name only after the source independently identifies this character and game.
-  const localized = { ...intent, name: normalize(name) };
-  return results.filter(item => matchesCharacter(item, localized) &&
-    !others.some(other => matchesCharacter(item, { ...localized, name: other })))
-    .map(item => ({ ...item, tags: [...new Set([...item.tags, name, intent.name])] }));
-}
-
-const characterTagCache = new Map();
-async function findCharacterTag(label, fetchFn, signal, access) {
-  const key = normalize(label);
-  if (characterTagCache.has(key)) return characterTagCache.get(key);
-  const params = new URLSearchParams({ categories: '010', q: '"' + label + '"', purity: access.mask });
-  const options = { timeout: 6500, signal, ...wallhavenRequest(access) };
-  const candidates = await httpJson('https://wallhaven.cc/api/v1/search?' + params, options, fetchFn);
-  // Search responses omit tags. Resolve the character's tag ID before trusting a whole page.
-  for (const entry of (candidates.data || []).slice(0, 2)) {
-    if (!/^[a-z0-9]+$/.test(entry.id)) continue;
-    signal?.throwIfAborted();
-    const { data } = await httpJson('https://wallhaven.cc/api/v1/w/' + entry.id, options, fetchFn);
-    const tag = data?.tags?.find(t => normalize(t.name) === key && Number.isSafeInteger(t.id));
-    if (!tag) continue;
-    characterTagCache.set(key, tag);
-    return tag;
-  }
-  return null;
-}
-
-async function searchTaggedCharacter(intent, resolved, series, ratio, resolution, fetchFn, signal, wallhavenPage, access) {
-  if (access.mask === '000') return [];
-  const identity = await resolved;
-  if (!identity) return [];
-  signal?.throwIfAborted();
-  const tag = await findCharacterTag(identity.name + ' (' + series + ')', fetchFn, signal, access);
-  if (!tag) return [];
-  signal?.throwIfAborted();
-  const page = await wallhavenPage({ query: 'id:' + tag.id, ratio, resolution, animeOnly: true, sort: 'relevance', signal, access });
-  return page.items.map(item => ({ ...item, title: tag.name + ' · ' + item.id.split(':').pop(),
-    tags: [...new Set([...item.tags, tag.name, intent.name, series])] }));
 }
 
 async function searchBaiduWeb(query, ratio, fetchFn) {
@@ -843,6 +780,9 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
   parent?.throwIfAborted();
   const limit = deadline(timeoutMs, parent, clock);
   try {
+    const intent = characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre);
+    if (intent && (intent.id || intent.pending || !credentials.aiApiKey || context.animeOnly === false || isNonPeopleGenre(context.genre))) return await searchCharacter({ intent, context, access, ratioOf, parent, onProgress,
+      fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal });
     // Reserve time for channels when a configured planner hangs.
     const planning = deadline(Math.min(8000, Math.max(1, Math.floor(timeoutMs / 2))), limit.signal, clock);
     let planned;
@@ -854,6 +794,8 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
       planned = { plan: fallbackPlan(cleanPrompt, context), aiUsed: false, aiError: error.message,
         planningIssue: { code: 'TIMEOUT' } };
     } finally { planning.close(); }
+    if (intent) return await searchCharacter({ intent, context, access, ratioOf, parent, onProgress, planned,
+      fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal });
     return await searchChannels({ planned, cleanPrompt, credentials, context, providers, access, parent,
       fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal, onProgress });
   } finally { limit.close(); }
@@ -861,20 +803,17 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
 
 async function searchChannels({ planned, cleanPrompt, credentials, context, providers, access, fetchFn, signal, parent, onProgress }) {
   const { plan } = planned;
-  const allowCharacter = context.animeOnly !== false && !isNonPeopleGenre(context.genre);
-  const intent = allowCharacter
-    ? characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre) || plan.characterIntent : null;
-  const preciseQuery = intent && [intent.name, intent.series].filter(Boolean).map(word => '"' + word + '"').join(' ') + ' 壁纸';
+  if (plan.characterIntent) return searchCharacter({ intent: plan.characterIntent, context, access, ratioOf,
+    fetchFn, signal, parent, onProgress, planned });
   const literal = normalize(searchQuery(cleanPrompt, context.animeOnly, context.genre).replace(/(?:高清)?壁[纸紙]$/u, ''));
-  const requireLiteral = !intent && !planned.aiUsed && hasCjk(literal) &&
+  const requireLiteral = !planned.aiUsed && hasCjk(literal) &&
     /^[\p{L}\p{M}]{2,16}$/u.test(literal) && translateZhToEn(literal) === literal;
   // Every outbound channel draws from these validated lists, including
   // fallback plans produced when the planner misses its deadline.
   const outbound = values => [...new Set(values.map(q => searchQuery(q, context.animeOnly, context.genre)).filter(Boolean))];
-  const [primaryWebQuery, secondaryWebQuery] = outbound(preciseQuery ? [preciseQuery] : plan.webQueries);
-  const [zhQuery, zhQuery2] = outbound(intent?.chineseName ? [intent.chineseName + ' 壁纸']
-    : preciseQuery ? [preciseQuery] : plan.zhQueries);
-  const [whQuery, whQuery2] = outbound(intent?.wallhavenTag ? [intent.name] : plan.wallhavenQueries);
+  const [primaryWebQuery, secondaryWebQuery] = outbound(plan.webQueries);
+  const [zhQuery, zhQuery2] = outbound(plan.zhQueries);
+  const [whQuery, whQuery2] = outbound(plan.wallhavenQueries);
   const enReady = Boolean(whQuery && !hasCjk(whQuery));
   const activeGenre = plan.genre;
   const targetRatio = plan.ratio !== 'any' ? plan.ratio : 'any';
@@ -882,27 +821,6 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
 
   const tasks = [];
   const addTask = (label, run) => tasks.push({ label, run });
-  const taggedSearch = (resolved, series) => searchTaggedCharacter(intent, resolved, series, targetRatio, context.resolution,
-    fetchFn, signal, providers?.wallhavenPage || require('./providers').wallhavenPage, access);
-
-  if (intent?.aliases.includes('wuthering waves')) {
-    const official = publisherWallpapers.filter(item => matchesCharacter(item, intent) &&
-      (targetRatio === 'any' || item.ratio === targetRatio));
-    if (official.length) addTask('Wuthering Waves', () => official);
-    const pending = new Map();
-    for (const language of ['en', 'ja']) {
-      let resolution;
-      const resolved = () => resolution ||= resolveCharacter(intent, language, fetchFn, pending);
-      if (language === 'en') {
-        addTask('Wallhaven', () => taggedSearch(resolved(), 'Wuthering Waves'));
-      }
-      addTask('Bing', () => localizedCharacterSearch(intent, targetRatio, language, resolved(), fetchFn, signal));
-    }
-  } else if (intent && !hasCjk(intent.name)) {
-    const series = intent.aliases.find(alias => /^[a-z\d ]+$/i.test(alias));
-    if (series) addTask('Wallhaven', () => taggedSearch({ name: intent.name }, series));
-  }
-
   if (primaryWebQuery && credentials.serperKey) {
     addTask('Google', () => searchSerper(primaryWebQuery, credentials.serperKey, targetRatio, fetchFn));
   }
@@ -945,7 +863,7 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     let pendingFirst;
     const first = () => pendingFirst ||= readQuery(whQuery, targetRatio, followEmpty && !distinctFallback);
     addTask('Wallhaven', first);
-    if (distinctFallback && !intent?.wallhavenTag) {
+    if (distinctFallback) {
       addTask('Wallhaven', async () => (await first()).length >= 12 ? [] : readQuery(secondQuery, 'any', followEmpty));
     }
   }
@@ -960,9 +878,7 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     }
   }
 
-  function eligibleItem(entry) {
-    if (intent && !matchesCharacter(entry, intent)) return null;
-    const item = intent && (intent.series || intent.wallhavenTag) ? { ...entry, genres: [...new Set([...(entry.genres || []), 'people'])] } : entry;
+  function eligibleItem(item) {
     if (!matchesAnimeStyle(item, context.animeOnly, context.genre)) return null;
     if (context.genre !== 'anime' && !matchesGenre(item, context.genre)) return null;
     if (requireLiteral && !matchesCharacter(item, { name: literal })) return null;

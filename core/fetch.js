@@ -80,6 +80,10 @@ function get(url, options = {}) {
       timeout: options.timeout || 20000,
       signal: options.signal
     }, res => {
+      if (options.signal?.aborted) {
+        res.destroy();
+        return reject(options.signal.reason);
+      }
       if (res.statusCode === 429) {
         res.destroy();
         return reject(sourceCooldown.limited(u.origin, res.headers['retry-after']));

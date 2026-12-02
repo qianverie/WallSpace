@@ -99,7 +99,7 @@
 
   <main id="grid"></main>
   <div id="grid-progress" aria-hidden="true"><div id="grid-progress-thumb"></div></div>
-  <div id="empty-state"><span data-i18n="nothing">这一版没有内容</span></div>
+  <div id="empty-state"><span data-i18n="nothing">这一版没有内容</span><button id="btn-character-style" type="button" data-i18n="characterSwitch" hidden>切换到角色插画</button></div>
   <div id="fatal"><strong data-i18n="bootFailed">启动失败</strong><span id="fatal-detail"></span></div>
 
   <section id="detail" tabindex="-1" aria-hidden="true">
@@ -166,6 +166,21 @@
           </div>
         </div>
 
+        <section class="settings-section" id="library-sync" aria-labelledby="library-heading">
+          <h3 id="library-heading" data-i18n="librarySync">收藏与历史</h3>
+          <p class="settings-note" data-i18n="backupNote">包含收藏、使用历史、构图和显示器方案。合并前可预览差异。</p>
+          <div class="library-actions">
+            <button type="button" class="settings-action" id="btn-export-backup" data-i18n="exportBackup">导出备份</button>
+            <button type="button" class="settings-action" id="btn-import-backup" data-i18n="importBackup">从备份合并</button>
+            <button type="button" class="settings-action" id="btn-import-legacy" data-i18n="importLegacy">导入旧版目录</button>
+          </div>
+          <div class="settings-info" id="backup-status" role="status"></div>
+          <div id="backup-preview" hidden>
+            <button type="button" class="settings-action" id="btn-confirm-merge" data-i18n="confirmMerge">确认合并</button>
+            <button type="button" class="settings-action" id="btn-cancel-merge" data-i18n="cancelMerge">取消</button>
+          </div>
+        </section>
+
         <div class="settings-section">
           <h3 data-i18n="windowMode">显示模式</h3>
           <div class="language-row">
@@ -229,10 +244,6 @@
           <button type="button" class="settings-action" id="btn-save-desktop-profile" data-i18n="saveDesktopProfile">保存显示器方案</button>
           <button type="button" class="settings-action" id="btn-restore-desktop-profile" data-i18n="restoreDesktopProfile">恢复显示器方案</button>
           <div class="settings-info" id="desktop-profile-status" role="status"></div>
-          <div class="settings-info" data-i18n="backupNote">包含收藏、保存的构图和显示器方案。导入时保留本机已有条目。</div>
-          <button type="button" class="settings-action" id="btn-export-backup" data-i18n="exportBackup">导出图库备份</button>
-          <button type="button" class="settings-action" id="btn-import-backup" data-i18n="importBackup">导入图库备份</button>
-          <div class="settings-info" id="backup-status" role="status"></div>
           <div class="settings-action" id="btn-autostart">开机自启 / 关</div>
           <div class="settings-info" id="cache-info">CACHE —</div>
           <div class="settings-action" id="btn-cache-clear" data-i18n="clearCache">清理缓存</div>
@@ -313,6 +324,7 @@
   <div id="toast"></div>
 </div>
 
+<script src="../core/character-catalog.js"></script>
 <script src="search.js"></script>
 <script src="framing.js"></script>
 <script src="app.js"></script>

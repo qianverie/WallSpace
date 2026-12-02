@@ -11,13 +11,14 @@ test('localized names identify Miku without requiring a series', () => {
   for (const query of ['初音', '初音未來', '初音ミク', 'Hatsune Miku wallpaper']) {
     const intent = characterQuery(query, 'anime');
     assert.equal(intent.wallhavenTag.id, 3);
-    assert.ok(matchesCharacter({ title: 'Vocaloid', tags: ['Miku Hatsune'] }, intent));
+    assert.ok(!matchesCharacter({ title: 'Vocaloid', tags: ['Miku Hatsune'] }, intent));
+    assert.ok(matchesCharacter({ source: 'safebooru', purity: 'sfw', tags: ['hatsune_miku', 'vocaloid'] }, intent));
     assert.ok(!matchesCharacter({ title: '初音岛', tags: ['anime'] }, intent));
     assert.ok(!matchesCharacter({ title: '炭治郎', tags: ['鬼灭之刃'] }, intent));
   }
   const intent = characterQuery('莉莉 鸣潮', 'anime');
   assert.ok(!matchesCharacter({ title: '莉莉' }, intent));
-  assert.ok(matchesCharacter({ title: '莉莉', tags: ['鸣潮'] }, intent));
+  assert.ok(matchesCharacter({ source: 'safebooru', purity: 'sfw', tags: ['莉莉', '鸣潮'] }, intent));
 });
 
 test('untranslated subjects survive genre and style expansion', async () => {
@@ -36,10 +37,10 @@ test('unrelated image-engine hits never enter incremental or final results', asy
       width: 1920, height: 1080
     })) });
   };
-  for (const [prompt, expected] of [['初音', '初音未来'], ['幻璃', '幻璃']]) {
+  for (const [prompt, expected] of [['初音', null], ['幻璃', '幻璃']]) {
     const snapshots = [];
     const result = await search({ prompt, context, fetchFn, onProgress: r => snapshots.push(r.items) });
-    assert.deepEqual(result.items.map(item => item.title), [expected]);
+    assert.deepEqual(result.items.map(item => item.title), expected ? [expected] : []);
     assert.ok(snapshots.length);
     assert.ok(snapshots.every(items => items.every(item => item.title === expected)));
   }
@@ -122,6 +123,5 @@ test('named character lookups stay in their selected subject', async () => {
   assert.equal(result.total, 0);
   assert.equal(calls.length, 0);
   await search({ prompt: '莉莉 鸣潮', context, fetchFn });
-  assert.ok(calls.length);
-  assert.ok(calls.every(u => /^(www\.bing\.com|image\.baidu\.com|api\.openverse\.org|commons\.wikimedia\.org)$/.test(u.hostname)));
+  assert.equal(calls.length, 0);
 });

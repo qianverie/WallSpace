@@ -47,7 +47,28 @@ function framingViewport(bounds, width = FRAME_WIDTH, height = FRAME_HEIGHT) {
   };
 }
 
-const framingGeometry = { DEFAULT_FRAMING, FRAME_WIDTH, FRAME_HEIGHT, imagePlacement, monitorBounds, framingViewport };
+// Older saves contain just the provider's generated ID and the geometry.
+function legacyFrameOwner(id) {
+  const parts = /^([^:]+):(.+)$/.exec(id);
+  if (!parts) return null;
+  const [, prefix, value] = parts;
+  if (prefix === 'local' && /^[a-f0-9]{64}$/.test(value)) return { asset: value };
+  if (['bing', 'github', 'anime', 'nekos', 'commons', 'unsplash', 'pexels', 'wallhaven', 'safebooru', 'konachan'].includes(prefix)) {
+    return { source: prefix, sourceId: id };
+  }
+  if (['web', 'baidu', 'serper', 'brave', 'openverse', 'wmc'].includes(prefix) && /^[a-f0-9]{14}$/.test(value)) {
+    return { source: 'aiweb', sourceId: id };
+  }
+  return null;
+}
+
+function frameOwnerKey(owner) {
+  return owner?.asset ? 'asset:' + owner.asset : owner?.source && owner.sourceId
+    ? JSON.stringify([owner.source, owner.sourceId]) : null;
+}
+
+const framingGeometry = { DEFAULT_FRAMING, FRAME_WIDTH, FRAME_HEIGHT, imagePlacement, monitorBounds, framingViewport,
+  legacyFrameOwner, frameOwnerKey };
 if (typeof module !== 'undefined') module.exports = framingGeometry;
 else window.framingGeometry = framingGeometry;
 })();

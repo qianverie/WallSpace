@@ -68,7 +68,8 @@ const I18N = {
     framingControls: 'Ctrl＋滚轮缩放 · 拖动移动 · 滚轮翻阅',
     undoWallpaper: '撤销上次应用', wallpaperUndone: '已恢复上次桌面壁纸',
     desktopProfileNote: '保存每块屏幕当前的壁纸。相同的屏幕布局重新连接时会恢复。',
-    exportBackup: '导出图库备份', importBackup: '导入图库备份', backupExported: '已导出备份', backupImported: '已导入备份', backupFramings: '项构图', backupProfiles: '套方案', backupFavorites: '张收藏', backupUnmatched: '部分方案需匹配的屏幕布局', backupInvalid: '备份格式无效或文件已损坏', backupTooLarge: '备份超过大小上限', backupImageMissing: '部分原图找不到，请恢复原文件后再导出', backupImageUnsupported: '部分原图格式不受支持', backupStorageFailed: '无法保存全部构图，本机存储空间不足或不可用', backupError: '无法读写备份文件', backupNote: '包含收藏、保存的构图和显示器方案。导入时保留本机已有条目。',
+    characterActive: '本次搜索使用角色插画', characterSwitch: '切换到角色插画', characterPhoto: '这是角色名称，当前筛选为摄影', characterPending: '角色待确认，请补充作品和完整角色名', characterEmpty: '暂无安全匹配', characterUnavailable: '角色图源暂不可达',
+    librarySync: '收藏与历史', exportBackup: '导出备份', importBackup: '从备份合并', importLegacy: '导入旧版目录', confirmMerge: '确认合并', cancelMerge: '取消', added: '新增', duplicate: '重复', conflict: '冲突', missing: '缺图', overLimit: '超限', unidentified: '构图归属不明', historyCount: '条历史', backupExported: '已导出备份', backupImported: '已导入备份', backupFramings: '项构图', backupProfiles: '套方案', backupFavorites: '张收藏', backupUnmatched: '部分方案需匹配的屏幕布局', backupInvalid: '备份格式无效或文件已损坏', backupTooLarge: '备份超过大小上限', backupImageMissing: '部分原图找不到，请恢复原文件后再导出', backupImageUnsupported: '部分原图格式不受支持', backupStorageFailed: '无法保存全部构图，本机存储空间不足或不可用', backupError: '无法读写备份文件', backupNote: '包含收藏、使用历史、构图和显示器方案。合并前可预览差异。',
     saveDesktopProfile: '保存显示器方案', restoreDesktopProfile: '恢复显示器方案',
     desktopProfileSaved: '已保存当前屏幕方案', desktopProfileRestored: '已恢复屏幕方案',
     allDisplaysToast: '全部显示器',
@@ -162,7 +163,8 @@ const I18N = {
     framingControls: 'Ctrl + wheel to zoom · Drag to pan · Wheel to browse',
     undoWallpaper: 'UNDO LAST APPLY', wallpaperUndone: 'PREVIOUS DESKTOP WALLPAPER RESTORED',
     desktopProfileNote: 'Save the wallpaper on each display. Reconnecting the same layout restores it.',
-    exportBackup: 'Export library backup', importBackup: 'Import library backup', backupExported: 'Backup exported', backupImported: 'Backup imported', backupFramings: 'framings', backupProfiles: 'display profiles', backupFavorites: 'favorites', backupUnmatched: 'Some profiles require a matching display layout', backupInvalid: 'Invalid or damaged backup file', backupTooLarge: 'Backup exceeds the size limit', backupImageMissing: 'An original image is missing. Restore the file before exporting.', backupImageUnsupported: 'An original image uses an unsupported format.', backupStorageFailed: 'Some framings could not be saved in local storage', backupError: 'Could not read or write the backup file', backupNote: 'Includes favorites, saved framings and display profiles. Import preserves existing entries.',
+    characterActive: 'Character art for this search', characterSwitch: 'Switch to character art', characterPhoto: 'Character name detected in photography mode', characterPending: 'Confirm the full character name and series', characterEmpty: 'No verified general-rated matches', characterUnavailable: 'Character sources temporarily unavailable',
+    librarySync: 'Favorites and history', exportBackup: 'Export backup', importBackup: 'Merge backup', importLegacy: 'Import older installation', confirmMerge: 'Confirm merge', cancelMerge: 'Cancel', added: 'new', duplicate: 'duplicates', conflict: 'conflicts', missing: 'missing images', overLimit: 'over limit', unidentified: 'framings with unknown ownership', historyCount: 'history entries', backupExported: 'Backup exported', backupImported: 'Backup imported', backupFramings: 'framings', backupProfiles: 'display profiles', backupFavorites: 'favorites', backupUnmatched: 'Some profiles require a matching display layout', backupInvalid: 'Invalid or damaged backup file', backupTooLarge: 'Backup exceeds the size limit', backupImageMissing: 'An original image is missing. Restore the file before exporting.', backupImageUnsupported: 'An original image uses an unsupported format.', backupStorageFailed: 'Some framings could not be saved in local storage', backupError: 'Could not read or write the backup file', backupNote: 'Includes favorites, history, framings and display profiles. Review changes before merging.',
     saveDesktopProfile: 'SAVE DISPLAY PROFILE', restoreDesktopProfile: 'RESTORE DISPLAY PROFILE',
     desktopProfileSaved: 'DISPLAY PROFILE SAVED', desktopProfileRestored: 'DISPLAY PROFILE RESTORED',
     allDisplaysToast: 'ALL DISPLAYS',
@@ -256,7 +258,8 @@ const I18N = {
     framingControls: 'Ctrl＋ホイールで拡大縮小 · ドラッグで移動 · ホイールで画像切替',
     undoWallpaper: '最後の適用を取り消す', wallpaperUndone: '以前の壁紙に戻しました',
     desktopProfileNote: '各画面の壁紙を保存します。同じ画面構成を再接続すると復元されます。',
-    exportBackup: 'ライブラリをエクスポート', importBackup: 'ライブラリをインポート', backupExported: 'バックアップを保存しました', backupImported: 'バックアップを読み込みました', backupFramings: '件の構図', backupProfiles: '件の画面設定', backupFavorites: '件のお気に入り', backupUnmatched: '一部の画面設定は一致する画面構成が必要です', backupInvalid: '無効または破損したバックアップです', backupTooLarge: 'バックアップがサイズ制限を超えています', backupImageMissing: '元画像がありません。ファイルを復元してから書き出してください。', backupImageUnsupported: '未対応の形式の元画像が含まれています。', backupStorageFailed: '一部の構図をローカルに保存できませんでした', backupError: 'バックアップを読み書きできませんでした', backupNote: 'お気に入り、保存した構図、画面設定を含みます。既存のデータは保持されます。',
+    characterActive: '今回の検索はキャラクターイラスト', characterSwitch: 'キャラクターイラストに切り替え', characterPhoto: '写真モードでキャラクター名が指定されています', characterPending: '作品名と正式なキャラクター名を確認してください', characterEmpty: '安全な一致結果はありません', characterUnavailable: '画像ソースに接続できません',
+    librarySync: 'お気に入りと履歴', exportBackup: 'バックアップを書き出す', importBackup: 'バックアップを統合', importLegacy: '旧版フォルダーを読み込む', confirmMerge: '統合する', cancelMerge: 'キャンセル', added: '新規', duplicate: '重複', conflict: '競合', missing: '画像不足', overLimit: '上限超過', unidentified: '帰属不明の構図', historyCount: '件の履歴', backupExported: 'バックアップを保存しました', backupImported: 'バックアップを読み込みました', backupFramings: '件の構図', backupProfiles: '件の画面設定', backupFavorites: '件のお気に入り', backupUnmatched: '一部の画面設定は一致する画面構成が必要です', backupInvalid: '無効または破損したバックアップです', backupTooLarge: 'バックアップがサイズ制限を超えています', backupImageMissing: '元画像がありません。ファイルを復元してから書き出してください。', backupImageUnsupported: '未対応の形式の元画像が含まれています。', backupStorageFailed: '一部の構図をローカルに保存できませんでした', backupError: 'バックアップを読み書きできませんでした', backupNote: 'お気に入り、履歴、構図、画面設定を含みます。統合前に変更を確認できます。',
     saveDesktopProfile: '画面設定を保存', restoreDesktopProfile: '画面設定を復元',
     desktopProfileSaved: '画面設定を保存しました', desktopProfileRestored: '画面設定を復元しました',
     allDisplaysToast: 'すべてのディスプレイ',
@@ -307,7 +310,7 @@ const MODES = [
   ['fit', 'modeFit', 'noteFit'], ['tile', 'modeTile', 'noteTile'],
   ['center', 'modeCenter', 'noteCenter'], ['span', 'modeSpan', 'noteSpan']
 ];
-const { DEFAULT_FRAMING, imagePlacement, monitorBounds, framingViewport } = window.framingGeometry;
+const { DEFAULT_FRAMING, imagePlacement, monitorBounds, framingViewport, frameOwnerKey } = window.framingGeometry;
 const FRAMING_KEY_PREFIX = 'wallscape.framing:';
 const MIN_PREVIEW_ZOOM = 0.25;
 const MAX_PREVIEW_ZOOM = 5;
@@ -437,6 +440,7 @@ async function boot() {
   S.settings = d.settings || {};
   setFavorites(d.favorites || []);
   S.history = d.history || [];
+  importedFrames = new Map(d.libraryFramings || []);
   S.credentials = d.credentials || {};
   S.folders = d.folders || [];
   S.status = d.status || null;
@@ -806,6 +810,7 @@ function buildFilters() {
         const restart = ['scope', 'animeOnly', 'genre', 'ratio', 'resolution'].includes(key);
         const submitted = Boolean(onlineSearchKey);
         if (restart) resetOnlineSearch();
+        if (key === 'animeOnly') illustrationQuery = null;
         S[key] = next;
         persistFilters();
         $('#grid').scrollTop = 0;
@@ -834,6 +839,7 @@ function paintClearFilters() {
 }
 
 function clearFilters() {
+  illustrationQuery = null;
   S.scope = 'all'; S.animeOnly = false; S.genre = 'all'; S.tone = 'any'; S.ratio = 'any';
   S.resolution = 'any'; S.query = '';
   cancelAiSearch();
@@ -887,6 +893,8 @@ function issueDetails(result) {
 }
 
 function aiStatus() {
+  if (characterNotice()) return characterNotice();
+  if (!S.aiBusy && S.aiMeta?.characterStatus) return S.aiMeta.characterStatus;
   if (S.aiBusy) return 'aiSearching';
   if (S.aiMeta?.stopped) return 'aiStopped';
   const status = searchOutcome(S.aiMeta || {});
@@ -914,7 +922,7 @@ function paintAiBanner() {
   const status = aiStatus();
   const progress = S.aiBusy && meta.total ? meta.completed + '/' + meta.total : '';
   const planning = (meta.planningDegraded || meta.aiError) && t('plannerFallback');
-  const parts = [status && t(status), progress, searchReason(meta), planning, meta.plan && tag, meta.plan?.summary,
+  const parts = [illustrationQuery === S.query && t('characterActive'), status && t(status), progress, searchReason(meta), planning, meta.plan && tag, meta.plan?.summary,
     channels, meta.failed?.join(' / ')].filter(Boolean);
   text.textContent = parts.join(' · ');
   text.title = [text.textContent, issueDetails(meta)].filter(Boolean).join(' · ');
@@ -974,7 +982,7 @@ async function submitAiSearch() {
     const displayRatio = primary ? formatAspectLabel(primary.width, primary.height) : formatAspectLabel(stageW, stageH);
     const displayRatioBucket = primary ? ratioOf(primary.width, primary.height) : ratioOf(stageW, stageH);
     result = await api.aiSearch(id, prompt, {
-      genre: S.genre, animeOnly: S.animeOnly, tone: S.tone, ratio: S.ratio, resolution: S.resolution, displayRatio, displayRatioBucket
+      genre: S.genre, animeOnly: characterStyle(), tone: S.tone, ratio: S.ratio, resolution: S.resolution, displayRatio, displayRatioBucket
     });
   } catch {
     result = { ok: false };
@@ -1024,7 +1032,7 @@ function wallhavenRatingAllowed(item) {
 
 function matchesFilters(item, defaultTone, saved = false) {
   if (item.source === 'wallhaven' && !wallhavenRatingAllowed(item)) return false;
-  if (!wallpaperSearch.matchesAnimeStyle(item, S.animeOnly, S.genre, saved)) return false;
+  if (!wallpaperSearch.matchesAnimeStyle(item, characterStyle(), S.genre, saved)) return false;
   if (!wallpaperSearch.matchesGenre(item, S.genre)) return false;
   if (S.tone !== 'any' && (item.tone || defaultTone) !== S.tone) return false;
   if (S.ratio !== 'any') {
@@ -1053,19 +1061,30 @@ function scopedItems() {
   return items.concat(named).filter(item => matchesFilters(item, 'neutral', S.scope === 'saved' || favoriteById.get(item.id) === item));
 }
 
+let illustrationQuery = null;
+function characterStyle() { return S.animeOnly || (illustrationQuery !== null && illustrationQuery === S.query); }
 function selectedCharacterIntent() {
-  return S.animeOnly && !wallpaperSearch.isNonPeopleGenre(S.genre) ? wallpaperSearch.characterQuery(S.query, 'anime') : null;
+  return wallpaperSearch.characterQuery(S.query, characterStyle() ? 'anime' : S.genre);
+}
+function characterNotice() {
+  const intent = selectedCharacterIntent();
+  if (!intent) return '';
+  if (intent.pending) return 'characterPending';
+  if (!characterStyle()) return 'characterPhoto';
+  return '';
 }
 
 function applyFilters() {
+  const intent = selectedCharacterIntent();
+  $('#paper-image').hidden = Boolean(intent);
+  if (intent && (intent.pending || !characterStyle())) { S.filtered = []; return; }
   if (S.aiResults) {
-    S.filtered = S.aiResults.filter(item => matchesFilters(item));
+    S.filtered = S.aiResults.filter(item => matchesFilters(item) && (!intent || wallpaperSearch.matchesCharacter(item, intent)));
     if (S.aiSortActive && S.sort === 'popular') S.filtered.sort(wallpaperSearch.comparePopularity);
     else if (S.aiSortActive && S.sort === 'newest') S.filtered.sort(wallpaperSearch.compareDate);
     return;
   }
   const words = wallpaperSearch.terms(S.query);
-  const intent = selectedCharacterIntent();
   S.filtered = scopedItems().filter(item => intent ? wallpaperSearch.matchesCharacter(item, intent, customName(item)) :
     !words.length || (S.scope === 'all' && onlineItems.has(item.id)) ||
     wallpaperSearch.matches(wallpaperSearch.indexWithName(item, customName(item)), words));
@@ -1095,6 +1114,7 @@ function renderSearch(append = false, preservePosition = append) {
 }
 
 function paintSearchCount() {
+  $('#btn-character-style').hidden = characterNotice() !== 'characterPhoto';
   if (S.aiResults) {
     $('#search-result').textContent = `${pad(S.filtered.length)} / ${pad(S.aiResults.length)}`;
     $('#search-result').title = '';
@@ -1106,7 +1126,7 @@ function paintSearchCount() {
   }
   const additional = [...onlineItems.keys()].filter(id => !indexedItems.has(id)).length;
   const count = `${pad(S.filtered.length)} / ${pad(Math.max(S.items.length + additional, S.filtered.length))}`;
-  $('#search-result').textContent = [onlineStatus && t(onlineStatus), searchReason(onlineMeta), count].filter(Boolean).join(' · ');
+  $('#search-result').textContent = [illustrationQuery === S.query && t('characterActive'), onlineStatus && t(onlineStatus), searchReason(onlineMeta), count].filter(Boolean).join(' · ');
   $('#search-result').title = issueDetails(onlineMeta);
   paintWallhavenMore();
   paintBackToTop();
@@ -1516,7 +1536,7 @@ function previewMonitor() {
 function previewReady() {
   return Boolean(S.current && S.previewImage?.url && previewLayout && !previewTurn &&
     previewLayout.preview === S.previewImage && previewLayout.monitor === previewMonitor() &&
-    previewLayout.style === previewStyle() && (!needsSourceSize() || S.previewImage.sourceSize));
+    previewLayout.style === previewStyle() && !S.previewImage.matchingFrame && (!needsSourceSize() || S.previewImage.sourceSize));
 }
 
 function paintApplyControls() {
@@ -1524,12 +1544,24 @@ function paintApplyControls() {
   $('#btn-export-framed').disabled = !previewReady() || !previewMonitor();
 }
 
-function readFraming(id) {
+let importedFrames = new Map();
+function storedFraming(id) {
   try {
     const framing = JSON.parse(localStorage.getItem(FRAMING_KEY_PREFIX + id));
     if (framing && framing.zoom >= MIN_PREVIEW_ZOOM && framing.zoom <= MAX_PREVIEW_ZOOM &&
         [framing.zoom, framing.x, framing.y].every(Number.isFinite)) return framing;
   } catch (e) { /* invalid or unavailable local storage */ }
+  return null;
+}
+
+function readFraming(item, asset) {
+  const key = frameOwnerKey(item.source === 'local' ? { asset } : { source: item.source, sourceId: item.sourceId || item.id });
+  for (const frame of [storedFraming(item.id), importedFrames.get(item.id)]) {
+    if (frame && (!frame.owner || frameOwnerKey(frame.owner) === key)) return frame;
+  }
+  if (key) for (const frame of importedFrames.values()) {
+    if (frameOwnerKey(frame.owner) === key) return frame;
+  }
   return DEFAULT_FRAMING;
 }
 
@@ -1547,16 +1579,28 @@ function flushFraming() {
   applyFramingFrame();
 }
 
-function saveFraming(reset = false) {
+async function saveFraming(reset = false) {
   if (!S.current || !S.previewImage?.url) return;
   if (!reset) flushFraming();
-  const key = FRAMING_KEY_PREFIX + S.current.id;
+  const item = S.current, preview = S.previewImage;
+  const operation = (preview.framingOperation || 0) + 1;
+  preview.framingOperation = operation;
+  const currentOperation = () => S.previewImage === preview && preview.framingOperation === operation;
+  const key = FRAMING_KEY_PREFIX + item.id;
   const { zoom, x, y } = S.framing;
   try {
-    if (reset || (zoom === 1 && x === 0 && y === 0)) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(S.framing));
+    const asset = item.source === 'local' ? await api.localFramingAsset(item.id, item.localPath) : null;
+    if (!currentOperation()) return;
+    if (item.source === 'local' && !asset) throw new Error('Missing local asset');
+    const owner = asset ? { asset } : { source: item.source, sourceId: item.sourceId || item.id };
+    const defaults = reset || (zoom === 1 && x === 0 && y === 0);
+    const overridesImport = importedFrames.has(item.id) || [...importedFrames.values()].some(frame =>
+      frame.owner && frameOwnerKey(frame.owner) === frameOwnerKey(owner));
+    if (defaults && !overridesImport) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify({ ...(defaults ? DEFAULT_FRAMING : { zoom, x, y }),
+      ...(frameOwnerKey(owner) && { owner }) }));
   } catch (e) {
-    toast(t('saveFailed'));
+    if (currentOperation()) toast(t('saveFailed'));
     return;
   }
   if (reset) {
@@ -1916,7 +1960,8 @@ function openDetail(item, card, direction = 0, sequence = null) {
   S.current = item; S.currentCard = card;
   displayState = 'pending';
   stopFramingAnimation();
-  S.framing = readFraming(item.id);
+  const { x, y, zoom } = readFraming(item);
+  S.framing = { x, y, zoom };
   targetFraming = { ...S.framing };
   previewLayout = null;
   lastHudZoom = -1;
@@ -1935,6 +1980,19 @@ function openDetail(item, card, direction = 0, sequence = null) {
   const img = $('#detail-preview');
   img.style.transition = 'none';
   const preview = loadPreviewImage(item);
+  if (item.source === 'local' && (storedFraming(item.id)?.owner?.asset ||
+      [...importedFrames.values()].some(frame => frame.owner?.asset))) {
+    preview.matchingFrame = true;
+    const initialTarget = targetFraming;
+    api.localFramingAsset(item.id, item.localPath).then(asset => {
+      if (!asset || S.previewImage !== preview || targetFraming !== initialTarget) return;
+      const { x, y, zoom } = readFraming(item, asset);
+      setTargetFraming({ x, y, zoom }, true);
+    }).catch(() => {}).finally(() => {
+      preview.matchingFrame = false;
+      if (S.previewImage === preview) paintApplyControls();
+    });
+  }
   $('#detail-tags').textContent = detailMetadata(item);
 
   d.classList.remove('is-closing'); d.classList.add('is-open');
@@ -2397,19 +2455,38 @@ async function desktopAction(action, success, selector) {
 function localFramings() {
   return Object.keys(localStorage).filter(key => key.startsWith(FRAMING_KEY_PREFIX)).map(key => {
     const id = key.slice(FRAMING_KEY_PREFIX.length);
-    return [id, readFraming(id)];
-  });
+    return [id, storedFraming(id)];
+  }).filter(([, frame]) => frame);
 }
 
-async function transferBackup(importing) {
+let mergeToken = null;
+let backupRevision = 0;
+function clearBackupPreview() {
+  backupRevision++;
+  if (mergeToken) api.cancelBackup(mergeToken);
+  mergeToken = null;
+  $('#backup-preview').hidden = true;
+}
+async function transferBackup(action) {
   const output = $('#backup-status');
-  const buttons = [$('#btn-export-backup'), $('#btn-import-backup')];
+  const buttons = ['btn-export-backup', 'btn-import-backup', 'btn-import-legacy', 'btn-confirm-merge'].map(id => $('#' + id));
   if (buttons.some(button => button.disabled)) return;
   buttons.forEach(button => { button.disabled = true; });
+  const token = mergeToken;
+  if (action === 'confirm') mergeToken = null;
+  clearBackupPreview();
+  const revision = backupRevision;
   output.textContent = t('checking');
   output.title = '';
   try {
-    const result = await (importing ? api.importBackup() : api.exportBackup(localFramings()));
+    let result;
+    if (action === 'export') result = await api.exportBackup(localFramings());
+    else if (action === 'confirm') result = await api.confirmBackup(token);
+    else result = await api.importBackup(action, localFramings());
+    if (revision !== backupRevision && action !== 'confirm') {
+      if (result.token) api.cancelBackup(result.token);
+      return;
+    }
     if (result.canceled) { output.textContent = ''; return; }
     if (!result.ok) {
       output.title = result.error || '';
@@ -2418,22 +2495,27 @@ async function transferBackup(importing) {
       output.textContent = t(message || 'backupError');
       return;
     }
-    let storageFailed = false;
-    if (importing) {
+    if (result.token) {
+      mergeToken = result.token;
+      output.textContent = ['added', 'duplicate', 'conflict', 'missing', 'overLimit', 'unidentified']
+        .filter(key => key !== 'unidentified' || result.summary[key])
+        .map(key => t(key) + ' ' + result.summary[key]).join(' · ');
+      $('#backup-preview').hidden = false;
+      $('#btn-confirm-merge').focus();
+      return;
+    }
+    if (action === 'confirm') {
       setFavorites(result.favorites);
-      for (const [id, frame] of result.framings) {
-        const key = FRAMING_KEY_PREFIX + id;
-        try { if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(frame)); }
-        catch { storageFailed = true; }
-      }
+      S.history = result.history;
+      importedFrames = new Map(result.framings);
       renderSearch(false, true);
     }
-    const { favorites, framings, profiles } = result.count;
-    output.textContent = [
-      t(importing ? 'backupImported' : 'backupExported'),
-      favorites + ' ' + t('backupFavorites'), framings + ' ' + t('backupFramings'), profiles + ' ' + t('backupProfiles'),
-      result.unmatched ? t('backupUnmatched') : '', storageFailed ? t('backupStorageFailed') : ''
-    ].filter(Boolean).join(' · ');
+    const { favorites, history, framings, profiles } = result.count;
+    output.textContent = [t(action === 'export' ? 'backupExported' : 'backupImported'),
+      favorites + ' ' + t('backupFavorites'), history + ' ' + t('historyCount'),
+      framings + ' ' + t('backupFramings'), profiles + ' ' + t('backupProfiles'),
+      result.summary?.unidentified && t('unidentified') + ' ' + result.summary.unidentified,
+      result.unmatched ? t('backupUnmatched') : ''].filter(Boolean).join(' · ');
   } catch (error) {
     output.title = error.message;
     output.textContent = t('backupError');
@@ -2526,6 +2608,8 @@ async function refreshCacheInfo() {
 function closeSettings() {
   const s = $('#settings');
   if (!s.classList.contains('is-open')) return;
+  clearBackupPreview();
+  $('#backup-status').textContent = '';
   toast(t('settingsClosed'));
   s.classList.add('is-closing');
   const finish = () => {
@@ -2615,7 +2699,7 @@ function filteredWallhaven() {
 }
 
 function onlineFilters() {
-  return { animeOnly: S.animeOnly, genre: S.genre, ratio: S.ratio, resolution: S.resolution, sort: S.sort };
+  return { animeOnly: characterStyle(), genre: S.genre, ratio: S.ratio, resolution: S.resolution, sort: S.sort };
 }
 
 function mergeOnlinePage(result, preserveOrder = true, refreshFirst = false) {
@@ -2639,6 +2723,7 @@ function wallhavenBrowseKey(includeSearch = false) {
 }
 
 function wallhavenMorePage() {
+  if (selectedCharacterIntent()) return null;
   if (S.scope !== 'all' || S.aiResults || S.resolution === 'unknown' || S.settings.wallhavenPurity === '000') return null;
   if (wallpaperSearch.normalize(S.query)) return wallhavenNextSearchPage;
   const feed = S.sources.find(entry => entry.id === 'wallhaven');
@@ -2678,7 +2763,7 @@ function paintWallhavenMore() {
   if (onlineStatus) message = onlineStatus;
   if (S.aiResults) message = aiStatus() || 'searchEmpty';
   if (message === 'searchEmpty' && selectedCharacterIntent()?.series) message = 'noCharacterMatch';
-  empty.textContent = t(message);
+  empty.textContent = t(characterNotice() || onlineMeta?.characterStatus || message);
 }
 
 function wallhavenCooldown(result) {
@@ -2748,6 +2833,7 @@ function canPrefetchWallhaven() {
 }
 
 function resetOnlineSearch() {
+  if (onlineStatus === 'searchLoading') api.cancelSources?.();
   clearTimeout(autoLoadTimer);
   autoLoadTimer = 0;
   autoLoadFailures = 0;
@@ -2767,6 +2853,7 @@ function paintAiProviderWords() {
 function syncSearchInput() {
   const value = $('#search').value;
   if (value !== S.query) {
+    illustrationQuery = null;
     S.query = value;
     if (S.aiResults) exitAiResults();
     resetOnlineSearch();
@@ -2786,8 +2873,8 @@ async function submitSearch(userSubmitted = true, force = false) {
   const words = wallpaperSearch.terms(query);
   const namedMatch = words.length && S.favorites.some(item => item.customName &&
     wallpaperSearch.matches({ text: wallpaperSearch.normalize(item.customName) }, words));
-  if (!words.length || namedMatch || S.scope !== 'all' ||
-      !S.sources.some(entry => entry.configured && entry.searchable)) {
+  if (!words.length || characterNotice() || S.scope !== 'all' ||
+      (!selectedCharacterIntent() && (namedMatch || !S.sources.some(entry => entry.configured && entry.searchable)))) {
     toast(`${pad(S.filtered.length)} ${t('images')}`);
     return;
   }
@@ -2921,12 +3008,20 @@ function bind() {
     paintAiMode();
     toast(t(S.aiMode ? 'aiModeOn' : 'aiModeOff'));
     if (S.aiMode) {
+      resetOnlineSearch();
       closeSuggestions();
       if ($('#search').value.trim()) submitAiSearch();
       else $('#search').focus();
     } else if (S.aiResults) {
       exitAiResults();
     }
+  });
+  $('#btn-character-style').addEventListener('click', () => {
+    illustrationQuery = S.query;
+    resetOnlineSearch();
+    renderSearch();
+    if (S.aiMode) submitAiSearch();
+    else submitSearch();
   });
   $('#btn-ai-exit').addEventListener('click', exitAiResults);
   $('#btn-ai-cancel').addEventListener('click', () => {
@@ -2975,8 +3070,13 @@ function bind() {
     desktopAction(api.undoWallpaper, 'wallpaperUndone', '#receipt');
   });
   $('#btn-save-desktop-profile').addEventListener('click', () => desktopAction(api.saveDesktopProfile, 'desktopProfileSaved', '#desktop-profile-status'));
-  $('#btn-export-backup').addEventListener('click', () => transferBackup(false));
-  $('#btn-import-backup').addEventListener('click', () => transferBackup(true));
+  $('#btn-export-backup').addEventListener('click', () => transferBackup('export'));
+  $('#btn-import-backup').addEventListener('click', () => transferBackup('backup'));
+  $('#btn-import-legacy').addEventListener('click', () => transferBackup('legacy'));
+  $('#btn-confirm-merge').addEventListener('click', () => transferBackup('confirm'));
+  $('#btn-cancel-merge').addEventListener('click', () => {
+    clearBackupPreview(); $('#backup-status').textContent = ''; $('#btn-import-backup').focus();
+  });
   $('#btn-restore-desktop-profile').addEventListener('click', () => desktopAction(api.restoreDesktopProfile, 'desktopProfileRestored', '#desktop-profile-status'));
   $('#btn-fav').addEventListener('click', toggleFav);
   $('#btn-rename-favorite').addEventListener('click', openFavoriteNameDialog);

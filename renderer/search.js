@@ -1,6 +1,7 @@
 'use strict';
 
 const wallpaperSearch = (() => {
+  const catalog = typeof module === 'object' ? require('../core/character-catalog') : characterCatalog;
   const cache = new WeakMap();
   const nameCache = new WeakMap();
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
@@ -44,16 +45,11 @@ const wallpaperSearch = (() => {
       ? text.includes(name) : (' ' + text + ' ').includes(' ' + name + ' ');
   }
 
-  // Wallhaven tag 3 identifies the same character across localized search terms.
-  const mikuNames = ['hatsune miku', 'miku hatsune', '初音未来', '初音未來', '初音ミク', '初音ミクちゃん'];
-  const mikuQueries = new Set([...mikuNames, '初音']);
-
   function characterQuery(value, genre = 'all') {
     const query = normalize(value).replace(/^(?:帮我找|幫我找|我想找|搜索|搜尋)(?:几张|幾張)?/u, '')
       .replace(/(?:的?高清壁纸|的?高清壁紙|的?壁纸|的?壁紙)|\b(?:wallpapers?|4k)\b/gu, ' ').trim();
-    if (mikuQueries.has(query)) return {
-      name: 'hatsune miku', names: mikuNames, series: '', aliases: [], wallhavenTag: { id: 3, name: 'Hatsune Miku' }, chineseName: '初音未来'
-    };
+    const known = catalog.identify(value);
+    if (known) return known;
     for (const names of seriesNames) {
       const aliases = names.map(normalize);
       const series = aliases.find(alias => hasName(query, alias));
@@ -66,21 +62,37 @@ const wallpaperSearch = (() => {
     if (quoted) {
       const name = normalize(quoted[1]);
       const series = query.replace(name, '').trim();
-      if (name) return { name, series, aliases: series ? [series] : [] };
+      if (name) return { name, series, aliases: series ? [series] : [], pending: !series };
     }
     const pair = query.split(/\s+/u);
     if (genre === 'anime' && pair.length === 2 && pair.every(part => /^[\p{Script=Han}]{2,8}$/u.test(part))) {
       return { name: pair[0], series: pair[1], aliases: [pair[1]] };
     }
+    if (/(?:动漫|動畫|アニメ|游戏|遊戲)?角色|キャラクター|\b(?:anime|game) character\b/iu.test(query) &&
+        !/^(?:动漫|動畫|游戏|遊戲)?角色$|^(?:anime|game) character$/iu.test(query)) return { pending: true };
     return null;
   }
 
+  function verifiedCharacter(item, intent) {
+    if (item.purity !== 'sfw' || !Array.isArray(item.tags)) return false;
+    if (item.source === 'wallhaven') return Boolean(intent.wallhavenTag && item.tags.includes('wallhaven:id:' + intent.wallhavenTag.id));
+    const tokens = ['safebooru', 'konachan'].includes(item.source) && intent[item.source];
+    return Boolean(tokens && tokens.every(token => item.tags.includes(token)));
+  }
+
   function matchesCharacter(item, intent, customName = '') {
+    if (intent.pending) return false;
+    if (intent.id) return verifiedCharacter(item, intent);
+    if (intent.series) {
+      if (item.source !== 'safebooru' || item.purity !== 'sfw' || !Array.isArray(item.tags)) return false;
+      const works = intent.aliases.map(normalize);
+      return item.tags.some(tag => works.includes(normalize(tag))) && item.tags.some(tag => {
+        const [name, work] = tag.split('_(');
+        return normalize(name) === intent.name && (!work || works.includes(normalize(work)));
+      });
+    }
     const labels = normalize([customName, item.title, ...(item.tags || []), ...(item.tagsCn || [])].join(' '));
-    if (!(intent.names || [intent.name]).some(name => hasName(labels, name))) return false;
-    if (!intent.series) return true;
-    const evidence = labels + ' ' + normalize(item.description);
-    return intent.aliases.some(alias => hasName(evidence, alias));
+    return (intent.names || [intent.name]).some(name => hasName(labels, name));
   }
 
   const genreIds = Object.freeze(['all', 'people', 'landscape', 'animals', 'architecture', 'space', 'abstract']);

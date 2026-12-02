@@ -257,11 +257,11 @@ test('ordinary character search shares cancellation, deadlines and cooldowns wit
       './core/ai-search': { search: opts => require('../core/ai-search').search({ ...opts, cooldown }) }
     },
     fetch: async (url, opts) => {
-      if (new URL(url).hostname === 'image.baidu.com') {
+      if (new URL(url).hostname === 'safebooru.org') {
         limited++;
         return new Response('', { status: 429, headers: { 'retry-after': '180' } });
       }
-      if (new URL(url).hostname === 'www.bing.com') { signals.push(opts.signal); return slow.promise; }
+      if (new URL(url).hostname === 'konachan.net') { signals.push(opts.signal); return slow.promise; }
       return Response.json({});
     }
   });
@@ -274,7 +274,7 @@ test('ordinary character search shares cancellation, deadlines and cooldowns wit
   t.mock.timers.tick(12000);
   const result = await next;
   assert.equal(result.status, 'timeout');
-  assert.deepEqual(result.items, [ready]);
+  assert.deepEqual(result.items, []);
   assert.ok(result.issues.some(e => e.code === 'COOLDOWN' && Number.isFinite(e.retryAt)));
   assert.ok(result.issues.some(e => e.code === 'TIMEOUT'));
   assert.equal(limited, 1);
@@ -857,16 +857,21 @@ test('portable favorites, framings and a dual-display profile survive import, re
   const framings = [[item.id, { x: 0.12, y: -0.2, zoom: 1.5 }]];
   const exported = await exporting.exportBackup(framings);
   assert.equal(exported.ok, true, exported.error);
-  assert.deepEqual(exported.count, { favorites: 1, framings: 1, profiles: 1 });
+  assert.deepEqual(exported.count, { favorites: 1, history: 0, framings: 1, profiles: 1 });
   fs.unlinkSync(source);
 
   const monitors = screens('NEW-LEFT', 'NEW-PRIMARY').reverse();
   const engine = fakeDesktop(monitors);
   const target = path.join(dir, 'importer');
-  const imported = await openApp(target, engine, backupFile).importBackup();
+  const importer = openApp(target, engine, backupFile);
+  const preview = await importer.importBackup();
+  assert.equal((await importer.bootstrap()).favorites.length, 0);
+  const imported = await importer.confirmBackup(preview.token);
   assert.equal(imported.ok, true, imported.error);
   assert.equal(imported.unmatched, 0);
-  assert.deepEqual(imported.framings, framings);
+  const asset = require('node:crypto').createHash('sha256').update(png).digest('hex');
+  assert.deepEqual(imported.framings, [[item.id, { ...framings[0][1], owner: { asset } }]]);
+  assert.equal(await importer.localFramingAsset(item.id, imported.favorites[0].localPath), asset);
   assert.equal(engine.batches.length, 0);
   const reopened = openApp(target, engine, backupFile);
   const [favorite] = (await reopened.bootstrap()).favorites;
@@ -877,6 +882,23 @@ test('portable favorites, framings and a dual-display profile survive import, re
   const restored = await reopened.restoreDesktopProfile();
   assert.equal(restored.ok, true, restored.error);
   assert.deepEqual(engine.batches, [[{ id: 'NEW-LEFT', wallpaper: favorite.localPath }]]);
+});
+
+test('manual cache clear retains a remote original referenced only by history', async t => {
+  const dir = tempDir(t), cache = path.join(dir, 'cache');
+  const url = 'https://example.org/library-history.png';
+  const store = new Store(path.join(dir, 'data'));
+  store.pushHistory({ id: 'old', source: 'commons', title: 'old', fullUrl: url });
+  store.pushHistory({ id: 'current', source: 'commons', title: 'current', fullUrl: url + '?2' });
+  fs.mkdirSync(cache, { recursive: true });
+  const digest = require('node:crypto').createHash('sha1').update(url).digest('hex').slice(0, 18);
+  const file = path.join(cache, digest + '.png');
+  fs.writeFileSync(file, png);
+  fs.writeFileSync(path.join(cache, 'unused.png'), png);
+  const api = openApp(dir, fakeDesktop(screens('left', 'primary')));
+  assert.equal((await api.cacheClear()).ok, true);
+  assert.deepEqual(fs.readFileSync(file), png);
+  assert.ok(!fs.existsSync(path.join(cache, 'unused.png')));
 });
 
 test('detail export and apply carry the displayed physical crop through preload and main', async t => {
@@ -2112,4 +2134,42 @@ test('legacy recovery shares six candidate reads and stops pending recovery on k
   assert.deepEqual(await old, []);
   await new Promise(setImmediate);
   assert.equal(calls.length, 8);
+});
+
+test('renderer mode switches abort both character IPC directions before late 429 responses', async t => {
+  const calls = [];
+  const cooldown = require('../core/fetch').createCooldown();
+  const api = openApp(tempDir(t), fakeDesktop(screens('main')), null, {
+    modules: { './core/ai-search': { search: opts => require('../core/ai-search').search({ ...opts, cooldown }) } },
+    fetch: (url, { signal }) => {
+      if (new URL(url).hostname !== 'safebooru.org') return Promise.resolve(Response.json([]));
+      const pending = Promise.withResolvers();
+      calls.push({ signal, pending });
+      return pending.promise;
+    }
+  });
+  const h = harness({ searchSources: api.searchSources, cancelSources: api.cancelSources,
+    aiSearch: api.aiSearch, aiCancel: api.aiCancel, on: api.on });
+  h.state.animeOnly = true;
+  h.$('#search').value = 'Frieren';
+  h.$('#search').fire('input');
+  const first = h.run('submitSearch()');
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 1);
+  h.$('#btn-ai-mode').fire('click');
+  await new Promise(setImmediate);
+  assert.ok(calls[0].signal.aborted);
+  assert.equal(calls.length, 2);
+  calls[0].pending.resolve(new Response('', { status: 429 }));
+  await first;
+  h.$('#btn-ai-mode').fire('click');
+  assert.ok(calls[1].signal.aborted);
+  calls[1].pending.resolve(new Response('', { status: 429 }));
+  await new Promise(setImmediate);
+  const third = h.run('submitSearch()');
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 3);
+  calls[2].pending.resolve(Response.json([]));
+  await third;
+  assert.doesNotThrow(() => cooldown.check('https://safebooru.org'));
 });
