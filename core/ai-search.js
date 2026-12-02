@@ -258,16 +258,32 @@ function translateZhToEn(raw) {
   return [...new Set(translated.join(' ').split(/\s+/).filter(Boolean))].join(' ');
 }
 
+// Apply punctuation tolerance only inside known media phrases. Names such as
+// Jean-Luc and subjects such as Art Deco retain their original spelling.
+const querySeparator = String.raw`[\s\p{P}\p{S}]+`;
+const mediaPhrases = [
+  `digital${querySeparator}(?:art(?:works?)?|paintings?|illustrations?)`,
+  `(?:game|concept|fan)(?:${querySeparator})?art`,
+  `3d${querySeparator}(?:render(?:ing|ed)?s?|models?|art)`,
+  `computer${querySeparator}generated${querySeparator}imagery`,
+  `(?:anime|manga)(?:${querySeparator}art)?`,
+  'illustrations?|paintings?|artworks?|drawings?|cartoons?|wlop|cgi|3d(?:cg)?|cg|render(?:ing|ed)?s?|waifu|chibi'
+].join('|');
+const stylePrefix = `(?:in${querySeparator}(?:(?:an?|the)${querySeparator})?)?(?:style${querySeparator}of${querySeparator})?`;
+const mediaExpression = new RegExp(
+  `(?<![a-z0-9])${stylePrefix}(?:character${querySeparator})?(?:${mediaPhrases})` +
+  `(?:${querySeparator}(?:styles?|styled))?(?![a-z0-9])`, 'giu');
+
 // Strip conflicting media before adding genre and resolution hints. The same
 // check at dispatch covers planner expansions and timeout fallbacks.
 function searchQuery(value, animeOnly) {
   const text = String(value ?? '').trim();
   if (!text || animeOnly !== false) return text;
   const cleaned = text.normalize('NFKC')
-    .replace(/(?<![a-z0-9])(?:character[\s_-]+)?(?:digital[\s_-]+(?:art(?:works?)?|paintings?|illustrations?)|(?:game|concept|fan)[\s_-]*art|3d[\s_-]+(?:render(?:ing|ed)?s?|models?|art)|computer[\s_-]+generated[\s_-]+imagery|illustrations?|paintings?|artworks?|drawings?|cartoons?|wlop|cgi|3d(?:cg)?|cg|render(?:ing|ed)?s?|anime|manga|waifu|chibi)(?![a-z0-9])/gi, ' ')
-    .replace(/(?:游戏|遊戲|角色)?(?:插[画畫]|原[画畫])|(?:数字|數字|数码|數碼)(?:艺术|藝術|[绘繪][画畫])|[动動]漫|[动動][画畫]|漫[画畫]|二次元|厚[涂塗]|手[绘繪]|板[绘繪]|(?:三[维維]|虚拟|虛擬)?渲染|アニメ|イラスト|レンダリング/gu, ' ')
+    .replace(mediaExpression, ' ')
+    .replace(/(?:(?:游戏|遊戲|角色)?(?:插[画畫]|原[画畫])|(?:数字|數字|数码|數碼)(?:艺术|藝術|[绘繪][画畫])|[动動]漫|[动動][画畫]|漫[画畫]|二次元|厚[涂塗]|手[绘繪]|板[绘繪]|(?:三[维維]|虚拟|虛擬)?渲染|アニメ|イラスト|レンダリング)(?:画风|畫風|风格|風格|風)?/gu, ' ')
     .replace(/[_-]*\s+[_-]*/g, ' ').trim();
-  if (!/[\p{L}\p{N}]/u.test(cleaned.replace(/\b(?:wallpapers?|4k|hd|uhd|characters?)\b|高清|壁[纸紙]|角色/gi, ''))) return '';
+  if (!/[\p{L}\p{N}]/u.test(cleaned.replace(/\b(?:wallpapers?|4k|hd|uhd|characters?|styles?|styled)\b|高清|壁[纸紙]|角色/gi, ''))) return '';
   return cleaned;
 }
 
@@ -300,6 +316,26 @@ function fallbackPlan(prompt, context = {}) {
   };
 }
 
+function modelSearchQueries(parsed, fallback, animeOnly) {
+  const fields = ['webQueries', 'zhQueries', 'wallhavenQueries'];
+  const selected = {};
+  for (const field of fields) {
+    if (!Array.isArray(parsed[field])) continue;
+    const proposed = parsed[field].map(q => String(q || '').trim()).filter(Boolean);
+    if (!proposed.length) continue;
+    const cleaned = proposed.map(q => searchQuery(q, animeOnly));
+    const compatible = proposed.filter((q, i) => q === cleaned[i]);
+    selected[field] = compatible.slice(0, 2);
+    // An off-style expansion with a subject can use the original subject's
+    // photo plan. A medium-only expansion leaves this channel empty.
+    if (!compatible.length && cleaned.some(Boolean)) selected[field] = fallback[field];
+  }
+  const supplied = Object.values(selected);
+  const mediaOnly = supplied.length > 0 && supplied.every(list => !list.length);
+  for (const field of fields) selected[field] ??= mediaOnly ? [] : fallback[field];
+  return selected;
+}
+
 async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
   context = { ...context, genre: normalizeGenre(context.genre || 'all') };
   const fb = fallbackPlan(prompt, context);
@@ -327,15 +363,6 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
   try {
     const res = await callLLM({ credentials, systemPrompt, userPrompt, maxTokens: 380, jsonMode: true, fetchFn });
     const parsed = extractJsonObject(res.text);
-    // A planner can ignore the active mode. Check its expansions before sending
-    // them to an image engine; the result's own metadata is checked separately.
-    const queries = values => (Array.isArray(values) ? values : [])
-      .map(q => String(q || '').trim())
-      .filter(q => q && searchQuery(q, context.animeOnly) === q)
-      .slice(0, 2);
-    const webQueries = queries(parsed.webQueries);
-    const zhQueries = queries(parsed.zhQueries);
-    const wallhavenQueries = queries(parsed.wallhavenQueries);
     const validTones = ['any', 'warm', 'cool', 'green', 'mono', 'neutral'];
     const validRatios = ['any', '16:9', '16:10', '4:3', '1:1', 'ultrawide', 'portrait'];
     const character = normalize(parsed.character), series = normalize(parsed.series);
@@ -344,9 +371,7 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
       ...(character && series && character !== series && original.includes(character) && original.includes(series)
         ? { characterIntent: { name: character, series, aliases: [series] } } : {}),
       summary: String(parsed.summary || prompt).trim().slice(0, 40),
-      webQueries: webQueries.length ? webQueries : fb.webQueries,
-      zhQueries: zhQueries.length ? zhQueries : fb.zhQueries,
-      wallhavenQueries: wallhavenQueries.length ? wallhavenQueries : fb.wallhavenQueries,
+      ...modelSearchQueries(parsed, fb, context.animeOnly),
       tags: (Array.isArray(parsed.tags) ? parsed.tags : []).map(t => String(t || '').trim().toLowerCase()).filter(Boolean).slice(0, 8),
       genre: context.genre !== 'all' ? context.genre : genreIds.includes(parsed.genre) ? parsed.genre : 'all',
       tone: validTones.includes(parsed.tone) ? parsed.tone : (context.tone || 'any'),

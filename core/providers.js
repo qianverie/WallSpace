@@ -500,15 +500,21 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, u
   if (verifyAbstract && !items.length) {
     const sample = candidates.filter(item => item.tags.length === 1 && !item.description &&
       item.title === 'Wallhaven · ' + item.id.slice('wallhaven:'.length)).slice(0, 3);
-    const details = await Promise.allSettled(sample.map(item => wallhavenTags(item, access, signal, 'general')));
+    const details = await Promise.all(sample.map(async item => {
+      try { return await wallhavenTags(item, access, signal, 'general'); }
+      catch (error) {
+        signal?.throwIfAborted();
+        if (error.name === 'AbortError' || error.code === 'ABORT_ERR' ||
+            error.code === 'COOLDOWN' || error.status === 429) throw error;
+        return []; // A failed resource supplies no tags. The list cursor is still valid.
+      }
+    }));
     signal?.throwIfAborted();
-    for (const [i, result] of details.entries()) {
-      if (result.status !== 'fulfilled') continue;
-      const item = { ...sample[i], tags: [...sample[i].tags, ...result.value.map(tag => tag.name)] };
+    for (const [i, tags] of details.entries()) {
+      if (!tags.length) continue;
+      const item = { ...sample[i], tags: [...sample[i].tags, ...tags.map(tag => tag.name)] };
       if (eligible(item)) items.push(item);
     }
-    const failure = details.find(result => result.status === 'rejected');
-    if (!items.length && failure) throw failure.reason;
   }
   return { items, total: Number(response.meta?.total) || 0,
     nextPage: response.data.length && page < Number(response.meta?.last_page) ? page + 1 : null };

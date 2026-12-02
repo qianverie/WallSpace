@@ -469,6 +469,61 @@ test('a tagless abstract page admits only verified General details and preserves
   assert.deepEqual(detailReads, ids.slice(0, 3));
 });
 
+test('an abstract detail 404 leaves the next list page reachable through the renderer and IPC', async t => {
+  const pages = [], details = [];
+  const server = require('node:http').createServer((req, res) => {
+    const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+    if (pathname.includes('/w/')) {
+      const id = pathname.split('/').pop();
+      details.push(id);
+      if (id === 'missing1') return res.writeHead(404).end();
+      return res.end(JSON.stringify({ data: { id, category: 'general', purity: 'sfw', tags: [] } }));
+    }
+    const page = Number(searchParams.get('page'));
+    pages.push(page);
+    const list = wallhavenResponse(page === 1 ? 'missing' : 'found', page, 2);
+    if (page === 1) list.data.push({ ...list.data[0], id: 'untagged' });
+    else list.data[0].tags = ['geometric gradient'];
+    res.end(JSON.stringify(list));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const transport = require('../core/fetch');
+  const api = wallhavenApp(tempDir(t), (url, options) => {
+    const { pathname, search } = new URL(url);
+    return transport.json('http://127.0.0.1:' + server.address().port + pathname + search, options);
+  });
+  const h = harness({ wallhavenMore: api.wallhavenMore });
+  h.state.genre = 'abstract';
+  h.state.sources = [{ id: 'wallhaven', configured: true }];
+  await h.run('loadMoreWallhaven()');
+  assert.deepEqual(Array.from(h.state.filtered), []);
+  assert.equal(h.run('wallhavenMorePage()'), 2);
+  assert.equal(h.run('autoLoadFailures'), 0);
+  await h.run('loadMoreWallhaven()');
+  assert.deepEqual(pages, [1, 2]);
+  assert.deepEqual(details, ['missing1', 'untagged']);
+  assert.deepEqual(Array.from(h.state.filtered, item => item.id), ['wallhaven:found2']);
+  assert.equal(h.run('wallhavenMorePage()'), null);
+});
+
+test('abstract detail cancellation and rate limits propagate alongside missing or verified rows', async () => {
+  for (const fatal of [new DOMException('Canceled', 'AbortError'),
+    Object.assign(new Error('HTTP 429'), { code: 'COOLDOWN', status: 429, retryAt: 1234 })]) {
+    const providers = isolatedProviders(async url => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/gone')) throw new Error('HTTP 404 from wallhaven.cc');
+      if (pathname.endsWith('/stopped')) throw fatal;
+      if (pathname.endsWith('/good')) return { data: { id: 'good', category: 'general', purity: 'sfw',
+        tags: [{ name: 'geometry' }] } };
+      const page = wallhavenResponse('sample', 1, 2);
+      page.data = ['gone', 'good', 'stopped'].map(id => ({ ...page.data[0], id }));
+      return page;
+    });
+    await assert.rejects(providers.wallhavenPage({ genre: 'abstract', animeOnly: false }), err => err === fatal);
+  }
+});
+
 for (const planning of ['no key', 'rejected request', 'timeout', 'off-style model queries']) {
   test('photo search sends clean terms to every image endpoint after ' + planning, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -484,7 +539,7 @@ for (const planning of ['no key', 'rejected request', 'timeout', 'off-style mode
       wallhavenQueries: ['Alice digital_art', 'Alice CGI'] };
     let plannerCalls = 0;
     const pending = require('../core/ai-search').search({
-      prompt: 'Alice character illustration digital_art CGI 厚涂', context: { genre: 'people', animeOnly: false },
+      prompt: 'Alice character illustration digital.art anime/style CGI 厚涂', context: { genre: 'people', animeOnly: false },
       credentials: { aiApiKey: planning === 'no key' ? '' : 'fixture', serperKey: 'fixture', braveKey: 'fixture',
         pexels: 'fixture', unsplash: 'fixture' }, providers: isolatedProviders(capture), timeoutMs: 200,
       fetchFn: async (url, options) => {
@@ -507,7 +562,7 @@ for (const planning of ['no key', 'rejected request', 'timeout', 'off-style mode
     for (const { hostname, query } of requests) {
       assert.match(query, /Alice/, hostname);
       const positive = hostname === 'wallhaven.cc' ? query.split(' ').filter(q => !q.startsWith('-')).join(' ') : query;
-      assert.doesNotMatch(positive, /character|illustration|digital[_ ]art|cgi|厚涂/i, hostname);
+      assert.doesNotMatch(positive, /character|illustration|digital|anime|\bstyle\b|cgi|厚涂/i, hostname);
     }
   });
 }
@@ -522,6 +577,35 @@ test('a media-only photo query sends no planner or image requests', async () => 
   assert.equal(result.status, 'empty');
   assert.equal(result.total, 0);
 });
+
+for (const planning of ['rule fallback', 'model']) {
+  test('media-only phrases generate no image requests via ' + planning, async () => {
+    for (const phrase of ['digital.art', 'digital/art', 'digital／art', 'anime style', 'anime-style', 'in the style of anime', 'anime/style 4K wallpaper']) {
+      const model = planning === 'model';
+      const images = [];
+      let plannerCalls = 0;
+      const result = await require('../core/ai-search').search({
+        prompt: model ? 'Alice' : phrase, context: { genre: 'people', animeOnly: false },
+        credentials: { aiApiKey: model ? 'fixture' : '', serperKey: 'fixture', braveKey: 'fixture',
+          unsplash: 'fixture', pexels: 'fixture' },
+        providers: isolatedProviders(url => { images.push(url); return { data: [] }; }),
+        fetchFn: async url => {
+          if (new URL(url).hostname !== 'api.openai.com') {
+            images.push(url);
+            return Response.json({});
+          }
+          plannerCalls++;
+          const proposed = { webQueries: [phrase], zhQueries: [phrase], wallhavenQueries: [phrase] };
+          return Response.json({ choices: [{ message: { content: JSON.stringify(proposed) } }] });
+        }
+      });
+      assert.equal(plannerCalls, model ? 1 : 0, phrase);
+      assert.deepEqual(images, [], phrase);
+      assert.equal(result.status, 'empty', phrase);
+      assert.equal(result.total, 0, phrase);
+    }
+  });
+}
 
 test('the renderer builds one localized people button and applies the style switch to saved items', () => {
   for (const [language, label, artHint, photoHint] of [

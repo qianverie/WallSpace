@@ -84,5 +84,5 @@ test('photo mode replaces off-style model expansions before dispatch', async () 
   assert.equal(result.plan.genre, 'people');
   assert.match(result.plan.webQueries[0], /Alice portrait photography/);
   assert.match(result.plan.zhQueries[0], /Alice 人像 实拍摄影/);
-  assert.deepEqual(result.plan.wallhavenQueries, ['Alice']);
+  assert.deepEqual(result.plan.wallhavenQueries, []);
 });

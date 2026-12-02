@@ -122,6 +122,25 @@ test('anime subjects on photographs stay in people photography while explicit me
   }
 });
 
+test('portrait identifies the subject; anime and photography require independent medium evidence', () => {
+  for (const title of ['Anime portrait of a girl', '动漫人像', 'アニメ ポートレート']) {
+    const item = { title };
+    assert.ok(matchesGenre(item, 'people'), title);
+    assert.ok(matchesAnimeStyle(item, true, 'people'), title);
+    assert.ok(!matchesAnimeStyle(item, false, 'people'), title);
+  }
+  for (const title of ['Portrait of a girl', '人像']) {
+    assert.ok(matchesGenre({ title }, 'people'));
+    assert.ok(!matchesAnimeStyle({ title }, false, 'people'));
+    assert.ok(!matchesAnimeStyle({ title }, true, 'people'));
+  }
+  for (const title of ['Anime convention portrait photograph', 'Camera portrait of an anime fan', '漫展人像实拍']) {
+    const item = { title };
+    assert.ok(matchesGenre(item, 'people') && matchesAnimeStyle(item, false, 'people'), title);
+    assert.ok(!matchesAnimeStyle(item, true, 'people'), title);
+  }
+});
+
 test('abstract browsing requires subject evidence even on old rows with a query-derived genre', () => {
   const general = { id: 'wallhaven:abstract', title: 'Wallhaven · abstract', source: 'wallhaven',
     tags: ['general'], genres: ['abstract'] };
