@@ -6,6 +6,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { cleanState, salvage } = require('./state-recovery');
 const { normalizeGenre } = require('../renderer/search');
+const { frameOwnerKey, legacyFrameOwner } = require('../renderer/framing');
 
 const DEFAULTS = {
   favorites: [],
@@ -133,13 +134,11 @@ class Store {
   // through update(), so a toggle or wallpaper receipt cannot be lost at commit.
   mergeLibrary(plan, hashes, commit = false) {
     const current = this.state;
-    const summary = { added: 0, duplicate: 0, conflict: 0, missing: plan.missing, overLimit: plan.overLimit };
-    const incomingAssets = new Map([...plan.favorites, ...plan.history].filter(i => i.source === 'local' && i.localPath)
-      .map(i => [i.id, hashes.get(i.localPath)]));
+    const summary = { added: 0, duplicate: 0, conflict: 0, missing: plan.missing, overLimit: plan.overLimit, unidentified: 0 };
     function identity(item) {
       if (item.source === 'local' && item.localPath) {
         const digest = hashes.get(item.localPath);
-        const asset = digest === null ? incomingAssets.get(item.id) : digest;
+        const asset = digest === null ? legacyFrameOwner(item.id)?.asset : digest;
         if (asset) return 'asset:' + asset;
       }
       return JSON.stringify([item.source, item.sourceId || item.id]);
@@ -149,6 +148,11 @@ class Store {
       const key = identity(item);
       if (!byKey.has(key)) byKey.set(key, item.id);
       ids.set(item.id, key);
+    }
+    for (const [id, frame] of [...current.libraryFramings, ...plan.localFramings]) {
+      const key = frameOwnerKey(frame.owner || legacyFrameOwner(id));
+      if (!ids.has(id)) ids.set(id, key);
+      if (key && ids.get(id) === key && !byKey.has(key)) byKey.set(key, id);
     }
     function resolve(item) {
       const key = identity(item);
@@ -178,7 +182,7 @@ class Store {
         const item = resolve(original), key = identity(original);
         const index = byId.get(item.id) ?? first.get(key);
         const local = rows[index];
-        mappings.push([original.id, local?.id ?? item.id]);
+        mappings.push([original, local?.id ?? item.id]);
         if (local) {
           summary.duplicate++;
           if (item.customName && local.customName && item.customName !== local.customName) summary.conflict++;
@@ -206,14 +210,24 @@ class Store {
     const historyLimit = Math.max(60, current.history.length);
     summary.overLimit += Math.max(0, history.length - historyLimit);
     const retainedHistory = history.slice(0, historyLimit);
-    const remap = new Map();
+    const remap = new Map(), sourceOwners = new Map();
+    function recordSource(original, id) {
+      const owner = original.source === 'local' ? { asset: original.asset || hashes.get(original.localPath) }
+        : { source: original.source, sourceId: original.sourceId || original.id };
+      const owners = remap.get(original.id) || new Map();
+      const key = frameOwnerKey(owner);
+      const match = { owner, id };
+      if (!owners.get(key)?.id) owners.set(key, match);
+      if (key && !sourceOwners.get(key)?.id) sourceOwners.set(key, match);
+      remap.set(original.id, owners);
+    }
+    for (const skipped of plan.skippedRows) recordSource(skipped, null);
     function recordRetained(rows, mappings, previous) {
       const retainedIds = new Set(rows.map(item => item.id));
       const existingIds = new Set(previous.map(item => item.id));
       for (const id of retainedIds) if (!existingIds.has(id)) summary.added++;
-      for (const [sourceId, id] of mappings) if (retainedIds.has(id)) {
-        // A frame contains only a source ID. Ambiguous source IDs cannot be assigned.
-        remap.set(sourceId, remap.has(sourceId) && remap.get(sourceId) !== id ? null : id);
+      for (const [original, id] of mappings) {
+        recordSource(original, retainedIds.has(id) ? id : null);
       }
     }
     recordRetained(favorites, favoriteMappings, current.favorites);
@@ -224,12 +238,47 @@ class Store {
       history: retainedHistory.filter(i => !savedHistory.has(i)).length, framings: 0, profiles: 0 };
     const frames = new Map(current.libraryFramings || []);
     const localFrames = new Map(plan.localFramings);
+    const retained = new Map([...favorites, ...retainedHistory].map(item => [identity(item), item.id]));
+    for (const [id, frame] of [...frames, ...localFrames]) {
+      const key = frameOwnerKey(frame.owner || legacyFrameOwner(id));
+      if (key && ids.get(id) === key && !retained.has(key)) retained.set(key, id);
+    }
+    let eligible = 0;
     for (const [sourceId, frame] of plan.framings) {
-      const id = remap.get(sourceId);
-      if (!id) continue;
+      const owners = remap.get(sourceId);
+      let owner = frame.owner || (!owners && legacyFrameOwner(sourceId)), id;
+      const key = frameOwnerKey(owner);
+      const match = owner ? owners?.get(key) || sourceOwners.get(key)
+        : owners?.size === 1 && owners.values().next().value;
+      if (match || (owners && (!owner || owners.has(null)))) {
+        if (!match) {
+          if ([...owners.values()].every(row => row.id)) summary.unidentified++;
+          continue;
+        }
+        if (!match.id) continue;
+        if (!frameOwnerKey(match.owner)) { summary.unidentified++; continue; }
+        ({ owner, id } = match);
+      } else {
+        if (!key) { summary.unidentified++; continue; }
+        id = retained.get(key) || (owner.asset ? 'local:' + owner.asset : owner.sourceId);
+        if (ids.has(id) && ids.get(id) !== key) {
+          summary.conflict++;
+          id = owner.asset ? 'local:' + owner.asset : owner.source + ':' + owner.sourceId;
+          while (ids.has(id) && ids.get(id) !== key) id += '~';
+        }
+      }
+      if (++eligible > 10000) { summary.overLimit++; continue; }
+      const resolvedKey = frameOwnerKey(owner);
+      ids.set(id, resolvedKey);
+      retained.set(resolvedKey, id);
       const local = localFrames.get(id) || frames.get(id);
-      if (!local) { frames.set(id, frame); count.framings++; }
-      else if (['x', 'y', 'zoom'].some(k => frame[k] !== local[k])) summary.conflict++;
+      if (!local) {
+        if (frames.size >= 10000) { summary.overLimit++; continue; }
+        frames.set(id, { ...frame, owner });
+        count.framings++;
+        if (!match) summary.added++;
+      } else if (['x', 'y', 'zoom'].some(k => frame[k] !== local[k])) summary.conflict++;
+      else if (!match) summary.duplicate++;
     }
     const libraryFramings = [...frames];
     const profiles = { ...current.desktop.profiles };

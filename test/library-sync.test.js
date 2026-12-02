@@ -7,6 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { Store } = require('../core/store');
 const { createBackup } = require('../core/backup');
+const digest = bytes => require('node:crypto').createHash('sha256').update(bytes).digest('hex');
 
 const frame = { x: 0.2, y: 0, zoom: 1.2 };
 const remote = id => ({ id: 'wallhaven:' + id, title: id, source: 'wallhaven',
@@ -135,7 +136,7 @@ test('preview counts history outside the limit before saving the newest 60 valid
 });
 
 
-test('real Chromium file-origin framings migrate read-only through a colliding favorite ID', async t => {
+test('selected Chromium profile migrates standalone previews and isolates current same-ID bytes when the old database is absent', async t => {
   const { root, old, file, store, backup } = fixture(t);
   const edge = path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe');
   if (!fs.existsSync(edge)) return t.skip('Headless Edge required');
@@ -154,13 +155,14 @@ test('real Chromium file-origin framings migrate read-only through a colliding f
   retained.id += String.fromCodePoint(0x96ea);
   const put = (key, value) => 'localStorage.setItem(' + JSON.stringify('wallscape.framing:' + key) +
     ',' + JSON.stringify(JSON.stringify(value)) + ');';
-  writeStorage(put(id, frame) + put(retained.id, frame) + put(deleted.id, frame) +
+  const standalone = remote('preview-only'), unknown = 'opaque-preview';
+  writeStorage(put(id, frame) + put(retained.id, frame) + put(deleted.id, frame) + put(standalone.id, frame) + put(unknown, frame) +
     'localStorage.setItem("padding","a".repeat(2500000));');
   // Recover the first log to a compressed SST, then place an update and a
   // tombstone in the active log just as the older renderer would.
   writeStorage('localStorage.removeItem("padding");' + put(retained.id, updated) +
     'localStorage.removeItem("wallscape.framing:wallhaven:deleted");');
-  const db = path.join(old, 'userData', 'Local Storage', 'leveldb');
+  const db = path.join(old, 'userData', 'Default', 'Local Storage', 'leveldb');
   fs.cpSync(path.join(profile, 'Default', 'Local Storage', 'leveldb'), db, { recursive: true });
   const snapshot = () => Object.fromEntries(fs.readdirSync(db).map(f => [f, fs.readFileSync(path.join(db, f))]));
   const before = snapshot();
@@ -169,20 +171,41 @@ test('real Chromium file-origin framings migrate read-only through a colliding f
   fs.writeFileSync(localPath, png);
   store.toggleFavorite({ id, title: 'local', source: 'local', localPath });
   fs.writeFileSync(path.join(old, 'old.png'), Buffer.concat([png, png]));
-  fs.writeFileSync(file, JSON.stringify({ favorites: [{ id, title: 'old', source: 'local', localPath: 'old.png' }, retained, deleted] }));
-  const result = await backup.confirm((await backup.preview(old, 'legacy')).token);
+  const favorites = [{ id, title: 'old', source: 'local', localPath: 'old.png' }, retained, deleted];
+  fs.writeFileSync(file, JSON.stringify({ favorites }));
+  const preview = await backup.preview(path.dirname(file), 'legacy');
+  assert.equal(preview.summary.unidentified, 1);
+  const result = await backup.confirm(preview.token);
   const imported = result.favorites.find(f => f.title === 'old');
   assert.notEqual(imported.id, id);
-  assert.deepEqual(new Map(new Store(store.dir).state.libraryFramings), new Map([[imported.id, frame], [retained.id, updated]]));
+  const oldOwner = { asset: digest(fs.readFileSync(path.join(old, 'old.png'))) };
+  assert.deepEqual(new Map(new Store(store.dir).state.libraryFramings), new Map([
+    [imported.id, { ...frame, owner: oldOwner }], [retained.id, { ...updated, owner: { source: retained.source, sourceId: retained.id } }],
+    [standalone.id, { ...frame, owner: { source: standalone.source, sourceId: standalone.id } }]]));
   assert.deepEqual(snapshot(), before);
-  const appProfile = path.join(root, 'wallscape-user-data');
-  fs.renameSync(path.join(old, 'userData'), appProfile);
-  store.update({ libraryFramings: [] });
+  const selftest = path.join(old, 'data', 'selftest-state');
+  fs.mkdirSync(selftest);
+  fs.writeFileSync(path.join(selftest, 'state.json'), JSON.stringify({ favorites: [] }));
+  fs.cpSync(db, path.join(old, 'data', 'selftest-profile', 'Local Storage', 'leveldb'), { recursive: true });
+  const paired = await backup.preview(selftest, 'legacy');
+  assert.equal(paired.summary.duplicate, 2); // Both standalone provider keys were already imported.
+  backup.cancel(paired.token);
+  const currentProfile = path.join(root, 'current-user-data');
+  fs.renameSync(path.join(old, 'userData'), currentProfile);
   const viaProfile = createBackup({ store, imageDirectory: path.join(store.dir, 'desktop', 'images'),
-    desktop: { read: async () => null }, appProfile });
-  const again = await viaProfile.confirm((await viaProfile.preview(old, 'legacy')).token);
-  assert.deepEqual(again.framings, result.framings);
-  assert.equal(again.count.framings, 2);
+    desktop: { read: async () => null }, currentProfile });
+  const readdir = t.mock.method(require('node:fs/promises'), 'readdir');
+  for (const [index, own] of [true, false, true].entries()) {
+    // A junction under the old root also cannot establish ownership.
+    if (index === 2) fs.symlinkSync(currentProfile, path.join(old, 'userData'), 'junction');
+    store.update({ libraryFramings: [[id, { ...frame, owner: { asset: digest(png) } }]] });
+    fs.writeFileSync(file, JSON.stringify({ favorites, libraryFramings: own ? [[id, updated]] : [] }));
+    const again = await viaProfile.confirm((await viaProfile.preview(old, 'legacy')).token);
+    assert.equal(again.count.framings, Number(own));
+    assert.deepEqual(new Map(again.framings).get(id), { ...frame, owner: { asset: digest(png) } });
+    assert.deepEqual(new Map(again.framings).get(imported.id), own ? { ...updated, owner: oldOwner } : undefined);
+  }
+  assert.ok(!readdir.mock.calls.some(c => String(c.arguments[0]).includes('current-user-data')));
 });
 
 test('missing assets and over-limit history cannot attach frames to a local collision', async t => {
@@ -201,7 +224,7 @@ test('missing assets and over-limit history cannot attach frames to a local coll
   assert.equal(preview.summary.missing, 1);
   assert.equal(preview.summary.overLimit, 2);
   const result = await backup.confirm(preview.token);
-  assert.deepEqual(result.framings, [[history[1].id, frame]]);
+  assert.deepEqual(result.framings, [[history[1].id, { ...frame, owner: { source: 'wallhaven', sourceId: history[1].id } }]]);
   fs.writeFileSync(file, JSON.stringify({ format: 'wallspace-library', version: 2, assets: {}, profiles: [], history: [],
     favorites: [{ ...remote('mine'), asset: 'a'.repeat(64) }], framings: [[remote('mine').id, frame]] }));
   const missing = await backup.confirm((await backup.preview(file)).token);
@@ -278,7 +301,7 @@ test('matched profile topology counts additions duplicates and conflicts in prev
     fs.writeFileSync(file, JSON.stringify({ format: 'wallspace-library', version: 2,
       favorites: [], history: [], assets: {}, framings: [], profiles: [profile] }));
     const p = await backup.preview(file), r = await backup.confirm(p.token);
-    assert.deepEqual(p.summary, { added: 0, duplicate: 0, conflict: 0, overLimit: 0, missing: 0, [classification]: 1 });
+    assert.deepEqual(p.summary, { added: 0, duplicate: 0, conflict: 0, overLimit: 0, missing: 0, unidentified: 0, [classification]: 1 });
     assert.deepEqual(r.summary, p.summary);
     assert.equal(r.count.profiles, index === 0 ? 1 : 0);
     const saved = Object.values(new Store(store.dir).state.desktop.profiles);
@@ -287,3 +310,186 @@ test('matched profile topology counts additions duplicates and conflicts in prev
     assert.equal(saved[0].monitors[0].id, 'connected');
   }
 });
+
+test('v1 standalone provider IDs survive collisions and opaque or path-only frames are counted', async t => {
+  const { store, file, backup } = fixture(t);
+  const previewOnly = remote('preview');
+  store.toggleFavorite({ ...previewOnly, source: 'other' });
+  fs.writeFileSync(file, JSON.stringify({ format: 'wallspace-library', version: 1, assets: {}, profiles: [], favorites: [],
+    framings: [[previewOnly.id, frame], ['web:00112233445566', frame], ['opaque', frame], ['local:X:/photo.jpg', frame]] }));
+  const p = await backup.preview(file);
+  assert.deepEqual(p.summary, { added: 2, duplicate: 0, conflict: 1, missing: 0, overLimit: 0, unidentified: 2 });
+  const r = await backup.confirm(p.token);
+  assert.deepEqual(r.summary, p.summary);
+  assert.equal(r.count.framings, 2);
+  assert.equal(r.favorites.length, 1);
+  assert.equal(r.history.length, 0);
+  assert.ok(!new Map(r.framings).has(previewOnly.id));
+  assert.deepEqual(r.framings.map(([, f]) => f.owner), [
+    { source: 'wallhaven', sourceId: previewOnly.id }, { source: 'aiweb', sourceId: 'web:00112233445566' }]);
+  assert.equal((await backup.preview(file)).summary.added, 0);
+});
+
+test('v2 standalone renderer save, export, merge preview and confirm round-trip a provider and an asset', async t => {
+  const { store, file, backup } = fixture(t);
+  const { harness } = require('../test-support/renderer');
+  const h = harness({
+    localFramingAsset: async (_id, file) => digest(path.basename(file) === 'A.png' ? Buffer.concat([png, png]) : png),
+    exportBackup: async frames => ({ ok: true, count: await backup.exportTo(file, frames) }),
+    importBackup: async (kind, frames) => ({ ok: true, ...await backup.preview(file, kind, frames) }),
+    confirmBackup: async token => ({ ok: true, ...await backup.confirm(token) }),
+    cancelBackup: token => backup.cancel(token)
+  });
+  h.run(`localStorage = Object.create({ getItem(key) { return this[key] ?? null; },
+    setItem(key, value) { this[key] = value; }, removeItem(key) { delete this[key]; } });`);
+  const provider = { ...remote('preview'), id: 'opaque-preview', sourceId: 'original-photo' };
+  const assetItem = { id: 'local:original', source: 'local', localPath: 'old-photo.png' };
+  async function save(item) {
+    h.state.current = item;
+    h.state.previewImage = { url: 'preview' };
+    h.run('targetFraming = { x: 0.2, y: 0, zoom: 1.2 };');
+    h.$('#btn-save-framing').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await save(provider);
+  await save(assetItem);
+  await h.run("transferBackup('export')");
+  const data = JSON.parse(fs.readFileSync(file));
+  assert.deepEqual(data.framings.map(([, f]) => f.owner), [
+    { source: 'wallhaven', sourceId: 'original-photo' }, { asset: digest(png) }]);
+  assert.deepEqual([data.favorites, data.history], [[], []]);
+  data.framings.push(['unidentified-preview', frame]);
+  fs.writeFileSync(file, JSON.stringify(data));
+  const wrong = path.join(store.dir, 'A.png'), right = path.join(store.dir, 'B.png');
+  fs.writeFileSync(wrong, Buffer.concat([png, png]));
+  fs.writeFileSync(right, png);
+  store.toggleFavorite({ ...assetItem, title: 'wrong', localPath: wrong });
+  store.toggleFavorite({ ...assetItem, id: 'local:relocated', title: 'same bytes', localPath: right });
+  h.run('Object.keys(localStorage).forEach(key => localStorage.removeItem(key))');
+  await h.run("transferBackup('backup')");
+  assert.match(h.$('#backup-status').textContent, /构图归属不明 1/);
+  assert.equal(h.$('#backup-preview').hidden, false);
+  await h.run("transferBackup('confirm')");
+  assert.match(h.$('#backup-status').textContent, /已导入备份.*2 项构图.*构图归属不明 1/);
+  const frames = new Map(new Store(store.dir).state.libraryFramings);
+  assert.equal(frames.size, 2);
+  assert.ok(!frames.has(assetItem.id));
+  assert.deepEqual(frames.get('local:relocated').owner, { asset: digest(png) });
+  const read = h.run('readFraming');
+  assert.equal(read(provider).zoom, frame.zoom);
+  assert.equal(read({ ...provider, source: 'other' }).zoom, 1);
+  assert.equal(read(assetItem, digest(png)).zoom, frame.zoom);
+  assert.equal(read(assetItem, digest(Buffer.concat([png, png]))).zoom, 1);
+  const openDetail = h.run('openDetail');
+  openDetail(provider, null);
+  assert.equal(h.state.framing.zoom, frame.zoom);
+  openDetail({ ...provider, source: 'other' }, null);
+  assert.equal(h.state.framing.zoom, 1);
+  openDetail({ ...assetItem, ...store.state.favorites[0] }, null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.state.framing.zoom, frame.zoom);
+  openDetail(store.state.favorites[1], null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.state.framing.zoom, 1);
+  assert.deepEqual(store.state.history, []);
+});
+
+test('10,001 framed legacy favorites exclude the clipped source before spending the framing limit', async t => {
+  const { file, old, store, backup } = fixture(t);
+  const favorites = Array.from({ length: 10001 }, (_, i) => remote(String(i)));
+  const clipped = favorites.at(-1);
+  const framings = [clipped, ...favorites.slice(0, -1)].map(item => [item.id, frame]);
+  fs.writeFileSync(file, JSON.stringify({ favorites, framings }));
+  const p = await backup.preview(old, 'legacy');
+  assert.deepEqual(p.summary, { added: 10000, duplicate: 0, conflict: 0, missing: 0, overLimit: 1, unidentified: 0 });
+  const r = await backup.confirm(p.token);
+  assert.deepEqual(r.summary, p.summary);
+  assert.equal(r.count.favorites, 10000);
+  assert.equal(r.count.framings, 10000);
+  const saved = new Store(store.dir).state;
+  assert.deepEqual(saved.libraryFramings.map(([id]) => id), favorites.slice(0, -1).map(f => f.id));
+  assert.deepEqual(saved.favorites.map(f => f.id), saved.libraryFramings.map(([id]) => id));
+});
+
+test('framing limit counts only eligible previews after history retention and missing asset exclusions', async t => {
+  const { file, backup } = fixture(t);
+  const history = Array.from({ length: 61 }, (_, i) => ({ ...remote(String(i)), at: i }));
+  const independent = Array.from({ length: 10001 }, (_, i) => remote('preview-' + i).id);
+  fs.writeFileSync(file, JSON.stringify({ format: 'wallspace-library', version: 2, profiles: [], assets: {}, history,
+    favorites: [{ ...remote('missing'), asset: '0'.repeat(64) }], framings:
+      [history[0].id, remote('missing').id, ...independent].map(id => [id, frame]) }));
+  const p = await backup.preview(file);
+  assert.equal(p.summary.overLimit, 2); // One clipped history entry and one standalone frame.
+  assert.equal(p.summary.missing, 1);
+  assert.equal(p.summary.unidentified, 0);
+  const r = await backup.confirm(p.token);
+  assert.deepEqual(r.summary, p.summary);
+  assert.deepEqual(r.framings.map(([id]) => id), independent.slice(0, 10000));
+});
+
+test('source aliases of missing and clipped entries cannot return as standalone frames', async t => {
+  const { file, backup } = fixture(t);
+  const lost = remote('lost'), clipped = remote('clipped'), kept = remote('kept');
+  const alias = (item, id) => ({ ...item, id, sourceId: item.id });
+  const history = [alias(clipped, 'clipped-alias'), ...Array.from({ length: 60 }, (_, i) => remote(String(i)))];
+  const captured = { ...frame, owner: { source: kept.source, sourceId: kept.id } };
+  fs.writeFileSync(file, JSON.stringify({ format: 'wallspace-library', version: 2, profiles: [], assets: {},
+    favorites: [{ ...alias(lost, 'shared'), asset: '0'.repeat(64) }, alias(kept, 'shared')],
+    history: history.map((item, at) => ({ ...item, at })), framings: [
+      [lost.id, frame], [clipped.id, frame], ['shared', captured]] }));
+  const p = await backup.preview(file), r = await backup.confirm(p.token);
+  assert.equal(p.summary.missing, 1);
+  assert.equal(p.summary.overLimit, 1);
+  assert.equal(p.summary.unidentified, 0);
+  assert.deepEqual(r.framings, [['shared', captured]]);
+  assert.deepEqual(r.summary, p.summary);
+});
+
+for (const failure of ['state replacement', 'partial asset write']) {
+  test('missing referenced import path survives ' + failure + ' and retry', async t => {
+    const { store, imageDirectory, old, file, backup } = fixture(t);
+    const fsp = require('node:fs/promises');
+    fs.mkdirSync(imageDirectory, { recursive: true });
+    const basename = 'import-' + digest(png);
+    const absent = path.join(imageDirectory, basename + '.png');
+    const collision = path.join(imageDirectory, basename + '-1.png');
+    const existingBytes = Buffer.concat([png, Buffer.from('keep')]);
+    fs.writeFileSync(collision, existingBytes);
+    store.toggleFavorite({ id: 'old', title: 'old', source: 'local', localPath: absent.toUpperCase() });
+    const before = store.snapshot(), disk = fs.readFileSync(store.file);
+    const listing = fs.readdirSync(imageDirectory);
+    const other = Buffer.concat([png, Buffer.from('first')]);
+    fs.writeFileSync(path.join(old, 'other.png'), other);
+    fs.writeFileSync(path.join(old, 'new.png'), png);
+    fs.writeFileSync(file, JSON.stringify({ favorites: ['other', 'new'].map(id =>
+      ({ id, title: id, source: 'local', localPath: id + '.png' })) }));
+    const p = await backup.preview(old, 'legacy');
+    const target = path.join(imageDirectory, basename + '-2.png');
+    const open = fsp.open;
+    const injected = failure === 'state replacement' ? t.mock.method(fs, 'renameSync', () => {
+      assert.deepEqual(fs.readFileSync(target), png);
+      throw new Error(failure);
+    }) : t.mock.method(fsp, 'open', async (name, ...args) => {
+      const handle = await open(name, ...args);
+      if (name === target) handle.writeFile = async bytes => {
+        await handle.write(bytes.subarray(0, 5));
+        assert.deepEqual(fs.readFileSync(target), png.subarray(0, 5));
+        throw new Error(failure);
+      };
+      return handle;
+    });
+    await assert.rejects(backup.confirm(p.token), { message: failure });
+    injected.mock.restore();
+    assert.deepEqual(store.snapshot(), before);
+    assert.deepEqual(fs.readFileSync(store.file), disk);
+    assert.ok(!fs.existsSync(absent));
+    assert.deepEqual(fs.readdirSync(imageDirectory), listing);
+    assert.deepEqual(fs.readFileSync(collision), existingBytes);
+    assert.deepEqual(fs.readdirSync(store.dir).sort(), ['desktop', 'state.json']);
+    const retry = await backup.confirm((await backup.preview(old, 'legacy')).token);
+    assert.ok(!fs.existsSync(absent));
+    assert.equal(retry.favorites.find(i => i.id === 'new').localPath, target);
+    assert.deepEqual(fs.readFileSync(target), png);
+    assert.deepEqual(fs.readFileSync(collision), existingBytes);
+  });
+}

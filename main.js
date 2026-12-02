@@ -377,7 +377,7 @@ const desktop = createDesktop({
   }
 });
 
-const backup = createBackup({ store, desktop, appProfile: app.getPath?.('userData'), imageDirectory: path.join(desktopDirectory, 'images') });
+const backup = createBackup({ store, desktop, currentProfile: app.getPath?.('userData'), imageDirectory: path.join(desktopDirectory, 'images') });
 
 const motion = createMotion({
   BrowserWindow, dialog, root: ROOT, store, readDesktop: desktop.read,
@@ -902,6 +902,14 @@ ipcMain.handle('wallpaper:export-framed', (_event, payload) =>
   saveImage(payload?.item, framedOptions(payload)));
 
 ipcMain.handle('item:favorite', (_e, item) => store.toggleFavorite(item));
+ipcMain.handle('item:framing-asset', async (_event, id, localPath) => {
+  const item = [...items, ...store.state.favorites, ...store.state.history].find(row =>
+    row.source === 'local' && row.id === id && row.localPath === localPath);
+  if (!item?.localPath) return null;
+  const digest = crypto.createHash('sha256');
+  for await (const bytes of fs.createReadStream(item.localPath)) digest.update(bytes);
+  return digest.digest('hex');
+});
 ipcMain.handle('item:renameFavorite', (_e, { id, name }) => store.renameFavorite(id, name));
 ipcMain.handle('motion:library', () => ({ items: motion.library(), active: motion.active() }));
 ipcMain.handle('motion:import', () => motion.importFiles(win));

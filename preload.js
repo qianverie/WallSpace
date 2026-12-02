@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('wsp', {
     ipcRenderer.invoke('sources:wallhavenMore', { query, page, genre, filters, refresh }),
   apply: payload => ipcRenderer.invoke('item:apply', payload),
   measureWallpaperSource: item => ipcRenderer.invoke('wallpaper:measure-source', item),
+  localFramingAsset: (id, localPath) => ipcRenderer.invoke('item:framing-asset', id, localPath),
   exportFramedWallpaper: payload => ipcRenderer.invoke('wallpaper:export-framed', payload),
   undoWallpaper: () => ipcRenderer.invoke('desktop:undo'),
   finishDesktopRecovery: ({ kind, confirmationId }) => ipcRenderer.invoke('desktop:finishRecovery', { kind, confirmationId }),

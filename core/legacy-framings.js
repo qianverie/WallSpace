@@ -178,7 +178,7 @@ function chromiumString(bytes) {
   return bytes.toString(bytes[0] ? 'latin1' : 'utf16le', 1);
 }
 
-async function readDatabase(directory, files, wanted) {
+async function readDatabase(directory, files) {
   let remaining = LIMIT;
   const observed = new Map();
   const read = async name => {
@@ -200,7 +200,7 @@ async function readDatabase(directory, files, wanted) {
     const name = chromiumString(key.subarray(origin.length));
     if (!name.startsWith(prefix)) return;
     const id = name.slice(prefix.length);
-    if (!wanted.has(id) || newest.get(id)?.sequence >= sequence) return;
+    if (newest.get(id)?.sequence >= sequence) return;
     valid(type === 0 || type === 1);
     newest.set(id, { sequence, value: type ? chromiumString(bytes) : null });
   }
@@ -225,15 +225,29 @@ async function readDatabase(directory, files, wanted) {
   return [...newest].filter(([, row]) => row.value !== null).map(([id, row]) => [id, JSON.parse(row.value)]);
 }
 
-async function legacyFramings(root, dataDir, appProfile, wanted) {
-  for (const profile of new Set([dataDir, root, path.join(root, 'userData'),
-    path.join(dataDir, 'userData'), appProfile].filter(Boolean))) {
-    const directory = path.join(profile, 'Local Storage', 'leveldb');
-    let files;
-    try { files = await fs.readdir(directory); }
-    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    if (files.includes('CURRENT')) return readDatabase(directory, files, wanted);
+function isWithin(parent, child) {
+  const relative = path.relative(parent, child);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+}
+
+async function legacyFramings(root, dataDir, currentProfile) {
+  const active = currentProfile && await fs.realpath(currentProfile).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  const profiles = path.basename(dataDir) === 'selftest-state'
+    ? [path.join(root, 'selftest-profile')]
+    : [dataDir, root, path.join(root, 'userData'), path.join(dataDir, 'userData')];
+  for (const profile of new Set(profiles)) {
+    for (const layout of ['', 'Default']) {
+      const candidate = path.join(profile, layout, 'Local Storage', 'leveldb');
+      let directory;
+      try { directory = await fs.realpath(candidate); }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      if (!isWithin(root, directory) || (active && isWithin(active, directory))) continue;
+      const files = await fs.readdir(directory);
+      if (files.includes('CURRENT')) return readDatabase(directory, files);
+    }
   }
   return [];
 }
-module.exports = { legacyFramings };
+module.exports = { legacyFramings, isWithin };

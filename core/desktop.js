@@ -12,6 +12,24 @@ const keyOf = value => createHash('sha256').update(JSON.stringify(value)).digest
 const samePath = (a, b) => (a || '').toLowerCase() === (b || '').toLowerCase();
 const topologyKey = monitors => keyOf(monitors.map(m => [m.id.toLowerCase(), m.x, m.y, m.width, m.height]).sort());
 
+function pinnedStateFiles(state, activeDesktop, transactions = state.desktop) {
+  const pinned = new Set();
+  const keep = p => { if (p) pinned.add(path.resolve(p).toLowerCase()); };
+  const collect = snapshot => {
+    for (const m of snapshot?.monitors || []) { keep(m.wallpaper); keep(m.backup); }
+  };
+  collect(activeDesktop);
+  keep(state.settings.lastWallpaperPath);
+  keep(state.settings.lastLockWallpaperPath);
+  for (const item of [...state.favorites, ...(state.history || [])]) keep(item.localPath);
+  for (const receipt of [transactions.undo, transactions.pending?.receipt]) {
+    collect(receipt?.before);
+    collect(receipt?.after);
+  }
+  for (const profile of Object.values(state.desktop.profiles || {})) collect(profile);
+  return pinned;
+}
+
 function matchDisplayLayout(saved, connected) {
   if (saved.length !== connected.length) return null;
   const geometry = ({ x, y, width, height }) => [x, y, width, height].join(',');
@@ -515,27 +533,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   }
 
   function pinnedFiles(activeDesktop) {
-    const pinned = new Set();
-    const keep = p => { if (p) pinned.add(path.resolve(p).toLowerCase()); };
-    const collect = snapshot => {
-      if (!snapshot || !Array.isArray(snapshot.monitors)) return;
-      for (const m of snapshot.monitors) {
-        keep(m.wallpaper);
-        keep(m.backup);
-      }
-    };
-    collect(activeDesktop);
-    keep(store.state.settings.lastWallpaperPath);
-    keep(store.state.settings.lastLockWallpaperPath);
-    for (const item of [...store.state.favorites, ...(store.state.history || [])]) keep(item.localPath);
-    const { undo, pending } = transactions.read();
-    for (const receipt of [undo, pending?.receipt]) {
-      collect(receipt?.before);
-      collect(receipt?.after);
-    }
-    const profiles = store.state.desktop.profiles || {};
-    for (const profile of Object.values(profiles)) collect(profile);
-    return pinned;
+    return pinnedStateFiles(store.state, activeDesktop, transactions.read());
   }
 
   function pruneImages({ maxAgeMs = 0, activeDesktop = null } = {}) {
@@ -604,4 +602,4 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   };
 }
 
-module.exports = { createDesktop, topologyKey, matchDisplayLayout };
+module.exports = { createDesktop, topologyKey, matchDisplayLayout, pinnedStateFiles };

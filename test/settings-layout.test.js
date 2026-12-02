@@ -83,7 +83,7 @@ test('real headless Edge renders the settings library and routes all three actio
         lockProbe: async () => ({ ok: true }),
         exportBackup: async () => { calls.push('export'); return { canceled: true }; },
         importBackup: async kind => { calls.push(kind); return { ok: true, token: kind,
-          summary: { added: 2, duplicate: 1, conflict: 0, missing: 0, overLimit: 0 } }; },
+          summary: { added: 2, duplicate: 1, conflict: 0, missing: 0, overLimit: 0, unidentified: 1 } }; },
         cancelBackup: token => calls.push('cancel-' + token),
         confirmBackup: async token => { calls.push('confirm-' + token); return { ok: true, favorites: [], history: [],
           framings: [], count: { favorites: 0, history: 0, framings: 0, profiles: 0 } }; }
@@ -124,7 +124,7 @@ test('real headless Edge renders the settings library and routes all three actio
       assert.ok(hit.reachable, id);
       for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', {
         type, x: hit.x, y: hit.y, button: 'left', clickCount: 1 });
-      if (id.startsWith('btn-import')) assert.match(await evaluate("document.querySelector('#backup-status').textContent"), /新增 2.*重复 1.*超限 0/);
+      if (id.startsWith('btn-import')) assert.match(await evaluate("document.querySelector('#backup-status').textContent"), /新增 2.*重复 1.*超限 0.*构图归属不明 1/);
     }
     assert.deepEqual(await evaluate('calls'), ['export', 'backup', 'cancel-backup', 'legacy', 'confirm-legacy']);
     await evaluate("document.querySelector('#btn-settings-close').click()");

@@ -69,7 +69,7 @@ const I18N = {
     undoWallpaper: '撤销上次应用', wallpaperUndone: '已恢复上次桌面壁纸',
     desktopProfileNote: '保存每块屏幕当前的壁纸。相同的屏幕布局重新连接时会恢复。',
     characterActive: '本次搜索使用角色插画', characterSwitch: '切换到角色插画', characterPhoto: '这是角色名称，当前筛选为摄影', characterPending: '角色待确认，请补充作品和完整角色名', characterEmpty: '暂无安全匹配', characterUnavailable: '角色图源暂不可达',
-    librarySync: '收藏与历史', exportBackup: '导出备份', importBackup: '从备份合并', importLegacy: '导入旧版目录', confirmMerge: '确认合并', cancelMerge: '取消', added: '新增', duplicate: '重复', conflict: '冲突', missing: '缺图', overLimit: '超限', historyCount: '条历史', backupExported: '已导出备份', backupImported: '已导入备份', backupFramings: '项构图', backupProfiles: '套方案', backupFavorites: '张收藏', backupUnmatched: '部分方案需匹配的屏幕布局', backupInvalid: '备份格式无效或文件已损坏', backupTooLarge: '备份超过大小上限', backupImageMissing: '部分原图找不到，请恢复原文件后再导出', backupImageUnsupported: '部分原图格式不受支持', backupStorageFailed: '无法保存全部构图，本机存储空间不足或不可用', backupError: '无法读写备份文件', backupNote: '包含收藏、使用历史、构图和显示器方案。合并前可预览差异。',
+    librarySync: '收藏与历史', exportBackup: '导出备份', importBackup: '从备份合并', importLegacy: '导入旧版目录', confirmMerge: '确认合并', cancelMerge: '取消', added: '新增', duplicate: '重复', conflict: '冲突', missing: '缺图', overLimit: '超限', unidentified: '构图归属不明', historyCount: '条历史', backupExported: '已导出备份', backupImported: '已导入备份', backupFramings: '项构图', backupProfiles: '套方案', backupFavorites: '张收藏', backupUnmatched: '部分方案需匹配的屏幕布局', backupInvalid: '备份格式无效或文件已损坏', backupTooLarge: '备份超过大小上限', backupImageMissing: '部分原图找不到，请恢复原文件后再导出', backupImageUnsupported: '部分原图格式不受支持', backupStorageFailed: '无法保存全部构图，本机存储空间不足或不可用', backupError: '无法读写备份文件', backupNote: '包含收藏、使用历史、构图和显示器方案。合并前可预览差异。',
     saveDesktopProfile: '保存显示器方案', restoreDesktopProfile: '恢复显示器方案',
     desktopProfileSaved: '已保存当前屏幕方案', desktopProfileRestored: '已恢复屏幕方案',
     allDisplaysToast: '全部显示器',
@@ -164,7 +164,7 @@ const I18N = {
     undoWallpaper: 'UNDO LAST APPLY', wallpaperUndone: 'PREVIOUS DESKTOP WALLPAPER RESTORED',
     desktopProfileNote: 'Save the wallpaper on each display. Reconnecting the same layout restores it.',
     characterActive: 'Character art for this search', characterSwitch: 'Switch to character art', characterPhoto: 'Character name detected in photography mode', characterPending: 'Confirm the full character name and series', characterEmpty: 'No verified general-rated matches', characterUnavailable: 'Character sources temporarily unavailable',
-    librarySync: 'Favorites and history', exportBackup: 'Export backup', importBackup: 'Merge backup', importLegacy: 'Import older installation', confirmMerge: 'Confirm merge', cancelMerge: 'Cancel', added: 'new', duplicate: 'duplicates', conflict: 'conflicts', missing: 'missing images', overLimit: 'over limit', historyCount: 'history entries', backupExported: 'Backup exported', backupImported: 'Backup imported', backupFramings: 'framings', backupProfiles: 'display profiles', backupFavorites: 'favorites', backupUnmatched: 'Some profiles require a matching display layout', backupInvalid: 'Invalid or damaged backup file', backupTooLarge: 'Backup exceeds the size limit', backupImageMissing: 'An original image is missing. Restore the file before exporting.', backupImageUnsupported: 'An original image uses an unsupported format.', backupStorageFailed: 'Some framings could not be saved in local storage', backupError: 'Could not read or write the backup file', backupNote: 'Includes favorites, history, framings and display profiles. Review changes before merging.',
+    librarySync: 'Favorites and history', exportBackup: 'Export backup', importBackup: 'Merge backup', importLegacy: 'Import older installation', confirmMerge: 'Confirm merge', cancelMerge: 'Cancel', added: 'new', duplicate: 'duplicates', conflict: 'conflicts', missing: 'missing images', overLimit: 'over limit', unidentified: 'framings with unknown ownership', historyCount: 'history entries', backupExported: 'Backup exported', backupImported: 'Backup imported', backupFramings: 'framings', backupProfiles: 'display profiles', backupFavorites: 'favorites', backupUnmatched: 'Some profiles require a matching display layout', backupInvalid: 'Invalid or damaged backup file', backupTooLarge: 'Backup exceeds the size limit', backupImageMissing: 'An original image is missing. Restore the file before exporting.', backupImageUnsupported: 'An original image uses an unsupported format.', backupStorageFailed: 'Some framings could not be saved in local storage', backupError: 'Could not read or write the backup file', backupNote: 'Includes favorites, history, framings and display profiles. Review changes before merging.',
     saveDesktopProfile: 'SAVE DISPLAY PROFILE', restoreDesktopProfile: 'RESTORE DISPLAY PROFILE',
     desktopProfileSaved: 'DISPLAY PROFILE SAVED', desktopProfileRestored: 'DISPLAY PROFILE RESTORED',
     allDisplaysToast: 'ALL DISPLAYS',
@@ -259,7 +259,7 @@ const I18N = {
     undoWallpaper: '最後の適用を取り消す', wallpaperUndone: '以前の壁紙に戻しました',
     desktopProfileNote: '各画面の壁紙を保存します。同じ画面構成を再接続すると復元されます。',
     characterActive: '今回の検索はキャラクターイラスト', characterSwitch: 'キャラクターイラストに切り替え', characterPhoto: '写真モードでキャラクター名が指定されています', characterPending: '作品名と正式なキャラクター名を確認してください', characterEmpty: '安全な一致結果はありません', characterUnavailable: '画像ソースに接続できません',
-    librarySync: 'お気に入りと履歴', exportBackup: 'バックアップを書き出す', importBackup: 'バックアップを統合', importLegacy: '旧版フォルダーを読み込む', confirmMerge: '統合する', cancelMerge: 'キャンセル', added: '新規', duplicate: '重複', conflict: '競合', missing: '画像不足', overLimit: '上限超過', historyCount: '件の履歴', backupExported: 'バックアップを保存しました', backupImported: 'バックアップを読み込みました', backupFramings: '件の構図', backupProfiles: '件の画面設定', backupFavorites: '件のお気に入り', backupUnmatched: '一部の画面設定は一致する画面構成が必要です', backupInvalid: '無効または破損したバックアップです', backupTooLarge: 'バックアップがサイズ制限を超えています', backupImageMissing: '元画像がありません。ファイルを復元してから書き出してください。', backupImageUnsupported: '未対応の形式の元画像が含まれています。', backupStorageFailed: '一部の構図をローカルに保存できませんでした', backupError: 'バックアップを読み書きできませんでした', backupNote: 'お気に入り、履歴、構図、画面設定を含みます。統合前に変更を確認できます。',
+    librarySync: 'お気に入りと履歴', exportBackup: 'バックアップを書き出す', importBackup: 'バックアップを統合', importLegacy: '旧版フォルダーを読み込む', confirmMerge: '統合する', cancelMerge: 'キャンセル', added: '新規', duplicate: '重複', conflict: '競合', missing: '画像不足', overLimit: '上限超過', unidentified: '帰属不明の構図', historyCount: '件の履歴', backupExported: 'バックアップを保存しました', backupImported: 'バックアップを読み込みました', backupFramings: '件の構図', backupProfiles: '件の画面設定', backupFavorites: '件のお気に入り', backupUnmatched: '一部の画面設定は一致する画面構成が必要です', backupInvalid: '無効または破損したバックアップです', backupTooLarge: 'バックアップがサイズ制限を超えています', backupImageMissing: '元画像がありません。ファイルを復元してから書き出してください。', backupImageUnsupported: '未対応の形式の元画像が含まれています。', backupStorageFailed: '一部の構図をローカルに保存できませんでした', backupError: 'バックアップを読み書きできませんでした', backupNote: 'お気に入り、履歴、構図、画面設定を含みます。統合前に変更を確認できます。',
     saveDesktopProfile: '画面設定を保存', restoreDesktopProfile: '画面設定を復元',
     desktopProfileSaved: '画面設定を保存しました', desktopProfileRestored: '画面設定を復元しました',
     allDisplaysToast: 'すべてのディスプレイ',
@@ -310,7 +310,7 @@ const MODES = [
   ['fit', 'modeFit', 'noteFit'], ['tile', 'modeTile', 'noteTile'],
   ['center', 'modeCenter', 'noteCenter'], ['span', 'modeSpan', 'noteSpan']
 ];
-const { DEFAULT_FRAMING, imagePlacement, monitorBounds, framingViewport } = window.framingGeometry;
+const { DEFAULT_FRAMING, imagePlacement, monitorBounds, framingViewport, frameOwnerKey } = window.framingGeometry;
 const FRAMING_KEY_PREFIX = 'wallscape.framing:';
 const MIN_PREVIEW_ZOOM = 0.25;
 const MAX_PREVIEW_ZOOM = 5;
@@ -1536,7 +1536,7 @@ function previewMonitor() {
 function previewReady() {
   return Boolean(S.current && S.previewImage?.url && previewLayout && !previewTurn &&
     previewLayout.preview === S.previewImage && previewLayout.monitor === previewMonitor() &&
-    previewLayout.style === previewStyle() && (!needsSourceSize() || S.previewImage.sourceSize));
+    previewLayout.style === previewStyle() && !S.previewImage.matchingFrame && (!needsSourceSize() || S.previewImage.sourceSize));
 }
 
 function paintApplyControls() {
@@ -1545,13 +1545,24 @@ function paintApplyControls() {
 }
 
 let importedFrames = new Map();
-function readFraming(id) {
+function storedFraming(id) {
   try {
     const framing = JSON.parse(localStorage.getItem(FRAMING_KEY_PREFIX + id));
     if (framing && framing.zoom >= MIN_PREVIEW_ZOOM && framing.zoom <= MAX_PREVIEW_ZOOM &&
         [framing.zoom, framing.x, framing.y].every(Number.isFinite)) return framing;
   } catch (e) { /* invalid or unavailable local storage */ }
-  return importedFrames.get(id) || DEFAULT_FRAMING;
+  return null;
+}
+
+function readFraming(item, asset) {
+  const key = frameOwnerKey(item.source === 'local' ? { asset } : { source: item.source, sourceId: item.sourceId || item.id });
+  for (const frame of [storedFraming(item.id), importedFrames.get(item.id)]) {
+    if (frame && (!frame.owner || frameOwnerKey(frame.owner) === key)) return frame;
+  }
+  if (key) for (const frame of importedFrames.values()) {
+    if (frameOwnerKey(frame.owner) === key) return frame;
+  }
+  return DEFAULT_FRAMING;
 }
 
 function stopFramingAnimation() {
@@ -1568,16 +1579,23 @@ function flushFraming() {
   applyFramingFrame();
 }
 
-function saveFraming(reset = false) {
+async function saveFraming(reset = false) {
   if (!S.current || !S.previewImage?.url) return;
   if (!reset) flushFraming();
-  const key = FRAMING_KEY_PREFIX + S.current.id;
+  const item = S.current, preview = S.previewImage;
+  const key = FRAMING_KEY_PREFIX + item.id;
   const { zoom, x, y } = S.framing;
   try {
-    if (reset || (zoom === 1 && x === 0 && y === 0)) {
-      if (importedFrames.has(S.current.id)) localStorage.setItem(key, JSON.stringify(DEFAULT_FRAMING));
-      else localStorage.removeItem(key);
-    } else localStorage.setItem(key, JSON.stringify(S.framing));
+    const asset = item.source === 'local' ? await api.localFramingAsset(item.id, item.localPath) : null;
+    if (S.previewImage !== preview) return;
+    if (item.source === 'local' && !asset) throw new Error('Missing local asset');
+    const owner = asset ? { asset } : { source: item.source, sourceId: item.sourceId || item.id };
+    const defaults = reset || (zoom === 1 && x === 0 && y === 0);
+    const overridesImport = importedFrames.has(item.id) || [...importedFrames.values()].some(frame =>
+      frame.owner && frameOwnerKey(frame.owner) === frameOwnerKey(owner));
+    if (defaults && !overridesImport) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify({ ...(defaults ? DEFAULT_FRAMING : { zoom, x, y }),
+      ...(frameOwnerKey(owner) && { owner }) }));
   } catch (e) {
     toast(t('saveFailed'));
     return;
@@ -1931,7 +1949,8 @@ function openDetail(item, card, direction = 0, sequence = null) {
   S.current = item; S.currentCard = card;
   displayState = 'pending';
   stopFramingAnimation();
-  S.framing = readFraming(item.id);
+  const { x, y, zoom } = readFraming(item);
+  S.framing = { x, y, zoom };
   targetFraming = { ...S.framing };
   previewLayout = null;
   lastHudZoom = -1;
@@ -1950,6 +1969,19 @@ function openDetail(item, card, direction = 0, sequence = null) {
   const img = $('#detail-preview');
   img.style.transition = 'none';
   const preview = loadPreviewImage(item);
+  if (item.source === 'local' && (storedFraming(item.id)?.owner?.asset ||
+      [...importedFrames.values()].some(frame => frame.owner?.asset))) {
+    preview.matchingFrame = true;
+    const initialTarget = targetFraming;
+    api.localFramingAsset(item.id, item.localPath).then(asset => {
+      if (!asset || S.previewImage !== preview || targetFraming !== initialTarget) return;
+      const { x, y, zoom } = readFraming(item, asset);
+      setTargetFraming({ x, y, zoom }, true);
+    }).catch(() => {}).finally(() => {
+      preview.matchingFrame = false;
+      if (S.previewImage === preview) paintApplyControls();
+    });
+  }
   $('#detail-tags').textContent = detailMetadata(item);
 
   d.classList.remove('is-closing'); d.classList.add('is-open');
@@ -2412,8 +2444,8 @@ async function desktopAction(action, success, selector) {
 function localFramings() {
   return Object.keys(localStorage).filter(key => key.startsWith(FRAMING_KEY_PREFIX)).map(key => {
     const id = key.slice(FRAMING_KEY_PREFIX.length);
-    return [id, readFraming(id)];
-  });
+    return [id, storedFraming(id)];
+  }).filter(([, frame]) => frame);
 }
 
 let mergeToken = null;
@@ -2454,7 +2486,8 @@ async function transferBackup(action) {
     }
     if (result.token) {
       mergeToken = result.token;
-      output.textContent = ['added', 'duplicate', 'conflict', 'missing', 'overLimit']
+      output.textContent = ['added', 'duplicate', 'conflict', 'missing', 'overLimit', 'unidentified']
+        .filter(key => key !== 'unidentified' || result.summary[key])
         .map(key => t(key) + ' ' + result.summary[key]).join(' · ');
       $('#backup-preview').hidden = false;
       $('#btn-confirm-merge').focus();
@@ -2470,6 +2503,7 @@ async function transferBackup(action) {
     output.textContent = [t(action === 'export' ? 'backupExported' : 'backupImported'),
       favorites + ' ' + t('backupFavorites'), history + ' ' + t('historyCount'),
       framings + ' ' + t('backupFramings'), profiles + ' ' + t('backupProfiles'),
+      result.summary?.unidentified && t('unidentified') + ' ' + result.summary.unidentified,
       result.unmatched ? t('backupUnmatched') : ''].filter(Boolean).join(' · ');
   } catch (error) {
     output.title = error.message;

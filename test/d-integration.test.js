@@ -806,7 +806,9 @@ test('portable favorites, framings and a dual-display profile survive import, re
   const imported = await importer.confirmBackup(preview.token);
   assert.equal(imported.ok, true, imported.error);
   assert.equal(imported.unmatched, 0);
-  assert.deepEqual(imported.framings, framings);
+  const asset = require('node:crypto').createHash('sha256').update(png).digest('hex');
+  assert.deepEqual(imported.framings, [[item.id, { ...framings[0][1], owner: { asset } }]]);
+  assert.equal(await importer.localFramingAsset(item.id, imported.favorites[0].localPath), asset);
   assert.equal(engine.batches.length, 0);
   const reopened = openApp(target, engine, backupFile);
   const [favorite] = (await reopened.bootstrap()).favorites;

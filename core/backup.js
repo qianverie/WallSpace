@@ -3,9 +3,10 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { legacyFramings } = require('./legacy-framings');
+const { legacyFramings, isWithin } = require('./legacy-framings');
 const { pick } = require('./store');
-const { topologyKey, matchDisplayLayout } = require('./desktop');
+const { topologyKey, matchDisplayLayout, pinnedStateFiles } = require('./desktop');
+const { legacyFrameOwner, frameOwnerKey } = require('../renderer/framing');
 
 const FORMAT = 'wallspace-library';
 const MAX_BYTES = 128 * 1024 * 1024;
@@ -37,15 +38,40 @@ function validHttps(value) {
 }
 
 function framingEntries(value) {
-  check(list(value) && value.length <= 10000);
+  check(list(value));
   return value.map(entry => {
     check(list(entry) && entry.length === 2);
     const [id, frame] = entry;
     check(text(id, 8192) && id && record(frame) &&
       [frame.x, frame.y, frame.zoom].every(Number.isFinite) &&
       frame.zoom >= 0.25 && frame.zoom <= 5 && Math.abs(frame.x) <= 100 && Math.abs(frame.y) <= 100);
-    return [id, { x: frame.x, y: frame.y, zoom: frame.zoom }];
+    let owner;
+    if (frame.owner !== undefined) {
+      check(record(frame.owner));
+      if (assetId(frame.owner.asset)) owner = { asset: frame.owner.asset };
+      else {
+        const { source, sourceId } = frame.owner;
+        check(text(source, 100) && source && source !== 'local' && text(sourceId, 8192) && sourceId);
+        owner = { source, sourceId };
+      }
+    }
+    return [id, { x: frame.x, y: frame.y, zoom: frame.zoom, ...(owner && { owner }) }];
   });
+}
+
+// A renderer edit supersedes the saved geometry for that image, including
+// edits made under a provider's original ID after import assigned an alias.
+function combinedFramings(saved, edits) {
+  const frames = new Map(), keysById = new Map();
+  for (const [id, frame] of [...framingEntries(saved), ...framingEntries(edits)]) {
+    const anonymous = 'id:' + id;
+    const key = frameOwnerKey(frame.owner) || anonymous;
+    const previous = keysById.get(id);
+    if (previous && (key === anonymous || previous === anonymous)) frames.delete(previous);
+    keysById.set(id, key);
+    frames.set(key, [id, frame]);
+  }
+  return [...frames.values()];
 }
 
 function favoriteFields(item) {
@@ -108,13 +134,14 @@ async function readJson(file) {
 
 const validTime = at => Number.isSafeInteger(at) && at >= 0 && at <= 8640000000000000;
 
-function createBackup({ store, desktop, imageDirectory, appProfile }) {
+function createBackup({ store, desktop, imageDirectory, currentProfile }) {
   let pending;
+  const pinned = () => desktop.pinnedFiles?.(null) || pinnedStateFiles(store.state);
   async function portable(state, framings, legacyRoot) {
     const { favorites, history = [], desktop: { profiles = {} } = {} } = state;
     check(list(favorites) && list(history) && record(profiles));
-    const issues = { missing: 0, overLimit: 0 };
-    const assets = new Map(), references = new Map(), skippedIds = new Set();
+    const issues = { missing: 0, overLimit: 0, skippedRows: [] };
+    const assets = new Map(), references = new Map();
     let totalBytes = 0;
     async function collect(image, expected) {
       if (references.has(image)) {
@@ -155,12 +182,12 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
       if (rows.length > 10000) {
         check(legacyRoot, 'BACKUP_TOO_LARGE');
         issues.overLimit += rows.length - 10000;
-        for (const row of rows.slice(10000)) skippedIds.add(row?.id);
+        for (const row of rows.slice(10000)) if (row?.id) issues.skippedRows.push(row);
       }
       for (const item of rows.slice(0, 10000)) {
         const entry = favoriteFields(item);
         if (timed) {
-          if (!validTime(item.at) && legacyRoot) continue;
+          if (!validTime(item.at) && legacyRoot) { issues.skippedRows.push(item); continue; }
           check(validTime(item.at));
           entry.at = item.at;
         }
@@ -174,7 +201,7 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
         } catch (e) {
           if (!legacyRoot || !['BACKUP_TOO_LARGE','BACKUP_IMAGE_MISSING','BACKUP_IMAGE_UNSUPPORTED'].includes(e.code)) throw e;
           issues[e.code === 'BACKUP_TOO_LARGE' ? 'overLimit' : 'missing']++;
-          skippedIds.add(item.id);
+          issues.skippedRows.push(item);
           continue;
         }
         items.push(entry);
@@ -206,13 +233,29 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
         issues[e.code === 'BACKUP_TOO_LARGE' ? 'overLimit' : 'missing']++;
       }
     }
+    const rows = new Set([...favorites, ...history].map(item => item?.id));
+    const portableFrames = framingEntries(framings);
+    for (const [id, frame] of portableFrames) {
+      if (rows.has(id) || frame.owner) continue;
+      const owner = legacyFrameOwner(id);
+      if (owner) frame.owner = owner;
+      else if (id.startsWith('local:') && path.isAbsolute(id.slice(6))) {
+        // A bare local path in a JSON backup is never opened on the destination.
+        // For an installation, only recover standalone files from its own tree.
+        const file = await fs.realpath(id.slice(6)).catch(() => null);
+        if (!file || (legacyRoot && !isWithin(legacyRoot, file))) continue;
+        const stat = await fs.stat(file);
+        if (stat.isFile() && stat.size <= MAX_ASSET_BYTES) frame.owner = { asset: hash(await fs.readFile(file)) };
+      }
+    }
     return { data: { format: FORMAT, version: 2, favorites: favoriteItems, history: historyItems,
-      framings: framingEntries(framings).filter(([id]) => !skippedIds.has(id)), profiles: displayProfiles, assets: Object.fromEntries(assets) }, issues };
+      framings: portableFrames, profiles: displayProfiles, assets: Object.fromEntries(assets) }, issues };
   }
 
   async function exportTo(file, savedFramings = []) {
     const state = store.snapshot();
-    const frames = [...new Map([...(state.libraryFramings || []), ...framingEntries(savedFramings)])];
+    const frames = combinedFramings(state.libraryFramings || [], savedFramings);
+    check(frames.length <= 10000, 'BACKUP_TOO_LARGE');
     const { data } = await portable(state, frames);
     const contents = JSON.stringify(data);
     check(Buffer.byteLength(contents) <= MAX_BYTES, 'BACKUP_TOO_LARGE');
@@ -224,15 +267,17 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
     let file = path.join(directory, 'state.json');
     try { await fs.access(file); }
     catch (e) { if (e.code !== 'ENOENT') throw e; file = path.join(directory, 'data', 'state.json'); }
-    check(path.resolve(file).toLowerCase() !== path.resolve(store.file).toLowerCase());
-    const state = await readJson(file);
+    const selected = await fs.realpath(directory);
+    const dataDir = await fs.realpath(path.dirname(file));
+    const actualFile = await fs.realpath(file);
+    check(isWithin(selected, dataDir) && isWithin(dataDir, actualFile) &&
+      path.relative(path.join(await fs.realpath(store.dir), 'state.json'), actualFile) !== '');
+    const state = await readJson(actualFile);
     check(record(state) && (list(state.favorites) || list(state.history)));
-    const dataDir = path.dirname(file);
-    const root = path.basename(dataDir).toLowerCase() === 'data' ? path.dirname(dataDir) : dataDir;
-    const wanted = new Set([...(state.favorites || []), ...(state.history || [])].map(row => row.id));
-    const chromium = await legacyFramings(root, dataDir, appProfile, wanted);
-    const frames = new Map([...framingEntries(state.libraryFramings || state.framings || []), ...chromium]);
-    return portable({ ...state, favorites: state.favorites ?? [] }, [...frames], root);
+    const root = ['data', 'selftest-state'].includes(path.basename(dataDir).toLowerCase()) ? path.dirname(dataDir) : dataDir;
+    const chromium = await legacyFramings(root, dataDir, currentProfile);
+    const frames = combinedFramings(state.libraryFramings || state.framings || [], chromium);
+    return portable({ ...state, favorites: state.favorites ?? [] }, frames, root);
   }
 
   async function prepare(backup, issues, localFramings) {
@@ -244,6 +289,7 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
     check(historyRows.length <= 10000, 'BACKUP_TOO_LARGE');
     const framings = framingEntries(backup.framings);
     const assets = new Map();
+    const protectedPaths = Object.keys(backup.assets).length && pinned();
     let totalBytes = 0;
     for (const [id, encoded] of Object.entries(backup.assets)) {
       check(assetId(id) && typeof encoded === 'string');
@@ -257,12 +303,13 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
         const stat = await fs.lstat(file).catch(error => {
           if (error.code !== 'ENOENT') throw error;
         });
-        if (!stat || stat.isFile() && stat.size === bytes.length && (await fs.readFile(file)).equals(bytes)) break;
+        if (stat ? stat.isFile() && stat.size === bytes.length && (await fs.readFile(file)).equals(bytes)
+          : !protectedPaths.has(path.resolve(file).toLowerCase())) break;
         file = path.join(imageDirectory, 'import-' + id + '-' + suffix + extension);
       }
       assets.set(id, { bytes, file });
     }
-    const used = new Set(), skippedIds = new Set();
+    const used = new Set(), skippedRows = issues.skippedRows || [];
     function resolveAsset(id) {
       check(assetId(id));
       check(assets.has(id), 'BACKUP_IMAGE_MISSING');
@@ -278,7 +325,7 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
         }
         if (Object.hasOwn(item, 'asset')) {
           if (assetId(item.asset) && !assets.has(item.asset)) {
-            skippedIds.add(item.id);
+            skippedRows.push(item);
             issues.missing++;
             return [];
           }
@@ -313,8 +360,7 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
       });
       profiles.push({ key: topologyKey(profile.monitors), profile, unmatched: !matches });
     }
-    return { favorites, history, profiles, framings: framings.filter(([id]) => !skippedIds.has(id)),
-      localFramings, assets, used, ...issues };
+    return { favorites, history, profiles, framings, localFramings, assets, used, ...issues, skippedRows };
   }
 
   // Hash existing local files without blocking the UI on a disk-sized sync read.
@@ -322,7 +368,8 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
   async function merged(plan, commit) {
     const hashes = new Map([...plan.assets].map(([id, asset]) => [asset.file, id]));
 
-    const hasLocalItems = [...plan.favorites, ...plan.history].some(i => i.localPath);
+    const hasLocalItems = [...plan.favorites, ...plan.history].some(i => i.localPath) ||
+      plan.framings.some(([id, frame]) => (frame.owner || legacyFrameOwner(id))?.asset);
     const inspected = new Set(hashes.keys());
     for (;;) {
       const paths = new Set(hasLocalItems ? [...store.state.favorites, ...store.state.history].map(i => i.localPath).filter(Boolean) : []);
@@ -364,6 +411,7 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
     let result;
     try {
       if (plan.used.size) await fs.mkdir(imageDirectory, { recursive: true });
+      const protectedPaths = plan.used.size && pinned();
       for (const id of plan.used) {
         const asset = plan.assets.get(id);
         const existing = await fs.lstat(asset.file).catch(error => {
@@ -373,18 +421,16 @@ function createBackup({ store, desktop, imageDirectory, appProfile }) {
           check(existing.isFile() && existing.size === asset.bytes.length &&
             (await fs.readFile(asset.file)).equals(asset.bytes), 'BACKUP_ASSET_CHANGED');
         } else {
+          check(!protectedPaths.has(path.resolve(asset.file).toLowerCase()), 'BACKUP_ASSET_CHANGED');
           const handle = await fs.open(asset.file, 'wx');
+          // From this point even a short write belongs to this import.
           created.push(asset.file);
           try { await handle.writeFile(asset.bytes); } finally { await handle.close(); }
         }
       }
       result = await merged(plan, true);
     } catch (error) {
-      const referenced = new Set([...store.state.favorites, ...store.state.history].map(item => item.localPath));
-      for (const profile of Object.values(store.state.desktop.profiles)) {
-        for (const monitor of profile.monitors) referenced.add(monitor.wallpaper);
-      }
-      for (const file of created) if (!referenced.has(file)) await fs.rm(file, { force: true });
+      for (const file of created) await fs.rm(file, { force: true });
       throw error;
     }
     return result;
