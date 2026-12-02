@@ -49,6 +49,7 @@ class Surface extends EventTarget {
   closest() { return null; }
   contains(el) { return this.children.includes(el); }
   setAttribute(k, v) { this.attributes.set(k, v); }
+  getAttribute(k) { return this.attributes.get(k) ?? null; }
   removeAttribute(k) { this.attributes.delete(k); }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.append(node); }
@@ -78,7 +79,8 @@ function harness(overrides = {}, reduced = true) {
     word.dataset.mode = mode;
     return word;
   });
-  document.querySelectorAll = selector => selector === '.mode-word' ? modeWords : [];
+  const ratingWords = Array.from({ length: 3 }, () => new Surface());
+  document.querySelectorAll = selector => ({ '.mode-word': modeWords, '.rating-word': ratingWords })[selector] || [];
   const timers = new Map(), frames = new Map(), events = new Map();
   let serial = 0;
   const schedule = map => fn => { map.set(++serial, fn); return serial; };

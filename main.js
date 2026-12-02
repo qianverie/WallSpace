@@ -58,6 +58,7 @@ const wallhavenFirstPages = new Map();
 const wallhavenFirstRequests = new Map();
 let sourcesRevision = 0;
 let wallhavenRevision = 0;
+let wallhavenAccessRevision = 0;
 let lastAppliedId = null;
 let applying = false;
 let displayTimer;
@@ -734,6 +735,7 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
   const cancel = () => job.abort();
   sender.once('destroyed', cancel);
   const signal = AbortSignal.any([job.signal, AbortSignal.timeout(8000)]);
+  const revision = wallhavenAccessRevision;
   try {
     const access = currentWallhavenAccess();
     const allowed = item => item.source !== 'wallhaven' ||
@@ -751,10 +753,12 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
       related = result?.items || [];
     }
     if (signal.aborted) return [];
-    return await within(require('./core/similar').findSimilar({ reference, related, filters, allowed: allowedCandidate, signal,
+    const found = await within(require('./core/similar').findSimilar({ reference, related, filters, allowed: allowedCandidate, signal,
       fetch: (url, options) => sender.session.fetch(url, options),
       readTags: item => providers.wallhavenTags(item, access, signal).catch(() => []),
       catalog: [...extra.slice(0, 80), ...store.state.favorites, ...items, ...store.state.history] }), signal);
+    if (signal.aborted || revision !== wallhavenAccessRevision || similarJobs.get(id) !== job) return [];
+    return found.filter(row => allowedCandidate(row.item));
   } catch (error) {
     if (signal.aborted) return [];
     throw error;
@@ -891,25 +895,35 @@ ipcMain.handle('motion:stop', (_e, monitorId) => {
   if (!monitorId || applying) return motion.active();
   return motion.stop(monitorId);
 });
-ipcMain.handle('settings:wallhaven', async (_event, { mask, key } = {}) => {
-  if (typeof mask !== 'string' || !/^[01]{3}$/.test(mask)) throw new Error('Invalid content rating');
-  const newKey = typeof key === 'string' ? key.trim() : '';
-  try {
-    store.setWallhaven(mask, newKey);
-  } catch {
-    return { error: 'ratingWriteFailed' };
-  }
+function wallhavenAccessChanged() {
+  wallhavenAccessRevision++;
   wallhavenRevision++;
+  for (const job of similarJobs.values()) job.abort();
   wallhavenFirstPages.clear();
   wallhavenFirstRequests.clear();
   const cached = providers.loadCached(DATA, store.state.credentials, [], currentWallhavenAccess(), true);
   items = withWallhavenItems(items, cached.items.filter(item => item.source === 'wallhaven'));
   const status = cached.sources.find(source => source.id === 'wallhaven');
   sourcesState = sourcesState.map(source => source.id === 'wallhaven' ? status : source);
-  return { items, sources: sourcesState, mask, credentials: publicCredentials() };
+  const access = { revision: wallhavenAccessRevision, mask: store.state.settings.wallhavenPurity, credentials: publicCredentials() };
+  if (win && !win.isDestroyed()) win.webContents.send('wallhaven:access-changed', access);
+  return { items, sources: sourcesState, ...access };
+}
+
+ipcMain.handle('settings:wallhaven', (_event, { mask, key } = {}) => {
+  if (typeof mask !== 'string' || !/^[01]{3}$/.test(mask)) throw new Error('Invalid content rating');
+  const newKey = typeof key === 'string' ? key.trim() : '';
+  try { store.setWallhaven(mask, newKey); }
+  catch { return { error: 'ratingWriteFailed' }; }
+  return wallhavenAccessChanged();
 });
 
-ipcMain.handle('settings:set', (_e, patch) => store.setSettings(patch));
+ipcMain.handle('settings:set', (_e, patch) => {
+  const oldMask = store.state.settings.wallhavenPurity;
+  const settings = store.setSettings(patch);
+  if (settings.wallhavenPurity !== oldMask) wallhavenAccessChanged();
+  return settings;
+});
 ipcMain.handle('window:setMode', (_e, { mode } = {}) => setWindowMode(mode));
 ipcMain.handle('window:toggleMode', toggleWindowMode);
 ipcMain.handle('window:mode', () => ({ mode: windowMode }));
@@ -937,7 +951,9 @@ ipcMain.handle('engine:lockProbe', () => wallpaper.run('probe'));
 
 ipcMain.handle('credentials:set', async (_e, patch) => {
   const safe = patch && typeof patch === 'object' ? patch : {};
+  const oldKey = store.state.credentials.wallhaven;
   store.setCredentials(safe);
+  if (store.state.credentials.wallhaven !== oldKey) wallhavenAccessChanged();
   const reloadCatalog = ['unsplash', 'pexels', 'wallhaven', 'proxy'].some(k => Object.hasOwn(safe, k));
   if (reloadCatalog) {
     const r = await loadSources();

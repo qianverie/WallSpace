@@ -1017,12 +1017,13 @@ function updateFavorites(favorites, id) {
   if (S.scope === 'saved' || S.query.trim()) renderSearch(false, true);
 }
 
+function wallhavenRatingAllowed(item) {
+  const rating = ['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw');
+  return (S.settings.wallhavenPurity || '100')[rating] === '1' && (item.purity !== 'nsfw' || S.credentials.wallhaven);
+}
+
 function matchesFilters(item, defaultTone) {
-  if (item.source === 'wallhaven') {
-    if (item.purity === 'nsfw' && !S.credentials.wallhaven) return false;
-    const rating = ['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw');
-    if ((S.settings.wallhavenPurity || '100')[rating] !== '1') return false;
-  }
+  if (item.source === 'wallhaven' && !wallhavenRatingAllowed(item)) return false;
   if (!wallpaperSearch.matchesAnimeStyle(item, S.animeOnly)) return false;
   if (!wallpaperSearch.matchesGenre(item, S.genre)) return false;
   if (S.tone !== 'any' && (item.tone || defaultTone) !== S.tone) return false;
@@ -1828,20 +1829,25 @@ function detailMetadata(item) {
 
 let previewSequence = null;
 let similarRequest = 0;
+let wallhavenAccessRevision = 0;
 
-async function openSimilar() {
-  const reference = S.current;
-  if (!reference) return;
+function openSimilar() {
   const dialog = $('#similar-dialog');
-  if (dialog.open) return;
+  if (!S.current || dialog.open) return;
+  dialog.showModal();
+  return refreshSimilar();
+}
+
+async function refreshSimilar(extra = previewSequence || S.filtered) {
+  const reference = S.current;
+  const dialog = $('#similar-dialog');
   const grid = $('#similar-grid');
   const status = $('#similar-status');
   const request = ++similarRequest;
   grid.replaceChildren();
   status.textContent = t('similarLoading');
-  dialog.showModal();
   try {
-    const found = await api.findSimilar(reference, (previewSequence || S.filtered).slice(0, 80), onlineFilters());
+    const found = await api.findSimilar(reference, extra.slice(0, 80), onlineFilters());
     if (request !== similarRequest || !dialog.open) return;
     status.textContent = found.length ? '' : t('similarEmpty');
     const sequence = found.map(row => row.item);
@@ -1858,6 +1864,7 @@ async function openSimilar() {
       button.title = reason.textContent;
       button.append(img, title, reason);
       button.addEventListener('click', () => {
+        if (request !== similarRequest || !dialog.open) return;
         dialog.close();
         openDetail(item, cardsById.get(item.id), 0, sequence);
       });
@@ -1865,6 +1872,21 @@ async function openSimilar() {
     }
   } catch {
     if (request === similarRequest && dialog.open) status.textContent = t('searchUnavailable');
+  }
+}
+
+function receiveWallhavenAccess(access) {
+  if (!access || !(access.revision > wallhavenAccessRevision)) return;
+  wallhavenAccessRevision = access.revision;
+  S.settings.wallhavenPurity = access.mask;
+  S.credentials = access.credentials;
+  similarRequest++;
+  previewSequence = null;
+  $('#similar-grid').replaceChildren();
+  if (S.current?.source === 'wallhaven' && !wallhavenRatingAllowed(S.current)) {
+    closeDetail();
+  } else if (S.current && $('#similar-dialog').open) {
+    refreshSimilar(S.filtered.filter(item => item.source !== 'wallhaven'));
   }
 }
 
@@ -3031,6 +3053,8 @@ function bind() {
     try {
       const result = await api.setWallhaven(mask, key.value.trim()).catch(() => ({ error: 'ratingWriteFailed' }));
       if (result.error) { status.textContent = t(result.error); return; }
+      if (result.revision < wallhavenAccessRevision) return;
+      receiveWallhavenAccess(result);
       const wasAi = Boolean(S.aiResults) || S.aiBusy;
       S.settings.wallhavenPurity = result.mask;
       S.credentials = result.credentials;
@@ -3180,6 +3204,7 @@ function bindApiEvents() {
     if (applyingPreview && applyingPreview === S.previewImage && key) $('#receipt').textContent = t(key);
   });
   api.on('wallhaven:updated', updateWallhavenIndex);
+  api.on('wallhaven:access-changed', receiveWallhavenAccess);
   api.on('bootstrap:ready', d => {
     updateRecovery(d);
     if (d.settings) S.settings = Object.assign({}, S.settings, d.settings);

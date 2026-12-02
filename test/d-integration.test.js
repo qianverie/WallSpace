@@ -224,6 +224,70 @@ test('similar IPC settles at the shared deadline even when a tag reader ignores 
   pending.resolve([]);
 });
 
+for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pending', '101']]) {
+  const change = mask === '100' ? 'saving rating 100' : 'changing only the Wallhaven key';
+  test(change + ' revokes ' + previous + ' rating 101 similar results through preload and renderer', async t => {
+    const dir = tempDir(t);
+    new Store(path.join(dir, 'data')).setWallhaven('101', 'fixture-key');
+    const reads = [], replies = [];
+    const cached = { items: [], sources: [{ id: 'wallhaven', configured: true }] };
+    const api = openApp(dir, fakeDesktop(screens('left', 'primary')), null, { modules: {
+      './core/fetch': require('../core/fetch'),
+      './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess, wallhavenGenres: [],
+        loadCached: () => cached, loadAll: async () => cached },
+      './core/similar': { findSimilar(opts) {
+        const read = Promise.withResolvers();
+        reads.push({ ...read, ...opts });
+        return read.promise; // Deliberately completes even after its signal is aborted.
+      } }
+    } });
+    const h = harness({ on: api.on, setWallhaven: api.setWallhaven, startSources: api.startSources,
+      cancelSimilar: api.cancelSimilar, findSimilar(...args) {
+        const reply = api.findSimilar(...args);
+        replies.push(reply);
+        return reply;
+      } });
+    h.state.settings.wallhavenPurity = '101';
+    h.state.credentials.wallhaven = true;
+    const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
+    dialog.showModal = () => { dialog.open = true; };
+    const painted = [];
+    grid.appendChild = button => { painted.push(button.children[1].textContent); grid.append(button); };
+    const row = purity => ({ item: { id: 'wallhaven:' + purity, source: 'wallhaven', purity, title: purity }, shared: ['sky'] });
+    h.open('seed');
+    const first = h.run('openSimilar()');
+    assert.equal(reads[0].allowed(row('nsfw').item), true);
+    let oldButton;
+    if (previous === 'visible') {
+      reads[0].resolve([row('nsfw')]);
+      await first;
+      assert.deepEqual(painted, ['nsfw']);
+      oldButton = grid.children[0];
+      painted.length = 0;
+    }
+    h.document.querySelectorAll('.rating-word').forEach((word, i) => word.setAttribute('aria-pressed', String(mask[i] === '1')));
+    if (mask === '101') h.$('#cred-wallhaven').value = 'replacement-key';
+    h.$('#btn-save-rating').fire('click');
+    assert.equal(grid.children.length, 0);
+    assert.equal(reads.length, 2);
+    assert.equal(reads[1].allowed(row('nsfw').item), mask === '101');
+    if (previous === 'pending') {
+      assert.equal(reads[0].signal.aborted, true);
+      reads[0].resolve([row('nsfw')]);
+      assert.deepEqual(await replies[0], []);
+      await first;
+    } else {
+      oldButton.fire('click');
+      assert.equal(h.state.current.id, 'seed');
+    }
+    reads[1].resolve(mask === '100' ? [row('sfw'), row('nsfw')] : [row('sfw')]);
+    assert.deepEqual((await replies[1]).map(r => r.item.purity), ['sfw']);
+    await new Promise(setImmediate);
+    assert.deepEqual(painted, ['sfw']);
+    assert.equal(grid.children.length, 1);
+  });
+}
+
 test('changing a Wallhaven key fences an old first-page cache fill even with the same rating mask', async t => {
   const reads = [];
   const api = openApp(tempDir(t), fakeDesktop(screens('left')), null, { modules: {
