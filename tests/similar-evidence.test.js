@@ -98,3 +98,90 @@ test('recall overlaps source detail with like, merges catalog evidence, verifies
   assert.ok(found.some(r => r.item.id === 'wallhaven:7'));
   assert.deepEqual(recallQueries(evidenceProfile({ tags: ['Dolomites', 'church', '每日'] }), new Map()), ['dolomites', 'church']);
 });
+
+function thumbnailDecoder(t) {
+  const Module = require('node:module');
+  const load = Module._load;
+  t.mock.method(Module, '_load', function(id, ...args) {
+    if (id !== 'electron') return load.call(this, id, ...args);
+    return { nativeImage: { createFromBuffer: pixels => ({
+      isEmpty: () => false, resize: () => ({ toBitmap: () => pixels })
+    }) } };
+  });
+}
+
+test('verified independent details determine final IDF ahead of native palette and rank', async t => {
+  thumbnailDecoder(t);
+  const common = ['night', 'clouds', 'moon'];
+  const character = { id: 3, name: 'Hatsune Miku', category: 'Characters' };
+  const row = id => ({ id: 'wallhaven:' + id, source: 'wallhaven', tags: [], fullUrl: 'https://original/' + id,
+    colors: ['#aa2233'], thumbUrl: 'https://idf.test/' + id, width: 1920, height: 1080,
+    evidence: { category: 'anime', tags: [] } });
+  const independent = Array.from({ length: 5 }, (_, i) => row(String(i)));
+  const queries = [];
+  const results = await findSimilar({ reference: row('ref'), nativeQuery: 'like:ref', catalog: [
+    { ...independent[0], id: 'wallhaven:alias' }
+  ], allowed: () => true, signal: new AbortController().signal,
+    fetch: async () => new Response(pattern(false)),
+    searchPage: async query => {
+      queries.push(query);
+      if (query === 'like:ref') return independent;
+      return query === 'id:3' ? [{ ...row('directed'), colors: [], thumbUrl: '' }] : [];
+    },
+    readTags: async item => ({ tags: ['people', ...(item.id.endsWith(':ref') ? [character, ...common] :
+      item.id.endsWith(':directed') ? [character] : common)] })
+  });
+  assert.deepEqual(queries, ['like:ref', 'id:3', 'night']);
+  assert.equal(results[0].item.id, 'wallhaven:directed');
+  assert.equal(results[0].score, 80);
+  const themeScore = 62 * (1 - Math.log(5) / Math.log(30));
+  assert.ok(Math.abs(results[1].dimensions.T - themeScore) < 1e-8);
+  assert.ok(Math.abs(results[1].score - (themeScore + 35)) < 1e-8);
+});
+
+test('measured flat thumbnails exclude a palette-only admission while missing thumbnails retain palette evidence', async t => {
+  thumbnailDecoder(t);
+  const item = (id, thumb) => ({ ...photo, id, source: 'unsplash', title: 'City architecture',
+    tags: ['brutalism'], colors: ['#aa3344'], thumbUrl: thumb && 'https://texture.test/' + thumb });
+  const find = (left, right) => findSimilar({ reference: item('ref', left), catalog: [item('other', right)],
+    allowed: () => true, signal: new AbortController().signal,
+    fetch: async url => new Response(url.endsWith('/flat') ? Buffer.alloc(256, 128) : pattern(false)) });
+  assert.equal((await find('texture', ''))[0].score, 56);
+  assert.equal((await find('', ''))[0].dimensions.V, 6);
+  assert.deepEqual(await find('texture', 'flat'), []);
+  assert.deepEqual(await find('flat', ''), []);
+});
+
+for (const stop of ['cancel', 'thumbnail timeout']) {
+  test(stop + ' releases a late thumbnail 429 without cooling the next request', async t => {
+    const limit = new AbortController(), job = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => limit.signal);
+    const origin = 'https://' + stop.replaceAll(' ', '-') + '.test';
+    const reference = { id: 'ref', tags: ['Hatsune Miku'], thumbUrl: origin + '/ref' };
+    const started = Promise.withResolvers(), late = Promise.withResolvers();
+    let requests = 0, releases = 0;
+    const limited = () => new Response(new ReadableStream({ cancel() { releases++; } }), {
+      status: 429, headers: { 'retry-after': '180' } });
+    const find = (signal, scope) => findSimilar({ reference, catalog: [{ id: 'other', tags: reference.tags }],
+      allowed: () => true, signal, scope, fetch: async () => {
+        if (++requests === 1) { started.resolve(); return late.promise; }
+        return limited();
+      } });
+    const first = find(job.signal, 'A');
+    await started.promise;
+    (stop === 'thumbnail timeout' ? limit : job).abort();
+    late.resolve(limited());
+    await first;
+    assert.equal(releases, 1);
+    t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
+    const scope = 'A';
+    const before = Date.now();
+    await find(new AbortController().signal, scope);
+    assert.equal(requests, 2);
+    assert.equal(releases, 2);
+    assert.throws(() => require('../core/fetch').sourceCooldown.check(origin),
+      err => err.code === 'COOLDOWN' && err.retryAt >= before + 180000);
+    await find(new AbortController().signal, scope);
+    assert.equal(requests, 2);
+  });
+}

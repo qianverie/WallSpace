@@ -16,6 +16,10 @@ const root = path.join(__dirname, '..');
 const fromMain = createRequire(path.join(root, 'main.js'));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aONsAAAAASUVORK5CYII=', 'base64');
 
+function accessScope(mask = '100', key = '') {
+  return require('../core/providers').wallhavenScope({ mask, key });
+}
+
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wallspace-d-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -58,7 +62,7 @@ function fakeDesktop(monitors, size = { width: 1, height: 1 }) {
   return { run, batches, compositions, locks };
 }
 
-function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, screen = new EventEmitter() } = {}) {
+function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, windowEvents, screen = new EventEmitter() } = {}) {
   const handlers = new Map();
   const listeners = new EventEmitter();
   const sender = Object.assign(new EventEmitter(), {
@@ -92,6 +96,25 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, screen = 
       showOpenDialog: async () => ({ filePaths: [dialogFile] })
     }
   };
+  if (windowEvents) {
+    electron.BrowserWindow = class extends EventEmitter {
+      constructor() {
+        super();
+        this.webContents = sender;
+        this.visible = true;
+        windowEvents.window = this;
+      }
+      isDestroyed() { return false; }
+      isMinimized() { return false; }
+      isVisible() { return this.visible; }
+      show() { this.visible = true; }
+      hide() { this.visible = false; }
+      focus() {}
+      loadFile() {}
+      setAspectRatio() {}
+    };
+    electron.globalShortcut = { register: (key, fn) => windowEvents.shortcuts.set(key, fn) };
+  }
   const doubles = {
     electron,
     './renderer/search': require('../renderer/search'),
@@ -113,7 +136,8 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, screen = 
   const fakeProcess = { env: { WSP_BASE: base }, platform: 'win32', versions: process.versions };
   for (const name of ['main.js', 'preload.js']) {
     const filename = path.join(root, name);
-    const attachWindow = name === 'main.js' ? '\nwin = windowDouble; bindDisplayEvents();' : '';
+    const setup = windowEvents ? 'createWindow(); registerShortcuts();' : 'win = windowDouble; bindDisplayEvents();';
+    const attachWindow = name === 'main.js' ? '\n' + setup : '';
     compileFunction(fs.readFileSync(filename, 'utf8') + attachWindow, ['require', '__dirname', 'process', 'windowDouble'], { filename })(
       load, root, fakeProcess, { isDestroyed: () => false, webContents: sender }
     );
@@ -247,7 +271,7 @@ test('similar IPC settles at the shared deadline even when a tag reader ignores 
       },
       wallhavenTags: () => pending.promise }
   } });
-  const result = api.findSimilar({ id: 'wallhaven:one', source: 'wallhaven' }, [], {});
+  const result = api.findSimilar({ id: 'wallhaven:one', source: 'wallhaven', purity: 'sfw', evidence: { scope: accessScope() } }, [], {});
   await new Promise(setImmediate);
   timers.get(8000).abort(new DOMException('timeout', 'TimeoutError'));
   assert.deepEqual(await result, []);
@@ -266,7 +290,7 @@ for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pendin
       './core/fetch': require('../core/fetch'),
       './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess, wallhavenScope: require('../core/providers').wallhavenScope, wallhavenGenres: [],
         loadCached: () => cached, loadAll: async () => cached },
-      './core/similar': { findSimilar(opts) {
+      './core/similar': { ...require('../core/similar'), findSimilar(opts) {
         const read = Promise.withResolvers();
         reads.push({ ...read, ...opts });
         return read.promise; // Deliberately completes even after its signal is aborted.
@@ -284,7 +308,9 @@ for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pendin
     dialog.showModal = () => { dialog.open = true; };
     const painted = [];
     grid.appendChild = button => { painted.push(button.children[1].textContent); grid.append(button); };
-    const row = purity => ({ item: { id: 'wallhaven:' + purity, source: 'wallhaven', purity, title: purity, medium: 'photo' }, shared: ['sky'] });
+    let scope = accessScope('101', 'fixture-key');
+    const row = purity => ({ item: { id: 'wallhaven:' + purity, source: 'wallhaven', purity, title: purity,
+      medium: 'photo', evidence: { scope, tags: ['photography'] } }, shared: ['sky'] });
     h.open('seed');
     const first = h.run('openSimilar()');
     assert.equal(reads[0].allowed(row('nsfw').item), true);
@@ -301,6 +327,8 @@ for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pendin
     h.$('#btn-save-rating').fire('click');
     assert.equal(grid.children.length, 0);
     assert.equal(reads.length, 2);
+    assert.equal(reads[1].allowed(row('nsfw').item), false);
+    scope = accessScope(mask, mask === '101' ? 'replacement-key' : 'fixture-key');
     assert.equal(reads[1].allowed(row('nsfw').item), mask === '101');
     if (previous === 'pending') {
       assert.equal(reads[0].signal.aborted, true);
@@ -1263,7 +1291,8 @@ for (const [mask, key] of [['100', 'initial'], ['101', 'replacement']]) {
     const pending = Promise.withResolvers();
     const started = Promise.withResolvers();
     const pages = [], reads = [];
-    const row = id => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', tags: ['anime'] });
+    const row = id => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', tags: ['anime'],
+      evidence: { scope: accessScope('101', 'initial') } });
     const cached = { items: [], sources: [] };
     const providers = require('../core/providers');
     const api = openApp(dir, fakeDesktop(screens('left', 'primary')), null, { modules: {
@@ -1298,6 +1327,7 @@ for (const [mask, key] of [['100', 'initial'], ['101', 'replacement']]) {
 test('the production similar IPC returns independently verified directed hits through the renderer', async t => {
   const providers = require('../core/providers');
   const row = (id, tags) => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', tags,
+    title: 'Convention photography', evidence: { tags: [], category: 'anime', scope: accessScope() },
     width: 1920, height: 1080, ratio: '16:9' });
   const pages = [];
   const api = openApp(tempDir(t), fakeDesktop(screens('left', 'primary')), null, { modules: {
@@ -1307,7 +1337,8 @@ test('the production similar IPC returns independently verified directed hits th
         pages.push(opts);
         return { items: [opts.query === 'id:3' ? row('match', ['anime']) : row('generic', ['anime', '1girl'])] };
       },
-      wallhavenTags: async item => item.id.endsWith(':generic') ? [] : [{ id: 3, name: 'Hatsune Miku', category: 'Characters' }]
+      wallhavenTags: async item => item.id.endsWith(':generic') ? [] : { scope: accessScope(), category: 'anime',
+        title: 'Hatsune Miku', tags: [{ id: 3, name: 'Hatsune Miku', category: 'Characters' }] }
     }
   } });
   const h = harness({ findSimilar: api.findSimilar, cancelSimilar: api.cancelSimilar });
@@ -1323,4 +1354,152 @@ test('the production similar IPC returns independently verified directed hits th
   const grid = h.$('#similar-grid');
   assert.equal(grid.children.length, 1);
   assert.equal(grid.children[0].title, '同为初音未来');
+});
+
+function wallImage(id, tags) {
+  return { id, purity: 'sfw', category: 'anime', tags, dimension_x: 1920, dimension_y: 1080,
+    path: 'https://w.wallhaven.cc/full/' + id, thumbs: { small: 'https://th.wallhaven.cc/' + id } };
+}
+
+for (const method of ['favorite', 'history']) {
+  test(method + ' round trip keeps only currently scoped Wallhaven evidence in similar IPC', async t => {
+    const dir = tempDir(t), data = path.join(dir, 'data');
+    const providers = isolatedProviders(async (url, opts) => {
+      const tags = opts.headers['X-API-Key'] === 'key-a' ? ['Hatsune Miku'] : [];
+      return { data: url.includes('/search?') ? [wallImage('saved', tags)] : wallImage('saved', tags) };
+    });
+    const store = new Store(data);
+    store.setWallhaven('100', 'key-a');
+    const { items: [item] } = await providers.wallhavenPage({ access: providers.wallhavenAccess('100', 'key-a') });
+    const save = row => method === 'favorite' ? store.toggleFavorite(row) : store.pushHistory(row);
+    save(item);
+    const { evidence, ...legacy } = item;
+    save({ ...legacy, id: 'wallhaven:legacy', fullUrl: legacy.fullUrl + 'old' });
+    const field = method === 'favorite' ? 'favorites' : 'history';
+    const reloaded = new Store(data).state[field];
+    assert.deepEqual(reloaded.find(i => i.id === item.id).evidence, evidence);
+    assert.equal(evidence.scope, accessScope('100', 'key-a'));
+
+    const api = openApp(dir, {}, null, { modules: {
+      './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
+      './core/providers': providers
+    } });
+    const ref = { id: 'local:miku', source: 'local', tags: ['Hatsune Miku'] };
+    assert.deepEqual((await api.findSimilar(ref, [], {})).map(r => r.item.id), [item.id]);
+    await api.setWallhaven('100', 'key-b');
+    assert.deepEqual(await api.findSimilar(ref, reloaded, {}), []);
+    assert.deepEqual(await api.findSimilar(item, [ref], {}), []);
+    assert.deepEqual(await api.findSimilar(legacy, [ref], {}), []);
+  });
+}
+
+for (const hide of ['close to tray', 'global shortcut']) {
+  test(hide + ' aborts detail reads and invalidates the panel across hide and show', async t => {
+    const pending = Promise.withResolvers(), next = Promise.withResolvers();
+    const signals = [];
+    const tag = { id: 3, name: 'Hatsune Miku', category: 'Characters' };
+    const providers = isolatedProviders(async (url, { signal }) => {
+      if (url.includes('/search?')) return { data: [] };
+      signals.push(signal);
+      return signals.length === 1 ? pending.promise : next.promise;
+    });
+    const events = { shortcuts: new Map() };
+    const api = openApp(tempDir(t), {}, null, { windowEvents: events, modules: {
+      './core/fetch': require('../core/fetch'), './core/providers': providers, './core/similar': require('../core/similar')
+    } });
+    const h = harness({ on: api.on, findSimilar: api.findSimilar, cancelSimilar: api.cancelSimilar });
+    const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    h.open('seed');
+    h.state.current = { id: 'wallhaven:seed', source: 'wallhaven', purity: 'sfw',
+      evidence: { scope: accessScope(), category: 'anime', tags: [] } };
+    h.state.animeOnly = true;
+    h.state.filtered = [{ id: 'current', title: 'Current', tags: ['Hatsune Miku'] }];
+    const first = h.run('openSimilar()');
+    const version = h.run('similarRequest');
+    const toggle = events.shortcuts.get('CommandOrControl+Alt+W');
+    if (hide === 'global shortcut') toggle();
+    else events.window.emit('close', { preventDefault() {} });
+    assert.equal(signals[0].aborted, true);
+    assert.equal(events.window.isVisible(), false);
+    assert.ok(h.run('similarRequest') > version);
+    assert.equal(dialog.open, false);
+    if (hide === 'close to tray') {
+      pending.resolve({ data: wallImage('seed', ['obsolete']) });
+      await new Promise(setImmediate);
+    }
+    toggle();
+    await first;
+    assert.equal(grid.children.length, 0);
+    const fresh = h.run('openSimilar()');
+    assert.equal(signals.length, 2); // The late detail did not fill the provider cache.
+    pending.resolve({ data: wallImage('seed', ['obsolete']) });
+    dialog.fire('close'); // The previous dialog's queued close event.
+    assert.equal(signals[1].aborted, false);
+    next.resolve({ data: wallImage('seed', [tag]) });
+    await fresh;
+    assert.equal(grid.children.length, 1);
+    assert.equal(grid.children[0].title, '同为初音未来');
+  });
+}
+
+test('a similar reply already returned by IPC cannot repaint after hiding and reopening', async t => {
+  const events = { shortcuts: new Map() };
+  const api = openApp(tempDir(t), {}, null, { windowEvents: events, modules: {
+    './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
+    './core/similar': require('../core/similar')
+  } });
+  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+  let calls = 0;
+  const h = harness({ on: api.on, cancelSimilar: api.cancelSimilar, async findSimilar(...args) {
+    const rows = await api.findSimilar(...args);
+    if (++calls === 1) { arrived.resolve(rows); await release.promise; }
+    return rows;
+  } });
+  const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  h.open('seed');
+  h.state.current.tags = ['Hatsune Miku'];
+  h.state.animeOnly = true;
+  const item = title => ({ id: title, title, tags: ['Hatsune Miku'] });
+  h.state.filtered = [item('Old')];
+  const old = h.run('openSimilar()');
+  assert.equal((await arrived.promise)[0].item.id, 'Old');
+  await api.hide();
+  assert.equal(dialog.open, false);
+  const toggle = events.shortcuts.get('CommandOrControl+Alt+W');
+  toggle();
+  h.state.filtered = [item('New')];
+  await h.run('openSimilar()');
+  release.resolve();
+  await old;
+  assert.deepEqual(grid.children.map(button => button.children[1].textContent), ['New']);
+});
+
+test('changing the key during a thumbnail fetch leaves the shared origin available for the new IPC job', async t => {
+  const started = Promise.withResolvers(), late = Promise.withResolvers(), released = Promise.withResolvers();
+  const signals = [];
+  const providers = isolatedProviders(async () => ({ data: [] }));
+  const api = openApp(tempDir(t), {}, null, { modules: {
+    './core/fetch': require('../core/fetch'), './core/providers': providers, './core/similar': require('../core/similar')
+  }, fetch: async (_url, { signal }) => {
+    signals.push(signal);
+    if (signals.length === 1) { started.resolve(); return late.promise; }
+    return new Response(null, { status: 404 });
+  } });
+  const ref = { id: 'ref', tags: ['Hatsune Miku'], thumbUrl: 'https://switch-key.test/ref' };
+  const find = () => api.findSimilar(ref, [{ id: 'current', tags: ref.tags }], {});
+  await api.setWallhaven('100', 'key-a');
+  const first = find();
+  await started.promise;
+  await api.setWallhaven('100', 'key-b');
+  assert.equal(signals[0].aborted, true);
+  late.resolve(new Response(new ReadableStream({ cancel() { released.resolve(); } }),
+    { status: 429, headers: { 'retry-after': '180' } }));
+  assert.deepEqual(await first, []);
+  await released.promise;
+  assert.deepEqual((await find()).map(row => row.item.id), ['current']);
+  assert.equal(signals.length, 2);
 });

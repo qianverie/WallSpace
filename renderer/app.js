@@ -3215,6 +3215,12 @@ function bindApiEvents() {
     if (applyingPreview && applyingPreview === S.previewImage && key) $('#receipt').textContent = t(key);
   });
   api.on('wallhaven:updated', updateWallhavenIndex);
+  api.on('similar:hidden', () => {
+    similarRequest++;
+    $('#similar-grid').replaceChildren();
+    const dialog = $('#similar-dialog');
+    if (dialog.open) dialog.close();
+  });
   api.on('wallhaven:access-changed', receiveWallhavenAccess);
   api.on('bootstrap:ready', d => {
     updateRecovery(d);

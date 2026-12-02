@@ -1,7 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 
-const EVENTS = new Set(['ai:progress', 'wallpaper:changed', 'wallpaper:applyProgress', 'tray:command', 'sources:updated', 'wallhaven:updated', 'wallhaven:access-changed', 'bootstrap:ready', 'window:resized', 'displays:removed', 'displays:changed', 'motion:active']);
+const EVENTS = new Set(['similar:hidden', 'ai:progress', 'wallpaper:changed', 'wallpaper:applyProgress', 'tray:command', 'sources:updated', 'wallhaven:updated', 'wallhaven:access-changed', 'bootstrap:ready', 'window:resized', 'displays:removed', 'displays:changed', 'motion:active']);
 
 contextBridge.exposeInMainWorld('wsp', {
   dragStart: () => ipcRenderer.send('window:dragStart'),

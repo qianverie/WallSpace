@@ -184,7 +184,7 @@ function createWindow() {
   });
   window.on('close', e => {
     controller.saveNormal();
-    if (!app.isQuitting) { e.preventDefault(); window.hide(); }
+    if (!app.isQuitting) { e.preventDefault(); hideWindow(window); }
   });
   window.once('closed', () => {
     if (win === window) { win = null; modeController = null; }
@@ -215,6 +215,12 @@ function toggleWindowMode() {
   return setWindowMode(current === 'window' ? 'immersive' : 'window');
 }
 
+function hideWindow(window) {
+  similarJobs.get(window.webContents.id)?.abort();
+  window.webContents.send('similar:hidden');
+  window.hide();
+}
+
 function showWindow() {
   if (!win || win.isDestroyed()) {
     createWindow();
@@ -231,7 +237,7 @@ function buildTray() {
   tray = new Tray(APP_ICON);
   tray.setToolTip('WALL／SCAPE — 双击显示');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '显示 / 隐藏', click: () => win && (win.isVisible() ? win.hide() : showWindow()) },
+    { label: '显示 / 隐藏', click: () => win && (win.isVisible() ? hideWindow(win) : showWindow()) },
     { label: '窗口模式 / 沉浸模式', click: toggleWindowMode },
     { type: 'separator' },
     { label: '下一张', click: () => step(1) },
@@ -245,7 +251,7 @@ function buildTray() {
 
 function registerShortcuts() {
   const pairs = [
-    ['CommandOrControl+Alt+W', () => win && (win.isVisible() ? win.hide() : showWindow())],
+    ['CommandOrControl+Alt+W', () => win && (win.isVisible() ? hideWindow(win) : showWindow())],
     ['CommandOrControl+Alt+M', toggleWindowMode],
     ['CommandOrControl+Alt+Right', () => step(1)],
     ['CommandOrControl+Alt+Left', () => step(-1)],
@@ -745,7 +751,7 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
     const access = currentWallhavenAccess();
     const scope = providers.wallhavenScope(access);
     const allowed = item => item.source !== 'wallhaven' ||
-      (!item.evidence?.scope || item.evidence.scope === scope) && access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw')] === '1';
+      item.evidence?.scope === scope && access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity)] === '1';
     if (!allowed(reference)) return [];
     const allowedCandidate = item => allowed(item) && matchesAnimeStyle(item, filters.animeOnly, filters.genre) &&
       matchesGenre(item, filters.genre || 'all');
@@ -755,14 +761,16 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
         ratio: filters.ratio, resolution: filters.resolution, genre: filters.genre, animeOnly: filters.animeOnly });
       return page.items;
     };
-    const found = await within(require('./core/similar').findSimilar({ reference, filters, allowed: allowedCandidate, signal,
+    const { findSimilar, evidenceProfile } = require('./core/similar');
+    const found = await within(findSimilar({ reference, filters, allowed: allowedCandidate, signal,
       canRead: allowed, scope,
       nativeQuery: wh && 'like:' + wh[1], searchPage: access.mask !== '000' ? searchPage : null,
       fetch: (url, options) => sender.session.fetch(url, options),
       readTags: item => providers.wallhavenTags(item, access, signal, undefined, true),
       catalog: [...extra, ...store.state.favorites, ...items, ...store.state.history] }), signal);
-    if (signal.aborted || revision !== wallhavenAccessRevision || similarJobs.get(id) !== job) return [];
-    return found.filter(row => allowedCandidate(row.item));
+    if (signal.aborted || revision !== wallhavenAccessRevision || similarJobs.get(id) !== job ||
+      scope !== providers.wallhavenScope(currentWallhavenAccess())) return [];
+    return found.filter(row => allowedCandidate(evidenceProfile(row.item).clean));
   } catch (error) {
     if (signal.aborted) return [];
     throw error;
@@ -1051,7 +1059,7 @@ ipcMain.on('window:dragMove', () => {
 });
 ipcMain.on('window:dragEnd', () => { dragOrigin = null; });
 
-ipcMain.handle('window:hide', () => { if (win) win.hide(); return true; });
+ipcMain.handle('window:hide', () => { if (win) hideWindow(win); return true; });
 ipcMain.handle('window:fullscreen', toggleWindowMode);
 ipcMain.handle('window:quit', () => { app.isQuitting = true; app.quit(); return true; });
 

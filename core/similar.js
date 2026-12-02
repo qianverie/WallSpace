@@ -23,6 +23,10 @@ async function fingerprint(item, fetch, signal, scope) {
       sourceCooldown.check(origin);
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(2200)]);
       const response = await fetch(url, { signal: deadline, credentials: 'omit', referrerPolicy: 'no-referrer' });
+      if (deadline.aborted) {
+        await response.body?.cancel();
+        return null;
+      }
       if (response.status === 429) {
         sourceCooldown.limited(origin, response.headers.get('retry-after'));
         await response.body?.cancel();
@@ -44,37 +48,46 @@ async function fingerprint(item, fetch, signal, scope) {
         if (length > limit) { await reader.cancel(); return null; }
         chunks.push(value);
       }
+      deadline.throwIfAborted();
       img = require('electron').nativeImage.createFromBuffer(Buffer.concat(chunks, length));
     }
     if (signal.aborted || img.isEmpty()) return null;
     const pixels = img.resize({ width: 8, height: 8, quality: 'best' }).toBitmap();
     if (pixels.length !== 256) return null;
     if (fingerprints.size >= 384) fingerprints.delete(fingerprints.keys().next().value);
-    fingerprints.set(key, pixels);
-    return pixels;
+    const signature = describePixels(pixels);
+    fingerprints.set(key, signature);
+    return signature;
   } catch { return null; }
 }
 
-function visualMatch(left, right) {
-  if (!left || !right) return 0;
-  let colorError = 0, sumA = 0, sumB = 0, squaresA = 0, squaresB = 0, products = 0;
-  const count = left.length / 4;
-  for (let i = 0; i < left.length; i += 4) {
-    for (let c = 0; c < 3; c++) colorError += (left[i+c] - right[i+c]) ** 2;
-    // NativeImage on Windows returns BGRA. Compare the arrangement of light
-    // and dark regions separately from the absolute colour of each cell.
-    const a = left[i]*0.114 + left[i+1]*0.587 + left[i+2]*0.299;
-    const b = right[i]*0.114 + right[i+1]*0.587 + right[i+2]*0.299;
-    sumA += a; sumB += b; squaresA += a*a; squaresB += b*b; products += a*b;
+function describePixels(pixels) {
+  // NativeImage on Windows returns BGRA.
+  const light = [];
+  for (let i = 0; i < pixels.length; i += 4) {
+    light.push(pixels[i]*0.114 + pixels[i+1]*0.587 + pixels[i+2]*0.299);
+  }
+  const mean = light.reduce((sum, value) => sum + value, 0) / light.length;
+  const centered = light.map(value => value - mean);
+  const spread = Math.sqrt(centered.reduce((sum, value) => sum + value*value, 0) / light.length);
+  return { pixels, centered, spread, lowTexture: spread < 8 };
+}
+
+function compareLayout(left, right) {
+  if (!left || !right || left.lowTexture || right.lowTexture) return 0;
+  let colorError = 0, products = 0;
+  const count = left.centered.length;
+  for (let i = 0; i < count; i++) {
+    products += left.centered[i] * right.centered[i];
+    for (let c = 0; c < 3; c++) colorError += (left.pixels[4*i+c] - right.pixels[4*i+c]) ** 2;
   }
   const error = Math.sqrt(colorError / (count * 3));
-  const spreadA = Math.sqrt(Math.max(0, squaresA/count - (sumA/count)**2));
-  const spreadB = Math.sqrt(Math.max(0, squaresB/count - (sumB/count)**2));
-  if (Math.min(spreadA, spreadB) < 8) {
-    return 0;
-  }
-  const correlation = (products/count - sumA*sumB/(count*count)) / (spreadA*spreadB);
+  const correlation = products / (count * left.spread * right.spread);
   return error < 48 && correlation >= 0.48 ? (1 - error/100 + correlation)/2 : 0;
+}
+
+function visualMatch(left, right) {
+  return left && right ? compareLayout(describePixels(left), describePixels(right)) : 0;
 }
 
 
@@ -169,7 +182,7 @@ function palette(colors) {
     .filter(rgb => Math.max(...rgb) - Math.min(...rgb) >= 16);
 }
 
-function scoreEvidence(left, right, { weights = new Map(), nativeRank = 0, layout = 0 } = {}) {
+function scoreEvidence(left, right, { weights = new Map(), nativeRank = 0, layout = 0, lowTexture = false } = {}) {
   const matches = [], used = new Set();
   let entity;
   for (const a of left.tags.values()) {
@@ -196,7 +209,7 @@ function scoreEvidence(left, right, { weights = new Map(), nativeRank = 0, layou
   const ratio = i => i.width > 0 && i.height > 0 && !i.sizeFromThumb ? i.width / i.height : 0;
   const colorsA = palette(a.evidence?.colors || a.colors), colorsB = palette(b.evidence?.colors || b.colors);
   let color = 0;
-  if (colorsA.length && colorsB.length) {
+  if (!lowTexture && colorsA.length && colorsB.length) {
     const proximity = (p, q) => p.reduce((sum, rgb) => sum + Math.min(...q.map(other =>
       Math.hypot(...rgb.map((v, i) => v - other[i])))), 0) / p.length;
     color = Math.max(0, 1 - Math.max(proximity(colorsA, colorsB), proximity(colorsB, colorsA)) / 96);
@@ -307,14 +320,15 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
   catalog.forEach(item => collect(item));
   const rows = () => [...new Set(records.values())];
   // Directed results are selected by the query itself. Estimate rarity on the independent pool.
-  const weights = weightsFor(rows().map(row => evidenceProfile(row.item)));
-  const pages = await Promise.all(recallQueries(base, weights).map(search));
+  const independent = rows();
+  const recallWeights = weightsFor(independent.map(row => evidenceProfile(row.item)));
+  const pages = await Promise.all(recallQueries(base, recallWeights).map(search));
   if (signal.aborted) return [];
   pages.forEach(page => page.forEach(item => collect(item, 0, true)));
   const candidates = rows();
   for (const row of candidates) {
     row.profile = evidenceProfile(row.item);
-    row.preliminary = scoreEvidence(base, row.profile, { nativeRank: row.nativeRank, weights });
+    row.preliminary = scoreEvidence(base, row.profile, { nativeRank: row.nativeRank, weights: recallWeights });
   }
   candidates.sort((a,b) => b.preliminary.score - a.preliminary.score || Number(b.targeted) - Number(a.targeted));
   const remote = candidates.filter(row => row.item.source === 'wallhaven' && (row.nativeRank || row.targeted));
@@ -329,6 +343,7 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
     }
   });
   if (signal.aborted) return [];
+  const weights = weightsFor(independent.filter(row => !row.denied).map(row => row.profile));
   const finalists = [];
   for (const row of candidates) {
     if (row.denied || filters.ratio && filters.ratio !== 'any' && row.item.ratio !== filters.ratio ||
@@ -339,13 +354,16 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
     if (result.accepted || result.reason === 'below-threshold' && result.score + 6 >= 55) finalists.push({ row, profile, result });
   }
   finalists.sort((a,b) => b.result.score - a.result.score);
-  const pixels = finalists.length ? await fingerprint(reference, fetch, signal, scope) : null;
+  const referenceThumb = finalists.length ? await fingerprint(reference, fetch, signal, scope) : null;
   const thumbnails = new Map();
-  if (pixels) await eachLimit(finalists.slice(0, 28), 4, signal, async finalist => {
+  if (referenceThumb?.lowTexture) {
+    for (const f of finalists) f.result = scoreEvidence(base, f.profile, { ...f.row, weights, lowTexture: true });
+  } else if (referenceThumb) await eachLimit(finalists.slice(0, 28), 4, signal, async finalist => {
     const item = finalist.row.item;
     if (!thumbnails.has(item.thumbUrl)) thumbnails.set(item.thumbUrl, fingerprint(item, fetch, signal, scope));
     const other = await thumbnails.get(item.thumbUrl);
-    finalist.result = scoreEvidence(base, finalist.profile, { ...finalist.row, weights, layout: visualMatch(pixels, other) });
+    finalist.result = scoreEvidence(base, finalist.profile, { ...finalist.row, weights,
+      lowTexture: other?.lowTexture, layout: compareLayout(referenceThumb, other) });
   });
   if (signal.aborted) return [];
   return finalists.filter(f => f.result.accepted).sort((a,b) => b.result.score - a.result.score ||
