@@ -12,8 +12,8 @@ const { pathToFileURL } = require('node:url');
 const { setTimeout: delay } = require('node:timers/promises');
 const edge = path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe');
 
-test('real headless Edge renders the settings library and routes all three actions through their normal buttons',
-  { skip: !fs.existsSync(edge), timeout: 45000 }, async t => {
+function headlessRendererTest(name, run) {
+  test(name, { skip: !fs.existsSync(edge), timeout: 45000 }, async t => {
     const profile = await fsp.mkdtemp(path.join(os.tmpdir(), 'wsp-edge-'));
     const child = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--disable-background-networking', '--remote-debugging-port=0', '--user-data-dir=' + profile,
@@ -64,6 +64,12 @@ test('real headless Edge renders the settings library and routes all three actio
     }
     await send('Page.enable');
     await send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
+    await run({ t, send, evaluate, waitFor });
+  });
+}
+
+headlessRendererTest('real headless Edge renders the settings library and routes all three actions through their normal buttons',
+  async ({ t, send, evaluate, waitFor }) => {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     // Only the Electron bridge is substituted. HTML, CSS, scripts and all user actions are the real renderer.
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `
@@ -147,4 +153,72 @@ test('real headless Edge renders the settings library and routes all three actio
     await waitFor(() => evaluate("!!document.querySelector('#grid .card[data-id=\"safebooru:1\"]')"), 'verified character card');
     assert.equal(await evaluate("document.querySelectorAll('#grid .card').length"), 1);
     assert.deepEqual(await evaluate('calls.slice(-2)'), ['photo-search', 'art-search']);
+  });
+
+headlessRendererTest('tile navigation preserves every painted canvas while the next image is pending',
+  async ({ t, send, evaluate, waitFor }) => {
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      function item(id, color) {
+        const image = document.createElement('canvas');
+        image.width = image.height = 16;
+        const ctx = image.getContext('2d');
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 16, 16);
+        const url = image.toDataURL();
+        return { id, source: 'bing', title: id, fullUrl: url, thumbUrl: url, width: 16, height: 16 };
+      }
+      window.wsp = {
+        on() {}, startSources() {}, readStartupPaper: async () => '', motionLibrary: async () => ({}),
+        bootstrap: async () => ({ settings: { style: 'tile' }, items: [item('first', '#2a6096'), item('second', '#ff9900')] }),
+        readStatus: async () => ({ ok: true, monitors: [{ id: 'screen', index: 0, active: true, x: 0, y: 0, width: 1600, height: 900 }] }),
+        measureWallpaperSource: async () => ({ ok: true, width: 16, height: 16 })
+      };` });
+    await send('Page.navigate', { url: pathToFileURL(path.resolve(__dirname, '../renderer/index.html')).href });
+    await waitFor(() => evaluate("!!document.querySelector('.card[data-id=first]')"), 'first gallery card');
+    await evaluate("document.querySelector('.card[data-id=first]').click()");
+    await waitFor(() => evaluate("!!document.querySelector('#detail-preview .preview-tile')"), 'painted tile');
+    const sample = await evaluate(`(() => {
+      const tile = document.querySelector('#detail-preview .preview-tile');
+      function extraCanvas(width, height) {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        tile.parentNode.append(canvas);
+        return canvas;
+      }
+      extraCanvas(0, 8);
+      extraCanvas(8, 0);
+      const overlay = extraCanvas(7, 9).getContext('2d');
+      overlay.fillStyle = '#d13458';
+      overlay.fillRect(3, 4, 1, 1);
+      const read = frame => Array.from(frame.querySelectorAll('canvas'), canvas => ({
+        size: [canvas.width, canvas.height],
+        rgba: canvas.width && canvas.height ? [...canvas.getContext('2d').getImageData(3, 4, 1, 1).data] : null
+      }));
+      const current = document.querySelector('#detail-preview');
+      const source = read(current);
+      let emptyDraws = 0;
+      const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function(image, ...args) {
+        if (image instanceof HTMLCanvasElement && (!image.width || !image.height)) emptyDraws++;
+        return drawImage.call(this, image, ...args);
+      };
+      try {
+        // Sample in the same task as the user's turn, before the next image's load/decode callback.
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        return { source, outgoing: read(document.querySelector('.is-outgoing')), emptyDraws,
+          next: S.current.id, pending: S.previewImage.pending, children: current.childElementCount };
+      } finally {
+        CanvasRenderingContext2D.prototype.drawImage = drawImage;
+      }
+    })()`);
+    t.diagnostic(JSON.stringify(sample));
+    assert.equal(sample.next, 'second');
+    assert.equal(sample.pending, 1);
+    assert.equal(sample.children, 0);
+    assert.deepEqual(sample.source.map(canvas => canvas.rgba), [[42, 96, 150, 255], null, null, [209, 52, 88, 255]]);
+    assert.deepEqual(sample.source.slice(1).map(canvas => canvas.size), [[0, 8], [8, 0], [7, 9]]);
+    assert.equal(sample.emptyDraws, 0);
+    assert.deepEqual(sample.outgoing, sample.source);
   });

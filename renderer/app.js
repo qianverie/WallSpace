@@ -1705,6 +1705,15 @@ function preparePreviewTurn(direction) {
   const previous = visible?.cloneNode(true);
   clearPreviewTurn();
   if (!previous) return;
+  // cloneNode copies canvas elements and their dimensions, but leaves their bitmaps blank.
+  const clonedCanvases = previous.querySelectorAll('canvas');
+  visible.querySelectorAll('canvas').forEach((srcCanvas, index) => {
+    if (!srcCanvas.width || !srcCanvas.height) return;
+    const destCanvas = clonedCanvases[index];
+    if (destCanvas.width !== srcCanvas.width) destCanvas.width = srcCanvas.width;
+    if (destCanvas.height !== srcCanvas.height) destCanvas.height = srcCanvas.height;
+    destCanvas.getContext('2d').drawImage(srcCanvas, 0, 0);
+  });
   previous.removeAttribute('id');
   previous.style.transition = 'none';
   previous.style.transform = 'none';
