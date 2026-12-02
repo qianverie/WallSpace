@@ -1703,6 +1703,60 @@ function wallImage(id, tags) {
     path: 'https://w.wallhaven.cc/full/' + id, thumbs: { small: 'https://th.wallhaven.cc/' + id } };
 }
 
+for (const entry of ['sources:search', 'ai:search']) {
+  test(entry + ' character result finds a scoped Wallhaven recommendation directly', async t => {
+    const tag = { id: 3, name: 'Hatsune Miku', category: 'Characters', alias: 'Miku Hatsune' };
+    const fromList = entry === 'ai:search';
+    const origin = fromList ? 'wallhaven-list' : 'wallhaven-detail';
+    const filters = { genre: 'all', animeOnly: true };
+    const api = openApp(tempDir(t), {}, null, {
+      fetch: async (url, options) => {
+        const { hostname, pathname, searchParams } = new URL(url);
+        if (hostname !== 'wallhaven.cc') return Response.json([]);
+        const key = options.headers['X-API-Key'];
+        assert.ok(['fixture-first', 'fixture-second'].includes(key));
+        const seed = wallImage('seed', [tag]);
+        if (pathname.endsWith('/search')) {
+          assert.equal(searchParams.get('q'), 'id:3');
+          return Response.json({ data: [fromList ? seed : { ...seed, tags: undefined }] });
+        }
+        assert.equal(pathname, '/api/v1/w/seed');
+        return Response.json({ data: seed });
+      },
+      modules: {
+        './core/fetch': require('../core/fetch'), './core/ai-search': require('../core/ai-search'),
+        './core/similar': require('../core/similar'),
+        './core/providers': isolatedProviders(async url => {
+          const { pathname, searchParams } = new URL(url);
+          const match = wallImage('match', [tag]);
+          if (pathname.endsWith('/search')) return { data: searchParams.get('q') === 'id:3' ? [match] : [] };
+          // The directed lookup needs the tag from the character search result.
+          return { data: pathname.endsWith('/match') ? match : wallImage('seed', []) };
+        })
+      }
+    });
+    async function search(key) {
+      await api.setWallhaven('100', key);
+      const result = fromList ? await api.aiSearch('character', tag.name, filters) :
+        await api.searchSources(tag.name, filters.genre, filters);
+      assert.deepEqual(result.items.map(item => item.id), ['wallhaven:seed']);
+      const [seed] = result.items;
+      assert.equal(seed.evidence.scope, accessScope('100', key));
+      assert.deepEqual(seed.evidence.tags, [{ id: 3, name: tag.name, category: tag.category, aliases: [tag.alias], origin }]);
+      assert.ok(!JSON.stringify(result).includes(key));
+      return seed;
+    }
+    const first = await search('fixture-first');
+    const recommend = async (seed, ticket) => (await api.findSimilar(seed, [], filters, ticket)).map(row => row.item.id);
+    assert.deepEqual(await recommend(first, api.beginSimilar()), ['wallhaven:match']);
+    const second = await search('fixture-second');
+    const ticket = api.beginSimilar();
+    assert.equal(api.similarCurrent(ticket), true);
+    assert.deepEqual(await api.findSimilar(first, [], filters, ticket), []);
+    assert.deepEqual(await recommend(second, ticket), ['wallhaven:match']);
+  });
+}
+
 test('like reserves its first detail and verifies a seventh hit promoted by catalog evidence', async t => {
   const reads = [], pages = [];
   let active = 0, peak = 0;

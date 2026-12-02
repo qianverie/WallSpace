@@ -2,7 +2,7 @@
 
 const { resolutionTier, normalize } = require('../renderer/search');
 const { within, searchStatus } = require('./fetch');
-const { wallhavenRequest } = require('./providers');
+const { wallhavenFields, wallhavenRequest, wallhavenScope } = require('./providers');
 
 function imageUrl(value, host) {
   try {
@@ -77,12 +77,14 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
   async function wallhaven(publish) {
     const id = intent.wallhavenTag.id;
     const options = wallhavenRequest(access);
+    const scope = wallhavenScope(access);
     const { data } = await read('https://wallhaven.cc/api/v1/search?' +
       new URLSearchParams({ q: 'id:' + id, purity: '100', categories: '010' }), options);
     if (!Array.isArray(data)) throw new Error('Invalid Wallhaven page');
     const items = [];
     // List rows generally omit tags. Never attribute a query tag to every row.
-    for (const row of data.filter(r => r?.purity === 'sfw' && r.category === 'anime' && /^[a-z0-9]+$/.test(r.id)).slice(0, 8)) {
+    for (const row of data.filter(r => r?.purity === 'sfw' && r.category === 'anime' &&
+        typeof r.id === 'string' && /^[a-z0-9]+$/.test(r.id)).slice(0, 8)) {
       let detail = row;
       if (!Array.isArray(row.tags)) {
         try { detail = (await read('https://wallhaven.cc/api/v1/w/' + row.id, options)).data; }
@@ -99,6 +101,7 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
         ['wallhaven:id:' + id, intent.wallhavenTag.name], imageUrl(detail.path, 'wallhaven.cc'),
         imageUrl(detail.thumbs?.small, 'wallhaven.cc'), 'https://wallhaven.cc/w/' + row.id);
       if (result && !signal.aborted) {
+        result.evidence = { ...wallhavenFields(detail, detail === row ? 'wallhaven-list' : 'wallhaven-detail'), scope };
         items.push(result);
         publish(items);
       }

@@ -774,4 +774,4 @@ async function searchOnline(credentials, query, selectedSource = 'all', genre = 
 // Exported so the anime index can be warmed once, serially, into the local
 // cache; concurrent cold requests are what trip the TLS reset.
 module.exports = { loadAll, loadCached, searchOnline, ratioOf, TAG_CN, animeGithub, commonsCollection,
-  wallhavenPage, wallhavenTags, recoverWallhavenItem, wallhavenAccess, wallhavenScope, wallhavenRequest, saveWallhavenIndex, wallhavenGenres: genreIds };
+  wallhavenPage, wallhavenTags, recoverWallhavenItem, wallhavenAccess, wallhavenScope, wallhavenRequest, wallhavenFields, saveWallhavenIndex, wallhavenGenres: genreIds };
