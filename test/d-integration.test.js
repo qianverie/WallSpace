@@ -93,8 +93,10 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke } = {}) {
   };
   const doubles = {
     electron,
+    './renderer/search': require('../renderer/search'),
     './core/wallpaper': engine,
-    './core/providers': { loadCached: () => ({ items: [], sources: [] }) },
+    './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess,
+      loadCached: () => ({ items: [], sources: [] }) },
     './core/ai-search': {},
     './core/fetch': {},
     './core/motion': { createMotion: () => ({ stop() {}, displaysChanged() {} }) },
@@ -117,6 +119,99 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke } = {}) {
   }
   return bridge;
 }
+
+test('ordinary character search shares cancellation, deadlines and cooldowns with the web results', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const providers = require('../core/providers');
+  const network = require('../core/fetch');
+  const cooldown = network.createCooldown();
+  const ready = { id: 'local:miku', title: 'Hatsune Miku', source: 'local' };
+  const sources = [{ id: 'local', search: () => [ready] }];
+  const slow = Promise.withResolvers();
+  let limited = 0;
+  const signals = [];
+  const api = openApp(tempDir(t), fakeDesktop(screens('left')), null, {
+    modules: {
+      './core/providers': { wallhavenAccess: providers.wallhavenAccess,
+        searchOnline: (...args) => providers.searchOnline(...args, { sources }) },
+      './core/fetch': network,
+      './core/ai-search': { search: opts => require('../core/ai-search').search({ ...opts, cooldown }) }
+    },
+    fetch: async (url, opts) => {
+      if (new URL(url).hostname === 'image.baidu.com') {
+        limited++;
+        return new Response('', { status: 429, headers: { 'retry-after': '180' } });
+      }
+      if (new URL(url).hostname === 'www.bing.com') { signals.push(opts.signal); return slow.promise; }
+      return Response.json({});
+    }
+  });
+  const first = api.searchSources('初音', 'characters', { animeOnly: true });
+  await new Promise(setImmediate);
+  const next = api.searchSources('Hatsune Miku', 'characters', { animeOnly: true });
+  await new Promise(setImmediate);
+  assert.equal((await first).canceled, true);
+  assert.equal(signals[0].aborted, true);
+  t.mock.timers.tick(12000);
+  const result = await next;
+  assert.equal(result.status, 'timeout');
+  assert.deepEqual(result.items, [ready]);
+  assert.ok(result.issues.some(e => e.code === 'COOLDOWN' && Number.isFinite(e.retryAt)));
+  assert.ok(result.issues.some(e => e.code === 'TIMEOUT'));
+  assert.equal(limited, 1);
+  slow.resolve(new Response('late'));
+});
+
+test('similar IPC settles at the shared deadline even when a tag reader ignores abort', async t => {
+  const pending = Promise.withResolvers();
+  const timers = new Map();
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const limit = new AbortController();
+    timers.set(ms, limit);
+    return limit.signal;
+  });
+  const api = openApp(tempDir(t), fakeDesktop(screens('left')), null, { modules: {
+    './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
+    './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess,
+      wallhavenPage: async () => ({ items: [{ id: 'wallhaven:two', source: 'wallhaven' }] }),
+      wallhavenTags: () => pending.promise }
+  } });
+  const result = api.findSimilar({ id: 'wallhaven:one', source: 'wallhaven' }, [], {});
+  await new Promise(setImmediate);
+  timers.get(8000).abort(new DOMException('timeout', 'TimeoutError'));
+  assert.deepEqual(await result, []);
+  pending.resolve([]);
+});
+
+test('changing a Wallhaven key fences an old first-page cache fill even with the same rating mask', async t => {
+  const reads = [];
+  const api = openApp(tempDir(t), fakeDesktop(screens('left')), null, { modules: {
+    './core/fetch': require('../core/fetch'),
+    './core/providers': {
+      wallhavenAccess: require('../core/providers').wallhavenAccess,
+      loadCached: () => ({ items: [], sources: [] }),
+      wallhavenPage(opts) {
+        const read = Promise.withResolvers();
+        reads.push({ ...read, key: opts.access.key });
+        return read.promise;
+      }
+    }
+  } });
+  const page = () => api.wallhavenMore('', 1, 'landscape', { animeOnly: true });
+  const old = page();
+  await api.setWallhaven('100', 'fixture-key');
+  const current = page();
+  reads[0].resolve({ items: [{ id: 'old' }], nextPage: null });
+  await old;
+  const same = page();
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1].key, 'fixture-key');
+  reads[1].resolve({ items: [{ id: 'new' }], nextPage: null });
+  for (const result of await Promise.all([current, same, page()])) {
+    assert.deepEqual(result.items.map(i => i.id), ['new']);
+  }
+  assert.equal(reads.length, 2);
+});
 
 test('a selected-display apply can be undone after restarting and clearing the cache', async t => {
   const dir = tempDir(t);
@@ -554,7 +649,8 @@ test('search views show real provider deadline and degraded AI receipts through 
   const providers = require('../core/providers'), aiSearch = require('../core/ai-search');
   const api = openApp(dir, fakeDesktop(screens('left', 'main')), null, {
     modules: {
-      './core/providers': { searchOnline: (...args) => providers.searchOnline(...args, { sources, timeoutMs: 100 }) },
+      './core/providers': { wallhavenAccess: providers.wallhavenAccess,
+        searchOnline: (...args) => providers.searchOnline(...args, { sources, timeoutMs: 100 }) },
       './core/ai-search': aiSearch
     },
     fetch: async url => {

@@ -262,11 +262,11 @@ test('Wallhaven pagination preserves the first 429 deadline across IPC and sched
   h.run('(now, schedule, cancel) => { Date.now = now; setTimeout = schedule; clearTimeout = cancel; }')(
     Date.now, (fn, delay) => { delays.push(delay); return setTimeout(fn, delay); }, clearTimeout);
   h.state.sources = [{ id: 'wallhaven', nextPage: 2 }];
-  h.state.genre = 'anime';
+  h.state.animeOnly = true;
   await h.run('loadMoreWallhaven()');
   assert.deepEqual(replies[0], { ok: false, status: 'cooldown', retryAt: start + 180000 });
   assert.equal(delays.at(-1), 180000);
-  const cooling = await more({}, { page: 2, genre: 'anime' });
+  const cooling = await more({}, { page: 2, genre: 'landscape', filters: { animeOnly: true } });
   assert.deepEqual(cooling, replies[0]);
   assert.equal(hits, 1);
   t.mock.timers.tick(90000);

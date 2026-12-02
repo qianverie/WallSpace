@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { openApp } = require('../test-support/review-desktop');
+const { harness } = require('../test-support/renderer');
 
 function fixture(t, hooks = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'wallspace-final-a-'));
@@ -23,6 +24,33 @@ const recovery = async app => (await app.bridge.bootstrap()).desktopRecovery;
 const writeJSON = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 const savedCopies = (directory, suffix) => fs.readdirSync(directory)
   .filter(name => name.endsWith(suffix)).map(name => fs.readFileSync(path.join(directory, name)));
+
+test('gallery confirmation archives the damaged on-disk transaction through preload and main', async t => {
+  const { app, directory, file } = fixture(t);
+  const bytes = Buffer.from('{"pending":');
+  fs.writeFileSync(file, bytes);
+  const bootstrap = Promise.withResolvers();
+  const h = harness({ bootstrap: () => bootstrap.promise, finishDesktopRecovery: app.bridge.finishDesktopRecovery,
+    startSources() {}, readStartupPaper: async () => null });
+  h.run('bind = () => {}; bindWindowDrag = () => {};');
+  h.document.body = h.$('body');
+  const dialog = h.$('#recovery-dialog');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  bootstrap.resolve(await app.bridge.bootstrap());
+  await new Promise(setImmediate);
+  assert.equal(h.$('#gallery-recovery').hidden, false);
+  h.$('#gallery-recovery').fire('click');
+  assert.equal(dialog.open, true);
+  assert.equal(h.$('#apply-bar').disabled, true);
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  h.$('#recovery-confirm').fire('click');
+  await new Promise(setImmediate);
+  assert.deepEqual(savedCopies(directory, '.archived.json'), [bytes]);
+  assert.equal((await app.bridge.bootstrap()).desktopRecovery.kind, 'none');
+  assert.equal(h.$('#gallery-recovery').hidden, true);
+  assert.deepEqual(app.writes, []);
+});
 
 for (const raw of ['{"pending":', 'null', '{}']) {
   test('bootstrap, gallery export and write gates with journal ' + raw, async t => {

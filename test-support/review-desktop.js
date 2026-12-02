@@ -66,7 +66,8 @@ function openApp(base, hooks = {}) {
   const fromMain = createRequire(main);
   const modules = { electron, './core/wallpaper': engine, './core/motion': { createMotion: () => ({
     stop() {}, displaysChanged() {}
-  }) }, './core/providers': { loadCached: () => ({ items: [], sources: [] }) } };
+  }) }, './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess,
+    loadCached: () => ({ items: [], sources: [] }) } };
   let timer;
   const context = vm.createContext({ require: id => modules[id] || fromMain(id), __dirname: path.dirname(main),
     process: { env: { WSP_BASE: base }, platform: 'win32', versions: process.versions }, URL, console,

@@ -5,7 +5,7 @@ const wallpaperSearch = (() => {
   const nameCache = new WeakMap();
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
   const stopWords = new Set(['and', 'the', 'in', 'by', 'of', 'on', 'for', 'with', 'from', 'a', 'an', 'to', 'unknown']);
-  const animeSubject = /\b(anime|manga|waifu|chibi|vtuber|vocaloid|genshin impact)\b|动漫|動漫|动画|動畫|漫画|漫畫|二次元|アニメ/u;
+  const animeSubject = /\b(anime|manga|waifu|chibi|vtuber|vocaloid|hatsune miku|miku hatsune|genshin impact)\b|动漫|動漫|动画|動畫|漫画|漫畫|二次元|アニメ|初音(?:未来|未來|ミク)/u;
   const drawnSubject = /\b(illustrations?|fan art|fanart|digital art|paintings?|cartoon|drawings?)\b|插画|插畫|同人图|同人圖|手绘|手繪|イラスト/u;
   const photoSubject = /\b(photograph(?:s|y|ic)?|photos?|live action|cosplay)\b|摄影|攝影|照片|写真|寫真|真人|実写/u;
   const realPerson = /\b(celebrit(?:y|ies)|actors?|actress(?:es)?|singers?|cosplayers?)\b|明星|艺人|藝人|演员|演員|歌手|模特|有名人/u;
@@ -24,6 +24,59 @@ const wallpaperSearch = (() => {
   const terms = value => normalize(value).split(' ').filter(Boolean);
   const matches = (entry, words) => words.every(word => entry.text.includes(word));
 
+  const seriesNames = [
+    ['鸣潮', '鳴潮', 'Wuthering Waves'], ['原神', 'Genshin Impact'],
+    ['绝区零', '絕區零', 'Zenless Zone Zero'], ['明日方舟', 'Arknights'],
+    ['崩坏星穹铁道', '崩坏 星穹铁道', '崩壞 星穹鐵道', '星穹铁道', '星穹鐵道', 'Honkai Star Rail'],
+    ['碧蓝档案', '蔚蓝档案', '蔚藍檔案', 'Blue Archive']
+  ];
+  function hasName(text, name) {
+    if (/^[\p{Script=Katakana}ー]+$/u.test(name)) {
+      return new RegExp('(?<![\\p{Script=Katakana}ー])' + name + '(?![\\p{Script=Katakana}ー])', 'u').test(text);
+    }
+    return /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(name)
+      ? text.includes(name) : (' ' + text + ' ').includes(' ' + name + ' ');
+  }
+
+  // Wallhaven tag 3 identifies the same character across localized search terms.
+  const mikuNames = ['hatsune miku', 'miku hatsune', '初音未来', '初音未來', '初音ミク', '初音ミクちゃん'];
+  const mikuQueries = new Set([...mikuNames, '初音']);
+
+  function characterQuery(value, genre = 'all') {
+    const query = normalize(value).replace(/^(?:帮我找|幫我找|我想找|搜索|搜尋)(?:几张|幾張)?/u, '')
+      .replace(/(?:的?高清壁纸|的?高清壁紙|的?壁纸|的?壁紙)|\b(?:wallpapers?|4k)\b/gu, ' ').trim();
+    if (mikuQueries.has(query)) return {
+      name: 'hatsune miku', names: mikuNames, series: '', aliases: [], wallhavenTag: { id: 3, name: 'Hatsune Miku' }, chineseName: '初音未来'
+    };
+    for (const names of seriesNames) {
+      const aliases = names.map(normalize);
+      const series = aliases.find(alias => hasName(query, alias));
+      if (!series) continue;
+      const name = query.replace(series, ' ').trim().replace(/^(?:的\s*角色|角色|的)\s*|(?:的|角色)$/gu, '').trim();
+      if (name) return { name, series, aliases };
+    }
+    // Quoted names also work for titles outside the built-in series list.
+    const quoted = String(value).match(/["“「]([^"”」]+)["”」]/u);
+    if (quoted) {
+      const name = normalize(quoted[1]);
+      const series = query.replace(name, '').trim();
+      if (name) return { name, series, aliases: series ? [series] : [] };
+    }
+    const pair = query.split(/\s+/u);
+    if (genre === 'anime' && pair.length === 2 && pair.every(part => /^[\p{Script=Han}]{2,8}$/u.test(part))) {
+      return { name: pair[0], series: pair[1], aliases: [pair[1]] };
+    }
+    return null;
+  }
+
+  function matchesCharacter(item, intent, customName = '') {
+    const labels = normalize([customName, item.title, ...(item.tags || []), ...(item.tagsCn || [])].join(' '));
+    if (!(intent.names || [intent.name]).some(name => hasName(labels, name))) return false;
+    if (!intent.series) return true;
+    const evidence = labels + ' ' + normalize(item.description);
+    return intent.aliases.some(alias => hasName(evidence, alias));
+  }
+
   function genreScores(item, tags, themeText) {
     const scores = new Map();
     const declared = new Set(item.genres || []);
@@ -36,12 +89,19 @@ const wallpaperSearch = (() => {
     const photo = item.medium === 'photo' || photoSubject.test(themeText);
     const cosplayPhoto = photo && !drawnSubject.test(themeText) &&
       /\b(cosplay|cosplayer|live action)\b|真人版|真人翻拍|実写/u.test(themeText);
-    if (curatedAnime || (!cosplayPhoto && animeSubject.test(themeText))) {
+    const gameArt = !photo && seriesNames.some(names => names.some(alias => hasName(themeText, alias.toLowerCase())));
+    if (curatedAnime || (!cosplayPhoto && (animeSubject.test(themeText) || gameArt))) {
       scores.set('anime', curatedAnime ? 3 : tags.some(tag => animeSubject.test(tag)) ? 2 : 1);
     } else if (!drawnSubject.test(themeText)) {
       if (item.medium === 'photo' && declared.has('people')) scores.set('people', 3);
       else if (realPerson.test(themeText) || cosplayPhoto) scores.set('people', 2);
       else if ((photo || photoSources.has(item.source)) && humanSubject.test(themeText)) scores.set('people', 1);
+    }
+    const characterLabel = /\b(characters?|protagonists?|waifu|hatsune miku|miku hatsune)\b|角色|主人公|キャラクター|初音(?:未来|未來|ミク)/u;
+    if (declared.has('characters') || item.source === 'nekos') scores.set('characters', 3);
+    else if (!photo && (characterLabel.test(themeText) ||
+        ((scores.has('anime') || drawnSubject.test(themeText)) && humanSubject.test(themeText)))) {
+      scores.set('characters', 2);
     }
     return scores;
   }
@@ -137,10 +197,25 @@ const wallpaperSearch = (() => {
     const priority = (rightEntry.genres.get(genre) || 0) - (leftEntry.genres.get(genre) || 0);
     return priority || (newestFirst ? rightEntry.date.localeCompare(leftEntry.date) : 0);
   }
+  function matchesAnimeStyle(item, animeOnly) {
+    return typeof animeOnly !== 'boolean' || matchesGenre(item, 'anime') === animeOnly;
+  }
   const compareDate = (left, right) => index(right).date.localeCompare(index(left).date);
   const comparePopularity = (left, right) => (right.stats?.favorites ?? -1) - (left.stats?.favorites ?? -1) ||
     (right.stats?.views ?? -1) - (left.stats?.views ?? -1);
-  return { normalize, terms, matches, index, indexWithName, suggest, matchesGenre, compareGenre, compareDate, comparePopularity };
+  const resolutionFloors = { sd: 0, hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
+  function resolutionTier(item) {
+    if (item.sizeFromThumb || !Number.isFinite(item.width) || !Number.isFinite(item.height)) return 'unknown';
+    const edge = Math.min(item.width, item.height);
+    if (edge <= 0) return 'unknown';
+    if (edge >= resolutionFloors.uhd) return 'uhd';
+    if (edge >= resolutionFloors.qhd) return 'qhd';
+    if (edge >= resolutionFloors.fhd) return 'fhd';
+    if (edge >= resolutionFloors.hd) return 'hd';
+    return 'sd';
+  }
+
+  return { resolutionFloors, resolutionTier, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;

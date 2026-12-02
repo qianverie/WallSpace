@@ -12,8 +12,8 @@ const choices = {
   windowMode: ['window', 'immersive'], language: ['zh', 'en', 'ja'], scope: ['all', 'saved', 'history'],
   sort: ['relevance', 'popular', 'newest'], tone: ['any', 'warm', 'cool', 'green', 'mono', 'neutral'],
   ratio: ['any', '16:9', '16:10', '4:3', '1:1', 'ultrawide', 'portrait'],
-  resolution: ['any', 'hd', 'fhd', 'qhd', 'uhd', 'unknown'],
-  genre: ['all', 'anime', 'people', 'landscape', 'animals', 'architecture', 'space', 'abstract']
+  resolution: ['any', 'sd', 'hd', 'fhd', 'qhd', 'uhd', 'unknown'],
+  genre: ['all', 'anime', 'characters', 'people', 'landscape', 'animals', 'architecture', 'space', 'abstract']
 };
 
 function snapshot(value) {
@@ -98,6 +98,7 @@ function cleanState(parsed, defaults) {
       if (key === 'stats') return v == null || (record(v) && Object.values(v).every(Number.isFinite));
       if (['width', 'height', 'at'].includes(key)) return v == null || Number.isFinite(v);
       if (key === 'sizeFromThumb') return typeof v === 'boolean';
+      if (key === 'purity') return v == null || ['sfw', 'sketchy', 'nsfw'].includes(v);
       if (key === 'ext') return v == null || (string(v) && /^\.[a-z0-9]{1,8}$/i.test(v));
       return !textFields.has(key) || v == null || string(v);
     });
@@ -109,7 +110,8 @@ function cleanState(parsed, defaults) {
   fields(parsed?.credentials, state.credentials, (_k, v) => string(v));
   fields(parsed?.settings, state.settings, (k, v) => {
     if (k === 'windowBounds') return size(v) && ((v.x == null && v.y == null) || rect(v));
-    if (k === 'autoStart' || k === 'lockScreenSync') return typeof v === 'boolean';
+    if (k === 'autoStart' || k === 'lockScreenSync' || k === 'animeOnly') return typeof v === 'boolean';
+    if (k === 'wallhavenPurity') return string(v) && /^[01]{3}$/.test(v);
     if (['lastWallpaper', 'lastWallpaperPath', 'lastLockWallpaperPath'].includes(k)) return v === null || string(v);
     if (Object.hasOwn(choices, k)) return choices[k].includes(v);
     if (Object.hasOwn(defaults.settings, k) || k === 'pendingFeedback') return string(v);

@@ -11,7 +11,9 @@ const DEFAULTS = {
   history: [],
   settings: {
     style: 'fill',
+    wallhavenPurity: '100',
     genre: 'all',
+    animeOnly: false,
     sort: 'relevance',
     tone: 'any',
     ratio: 'any',
@@ -54,6 +56,10 @@ class Store {
       try { this.backupOriginal(); }
       catch { /* Keep recovered data readable; every save retries backup first. */ }
     }
+    if (state.settings.genre === 'anime') {
+      state.settings.genre = 'all';
+      state.settings.animeOnly = true;
+    }
     return state;
   }
 
@@ -94,6 +100,17 @@ class Store {
   setCredentials(patch) {
     this.update({ credentials: { ...this.state.credentials, ...patch } });
     return { ok: true };
+  }
+
+  setWallhaven(mask, key) {
+    const previous = this.state;
+    this.state = {
+      ...previous,
+      settings: { ...previous.settings, wallhavenPurity: mask },
+      credentials: { ...previous.credentials, wallhaven: key || previous.credentials.wallhaven }
+    };
+    try { this.save(); }
+    catch (error) { this.state = previous; throw error; }
   }
 
   setFolders(list) {
@@ -172,7 +189,7 @@ class Store {
 
 function pick(i) {
   return {
-    id: i.id, source: i.source, title: i.title, author: i.author,
+    id: i.id, source: i.source, purity: i.purity, title: i.title, author: i.author,
     sourceLabel: i.sourceLabel, description: i.description, license: i.license, tone: i.tone,
     tags: i.tags, tagsCn: i.tagsCn, genres: i.genres, medium: i.medium, date: i.date, stats: i.stats,
     thumbUrl: i.thumbUrl, fullUrl: i.fullUrl, originalUrl: i.originalUrl, localPath: i.localPath,

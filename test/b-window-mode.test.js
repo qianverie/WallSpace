@@ -98,6 +98,7 @@ async function launch(settings = {}) {
   };
   const modules = {
     electron, 'node:fs': { mkdirSync() {} },
+    './renderer/search': require('../renderer/search'),
     './core/window-mode': { normalPlacement, WindowMode },
     './core/store': { Store: class {
       constructor() { this.state = { settings }; }

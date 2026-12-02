@@ -30,8 +30,9 @@ const I18N = {
     searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', allFailed: '全部图源均失败',
     plannerFallback: 'AI 规划失败，已使用关键词搜索', pauseAuto: '暂停自动加载', resumeAuto: '继续自动加载',
     previewLoading: '正在载入预览…', searchTimeout: '搜索超时', searchCooldown: '图源限流',
+    shortEdge: '短边 px', similar: '找相似壁纸', similarVisual: '配色与明暗布局相近', similarTags: '共同标签', similarLoading: '正在查找相似壁纸…', similarEmpty: '没有找到相似壁纸',
     scopeAll: '全部', scopeSaved: '收藏', scopeHistory: '历史',
-    genreAll: '全部题材', genreAnime: '动漫 / 二次元', genreLandscape: '风景', genrePeople: '真人 / 明星', genreAnimals: '动物',
+    animeOnHint: '只显示动漫', animeOffHint: '排除动漫', genreCharacters: '角色', genreAll: '全部题材', genreAnime: '动漫 / 二次元', genreLandscape: '风景', genrePeople: '真人 / 明星', genreAnimals: '动物',
     genreArchitecture: '城市建筑', genreSpace: '太空', genreAbstract: '抽象极简', genreLabel: '题材',
     toneAny: '全部', toneWarm: '暖', toneCool: '冷', toneGreen: '绿', toneMono: '单色', toneNeutral: '中性',
     ratioAny: '全部', searchPlaceholder: '搜索壁纸', recentSearches: '最近搜索',
@@ -55,7 +56,7 @@ const I18N = {
     modeFill: '覆盖', modeStretch: '拉伸', modeFit: '适应', modeTile: '平铺', modeCenter: '居中', modeSpan: '跨屏',
     noteFill: '覆盖 · 等比裁切填满', noteStretch: '拉伸 · 铺满不保比例', noteFit: '适应 · 等比完整显示',
     noteTile: '平铺 · 原尺寸重复', noteCenter: '居中 · 原尺寸居中', noteSpan: '跨屏 · 延伸过所有屏幕',
-    nothing: '这一版没有内容', imageUnavailable: '图片不可用', bootFailed: '启动失败',
+    nothing: '这一版没有内容', noCharacterMatch: '未找到同时匹配角色和作品的壁纸', imageUnavailable: '图片不可用', bootFailed: '启动失败',
     preparingWallpaper: '正在准备壁纸', downloadingWallpaper: '正在下载原图',
     applying: '正在应用到桌面', applied: '已应用到桌面', applyFailed: '应用失败',
     imageNetworkError: '连接原图服务器失败，请稍后重试，或打开「来源」检查原图',
@@ -74,8 +75,12 @@ const I18N = {
     noSourceLink: '没有来源链接', nothingChanged: '没有改动', credentialsSaved: '凭据已保存在本机',
     localFolderAdded: '本地文件夹已添加', cacheCleared: '缓存已清理', cacheClearFailed: '缓存清理失败',
     autoStartOn: '开机自启已开', autoStartOff: '开机自启已关', localFolderNone: '没有本地文件夹',
+    ratingTitle: 'Wallhaven 内容分级', ratingSfw: '全年龄', ratingSketchy: '敏感', ratingNsfw: '成人',
+    ratingHint: '可多选。成人内容需要 Wallhaven API Key。其他图源沿用各自的分级规则。',
+    ratingSave: '保存分级与 Key', ratingSaved: '已保存到本机', ratingNeedsKey: '分级已保存。填写有效 Key 后可请求成人内容。',
+    ratingStoredKey: 'Key 已保存 · 输入新 Key 可替换', ratingDirty: '有未保存的更改', ratingWriteFailed: '保存失败，请检查本地数据目录是否可写。', ratingDenied: 'Wallhaven 拒绝了请求，请检查已保存的 Key。',
     onlineSources: '在线图源', credentialsTitle: '凭据',
-    credNote: '留空即为关闭。填入后刷新即启用对应图源，凭据只保存在本机。',
+    credNote: '填入新 Key 可启用或更新对应图源。留空保留已保存的 Key。',
     localLibrary: '本地图库', desktop: '桌面', language: '语言', keyboard: '键盘',
     addLocalFolder: '添加本地文件夹', saveCredentials: '保存凭据', autoStart: '开机自启',
     windowMode: '显示模式', immersive: '全屏', window: '窗口', clearCache: '清理缓存',
@@ -119,8 +124,9 @@ const I18N = {
     searchLoading: 'Searching…', searchEmpty: 'No matching results', allFailed: 'All sources failed',
     plannerFallback: 'AI planning failed. Using keyword search.', pauseAuto: 'Pause auto-load', resumeAuto: 'Resume auto-load',
     previewLoading: 'Loading preview…', searchTimeout: 'Search timed out', searchCooldown: 'Source rate limit',
+    shortEdge: 'Short edge · px', similar: 'Find similar wallpapers', similarVisual: 'Similar palette and light pattern', similarTags: 'Shared tags', similarLoading: 'Finding similar wallpapers…', similarEmpty: 'No similar wallpapers found',
     scopeAll: 'ALL', scopeSaved: 'SAVED', scopeHistory: 'HISTORY',
-    genreAll: 'ALL THEMES', genreAnime: 'ANIME', genreLandscape: 'LANDSCAPE', genrePeople: 'REAL PEOPLE', genreAnimals: 'ANIMALS',
+    animeOnHint: 'Show anime only', animeOffHint: 'Exclude anime', genreCharacters: 'CHARACTERS', genreAll: 'ALL THEMES', genreAnime: 'ANIME', genreLandscape: 'LANDSCAPE', genrePeople: 'REAL PEOPLE', genreAnimals: 'ANIMALS',
     genreArchitecture: 'ARCHITECTURE', genreSpace: 'SPACE', genreAbstract: 'ABSTRACT', genreLabel: 'Themes',
     toneAny: 'ANY', toneWarm: 'WARM', toneCool: 'COOL', toneGreen: 'GREEN', toneMono: 'MONO', toneNeutral: 'NEUTRAL',
     ratioAny: 'ANY', searchPlaceholder: 'SEARCH THE COLLECTION', recentSearches: 'Recent searches',
@@ -144,7 +150,7 @@ const I18N = {
     modeFill: 'FILL', modeStretch: 'STRETCH', modeFit: 'FIT', modeTile: 'TILE', modeCenter: 'CENTER', modeSpan: 'SPAN',
     noteFill: 'Fill · crop to cover, keep ratio', noteStretch: 'Stretch · fill, ignore ratio', noteFit: 'Fit · show whole image',
     noteTile: 'Tile · repeat at original size', noteCenter: 'Center · original size', noteSpan: 'Span · extend across displays',
-    nothing: 'NOTHING IN THIS EDITION', imageUnavailable: 'IMAGE UNAVAILABLE', bootFailed: 'BOOT FAILED',
+    nothing: 'NOTHING IN THIS EDITION', noCharacterMatch: 'No wallpaper matches both the character and the title', imageUnavailable: 'IMAGE UNAVAILABLE', bootFailed: 'BOOT FAILED',
     preparingWallpaper: 'PREPARING WALLPAPER', downloadingWallpaper: 'DOWNLOADING ORIGINAL',
     applying: 'APPLYING TO DESKTOP', applied: 'APPLIED TO DESKTOP', applyFailed: 'APPLY FAILED',
     imageNetworkError: 'Could not reach the original image server. Try again or open the source page.',
@@ -163,8 +169,12 @@ const I18N = {
     noSourceLink: 'NO SOURCE LINK', nothingChanged: 'NOTHING CHANGED', credentialsSaved: 'CREDENTIALS SAVED LOCALLY',
     localFolderAdded: 'LOCAL FOLDER ADDED', cacheCleared: 'CACHE CLEARED', cacheClearFailed: 'CACHE CLEAR FAILED',
     autoStartOn: 'AUTO START ON', autoStartOff: 'AUTO START OFF', localFolderNone: 'NO LOCAL FOLDER',
+    ratingTitle: 'Wallhaven content ratings', ratingSfw: 'SFW', ratingSketchy: 'Sketchy', ratingNsfw: 'NSFW',
+    ratingHint: 'Choose any combination. NSFW requires a Wallhaven API key. Other sources use their own ratings.',
+    ratingSave: 'Save ratings and key', ratingSaved: 'Saved on this device', ratingNeedsKey: 'Ratings saved. Add a valid key to request NSFW content.',
+    ratingStoredKey: 'Key saved · Enter a new key to replace it', ratingDirty: 'Unsaved changes', ratingWriteFailed: 'Could not save. Check that the data folder is writable.', ratingDenied: 'Wallhaven denied the request. Check the saved key.',
     onlineSources: 'ONLINE SOURCES', credentialsTitle: 'CREDENTIALS',
-    credNote: 'Leave blank to keep a source off. Credentials are stored on this machine only.',
+    credNote: 'Enter a new key to enable or update a source. Blank fields keep saved keys.',
     localLibrary: 'LOCAL LIBRARY', desktop: 'DESKTOP', language: 'LANGUAGE', keyboard: 'KEYBOARD',
     addLocalFolder: 'ADD LOCAL FOLDER', saveCredentials: 'SAVE CREDENTIALS', autoStart: 'AUTO START',
     windowMode: 'DISPLAY MODE', immersive: 'FULLSCREEN', window: 'WINDOW', clearCache: 'CLEAR CACHE',
@@ -208,8 +218,9 @@ const I18N = {
     searchLoading: '検索中…', searchEmpty: '一致する結果はありません', allFailed: 'すべての画像ソースで検索に失敗しました',
     plannerFallback: 'AI の計画に失敗したためキーワードで検索しました', pauseAuto: '自動読み込みを一時停止', resumeAuto: '自動読み込みを再開',
     previewLoading: 'プレビューを読み込み中…', searchTimeout: '検索タイムアウト', searchCooldown: '画像ソースのレート制限',
+    shortEdge: '短辺 px', similar: '似た壁紙を探す', similarVisual: '配色・明暗の配置が近い', similarTags: '共通タグ', similarLoading: '似た壁紙を検索中…', similarEmpty: '似た壁紙が見つかりません',
     scopeAll: 'すべて', scopeSaved: 'お気に入り', scopeHistory: '履歴',
-    genreAll: 'すべてのテーマ', genreAnime: 'アニメ', genreLandscape: '風景', genrePeople: '実写・有名人', genreAnimals: '動物',
+    animeOnHint: 'アニメのみ表示', animeOffHint: 'アニメを除く', genreCharacters: 'キャラクター', genreAll: 'すべてのテーマ', genreAnime: 'アニメ', genreLandscape: '風景', genrePeople: '実写・有名人', genreAnimals: '動物',
     genreArchitecture: '街・建築', genreSpace: '宇宙', genreAbstract: '抽象・ミニマル', genreLabel: 'テーマ',
     toneAny: 'すべて', toneWarm: '暖色', toneCool: '寒色', toneGreen: '緑', toneMono: 'モノクロ', toneNeutral: '中間色',
     ratioAny: 'すべて', searchPlaceholder: '壁紙を検索', recentSearches: '最近の検索',
@@ -233,7 +244,7 @@ const I18N = {
     modeFill: '塗りつぶし', modeStretch: '引き伸ばし', modeFit: '全体表示', modeTile: '並べて表示', modeCenter: '中央', modeSpan: '画面横断',
     noteFill: '塗りつぶし · 比率を保ち裁断', noteStretch: '引き伸ばし · 比率無視', noteFit: '全体表示 · 比率維持',
     noteTile: '並べて表示 · 元サイズ', noteCenter: '中央 · 元サイズ', noteSpan: '画面横断 · 全ディスプレイへ',
-    nothing: 'この号には何もありません', imageUnavailable: '画像を読み込めません', bootFailed: '起動失敗',
+    nothing: 'この号には何もありません', noCharacterMatch: 'キャラクター名と作品名の両方に一致する壁紙がありません', imageUnavailable: '画像を読み込めません', bootFailed: '起動失敗',
     preparingWallpaper: '壁紙を準備しています', downloadingWallpaper: '元画像をダウンロードしています',
     applying: 'デスクトップに適用しています', applied: 'デスクトップに適用しました', applyFailed: '適用失敗',
     imageNetworkError: '元画像のサーバーに接続できません。再試行するか出典をご確認ください。',
@@ -252,8 +263,12 @@ const I18N = {
     noSourceLink: '出典リンクなし', nothingChanged: '変更なし', credentialsSaved: '認証情報を保存しました',
     localFolderAdded: 'ローカルフォルダを追加', cacheCleared: 'キャッシュを削除', cacheClearFailed: '削除失敗',
     autoStartOn: '自動起動 オン', autoStartOff: '自動起動 オフ', localFolderNone: 'ローカルフォルダなし',
+    ratingTitle: 'Wallhaven コンテンツ区分', ratingSfw: '全年齢', ratingSketchy: 'センシティブ', ratingNsfw: '成人向け',
+    ratingHint: '複数選択できます。成人向けには Wallhaven API キーが必要です。他の提供元には各社の区分が適用されます。',
+    ratingSave: '区分とキーを保存', ratingSaved: 'この端末に保存しました', ratingNeedsKey: '区分を保存しました。成人向けの取得には有効なキーが必要です。',
+    ratingStoredKey: 'キー保存済み · 新しいキーで変更できます', ratingDirty: '未保存の変更があります', ratingWriteFailed: '保存できません。データフォルダーに書き込めるか確認してください。', ratingDenied: 'Wallhaven がリクエストを拒否しました。保存したキーを確認してください。',
     onlineSources: 'オンラインソース', credentialsTitle: '認証情報',
-    credNote: '空欄のままにすると無効です。認証情報はこの端末にのみ保存されます。',
+    credNote: '新しいキーで提供元を有効化・更新できます。空欄の場合は保存済みのキーを保持します。',
     localLibrary: 'ローカルライブラリ', desktop: 'デスクトップ', language: '言語', keyboard: 'キーボード',
     addLocalFolder: 'ローカルフォルダを追加', saveCredentials: '認証情報を保存', autoStart: '自動起動',
     windowMode: '表示モード', immersive: '全画面', window: 'ウィンドウ', clearCache: 'キャッシュ削除',
@@ -297,17 +312,16 @@ const FRAMING_KEY_PREFIX = 'wallscape.framing:';
 const MIN_PREVIEW_ZOOM = 0.25;
 const MAX_PREVIEW_ZOOM = 5;
 const TONES = [['any', 'toneAny'], ['warm', 'toneWarm'], ['cool', 'toneCool'], ['green', 'toneGreen'], ['mono', 'toneMono'], ['neutral', 'toneNeutral']];
-const GENRES = [['all', 'genreAll'], ['anime', 'genreAnime'], ['people', 'genrePeople'], ['landscape', 'genreLandscape'],
+const GENRES = [['all', 'genreAll'], ['characters', 'genreCharacters'], ['people', 'genrePeople'], ['landscape', 'genreLandscape'],
   ['animals', 'genreAnimals'], ['architecture', 'genreArchitecture'], ['space', 'genreSpace'], ['abstract', 'genreAbstract']];
 const RATIOS = [['any', 'ratioAny'], ['16:9', '16:9'], ['16:10', '16:10'], ['4:3', '4:3'], ['1:1', '1:1'], ['ultrawide', 'ULTRA'], ['portrait', 'PORT']];
 /* Resolution buckets use the SHORT edge, so portrait artwork is judged fairly.
    Sources without real dimensions are never guessed - they only match ANY / —. */
-const RES_MIN = { hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
-const RESOLUTIONS = [['any', 'ANY'], ['hd', 'HD'], ['fhd', 'FHD'], ['qhd', 'QHD'], ['uhd', 'UHD'], ['unknown', '—']];
+const RESOLUTIONS = [['any', 'ANY'], ['sd', '<720'], ['hd', '720–1079'], ['fhd', '1080–1439'], ['qhd', '1440–2159'], ['uhd', '2160+'], ['unknown', '—']];
 const SOURCE_NAMES = { bing: 'BING', github: 'OPEN', anime: 'ANIME', nekos: 'NEKOS', commons: 'COMMONS', unsplash: 'UNSPLASH', pexels: 'PEXELS', wallhaven: 'WALLHAVEN', local: 'LOCAL' };
 const RECENT_SEARCHES_KEY = 'wallscape.recentSearches';
 const MAX_RECENT_SEARCHES = 10;
-const FILTER_KEYS = ['scope', 'genre', 'tone', 'ratio', 'resolution', 'sort'];
+const FILTER_KEYS = ['scope', 'animeOnly', 'genre', 'tone', 'ratio', 'resolution', 'sort'];
 const SORTS = ['relevance', 'popular', 'newest'];
 let stageW = framingGeometry.FRAME_WIDTH;
 let stageH = framingGeometry.FRAME_HEIGHT;
@@ -357,7 +371,7 @@ const PRESS_SEL = '.filter-word, .mode, .strip-action, .strip-motion-badge, .win
 const S = {
   items: [], sources: [], settings: {}, favorites: [], history: [],
   credentials: {}, folders: [], status: null, background: null,
-  scope: 'all', genre: 'all', tone: 'any', ratio: 'any', resolution: 'any', sort: 'relevance', query: '',
+  scope: 'all', animeOnly: false, genre: 'all', tone: 'any', ratio: 'any', resolution: 'any', sort: 'relevance', query: '',
   filtered: [], current: null, currentCard: null, previewImage: null, framing: DEFAULT_FRAMING,
   style: 'fill', lockStyle: null, lockScreen: false, monitorId: null, monitors: [], busy: false, undoAvailable: false, pendingRecovery: false,
   aiMode: false, aiResults: null, aiMeta: null, aiBusy: false, aiProviderDraft: 'openai', aiSortActive: false
@@ -401,6 +415,7 @@ let favoriteById = new Map();
 const cardItems = new WeakMap();
 const cardsById = new Map();
 const cardBoxes = new WeakMap();
+let galleryLayout;
 let gridLayoutFrame = 0;
 const io = new IntersectionObserver(entries => {
   for (const e of entries) {
@@ -431,6 +446,7 @@ async function boot() {
   lang = ['zh', 'en', 'ja'].includes(S.settings.language) ? S.settings.language : 'zh';
 
   S.scope = S.settings.scope || 'all';
+  S.animeOnly = Boolean(S.settings.animeOnly);
   S.genre = GENRES.some(([id]) => id === S.settings.genre) ? S.settings.genre : 'all';
   S.tone = S.settings.tone || 'any';
   S.ratio = S.settings.ratio || 'any';
@@ -519,6 +535,7 @@ function applyI18n() {
   paintEngineStatus();
   paintSide();
   if (S.current) paintDetailFavorite();
+  for (const card of cardsById.values()) card.querySelector('.card-fallback').textContent = t('imageUnavailable');
   render();
   if ($('#settings').classList.contains('is-open')) openSettings();
 }
@@ -756,6 +773,7 @@ function refreshSuggestions() {
 function buildFilters() {
   const groups = [
     ['scope-block', 'scope', [['all', 'scopeAll'], ['saved', 'scopeSaved'], ['history', 'scopeHistory']]],
+    ['anime-block', 'animeOnly', [[true, 'genreAnime']]],
     ['genre-block', 'genre', GENRES],
     ['tone-block', 'tone', TONES],
     ['ratio-block', 'ratio', RATIOS],
@@ -765,21 +783,37 @@ function buildFilters() {
     const block = $('#' + blockId);
     if (!block) continue;
     block.innerHTML = '';
+    if (key === 'resolution') {
+      const label = document.createElement('span');
+      label.className = 'resolution-label';
+      label.textContent = t('shortEdge');
+      block.appendChild(label);
+    }
     for (const [value, labelKey] of options) {
       const b = document.createElement('button');
       b.className = 'filter-word' + (S[key] === value ? ' is-active' : '');
-      b.setAttribute('aria-pressed', String(S[key] === value));
+      if (key === 'animeOnly') {
+        b.setAttribute('role', 'switch');
+        b.setAttribute('aria-checked', String(S.animeOnly));
+        b.title = t(S.animeOnly ? 'animeOnHint' : 'animeOffHint');
+      } else b.setAttribute('aria-pressed', String(S[key] === value));
       b.textContent = t(labelKey);
+      if (key === 'resolution') b.title = value === 'unknown' ? t('unknownSize') : t('shortEdge') + ' · ' + t(labelKey);
       b.addEventListener('click', () => {
-        if (S[key] === value) return;
-        const restart = ['scope', 'genre', 'ratio', 'resolution'].includes(key);
+        const next = key === 'animeOnly' ? !S.animeOnly : value;
+        if (S[key] === next) return;
+        const restart = ['scope', 'animeOnly', 'genre', 'ratio', 'resolution'].includes(key);
         const submitted = Boolean(onlineSearchKey);
         if (restart) resetOnlineSearch();
-        S[key] = value;
+        S[key] = next;
         persistFilters();
         $('#grid').scrollTop = 0;
         buildFilters(); applyFilters(); render();
         toast(`${t(labelKey)} · ${pad(S.filtered.length)}`);
+        if (key === 'animeOnly' && S.aiResults && S.aiMode && $('#search').value.trim()) {
+          submitAiSearch();
+          return;
+        }
         loadGenreFeed();
         if (restart && submitted && S.scope === 'all' && S.resolution !== 'unknown') submitSearch(false);
       });
@@ -793,13 +827,13 @@ function buildFilters() {
 function paintClearFilters() {
   const btn = $('#btn-clear-filters');
   if (!btn) return;
-  const active = S.scope !== 'all' || S.genre !== 'all' || S.tone !== 'any' ||
+  const active = S.scope !== 'all' || S.animeOnly || S.genre !== 'all' || S.tone !== 'any' ||
     S.ratio !== 'any' || S.resolution !== 'any' || Boolean(S.query.trim()) || Boolean(S.aiResults);
   btn.hidden = !active;
 }
 
 function clearFilters() {
-  S.scope = 'all'; S.genre = 'all'; S.tone = 'any'; S.ratio = 'any';
+  S.scope = 'all'; S.animeOnly = false; S.genre = 'all'; S.tone = 'any'; S.ratio = 'any';
   S.resolution = 'any'; S.query = '';
   cancelAiSearch();
   S.aiResults = null; S.aiMeta = null;
@@ -854,7 +888,9 @@ function issueDetails(result) {
 function aiStatus() {
   if (S.aiBusy) return 'aiSearching';
   if (S.aiMeta?.stopped) return 'aiStopped';
-  return searchOutcome(S.aiMeta || {});
+  const status = searchOutcome(S.aiMeta || {});
+  return status === 'searchEmpty' && wallpaperSearch.characterQuery(S.query, S.animeOnly ? 'anime' : S.genre)?.series
+    ? 'noCharacterMatch' : status;
 }
 
 function paintAiBanner() {
@@ -937,7 +973,7 @@ async function submitAiSearch() {
     const displayRatio = primary ? formatAspectLabel(primary.width, primary.height) : formatAspectLabel(stageW, stageH);
     const displayRatioBucket = primary ? ratioOf(primary.width, primary.height) : ratioOf(stageW, stageH);
     result = await api.aiSearch(id, prompt, {
-      genre: S.genre, tone: S.tone, ratio: S.ratio, resolution: S.resolution, displayRatio, displayRatioBucket
+      genre: S.genre, animeOnly: S.animeOnly, tone: S.tone, ratio: S.ratio, resolution: S.resolution, displayRatio, displayRatioBucket
     });
   } catch {
     result = { ok: false };
@@ -981,21 +1017,19 @@ function updateFavorites(favorites, id) {
 }
 
 function matchesFilters(item, defaultTone) {
+  if (item.source === 'wallhaven') {
+    if (item.purity === 'nsfw' && !S.credentials.wallhaven) return false;
+    const rating = ['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw');
+    if ((S.settings.wallhavenPurity || '100')[rating] !== '1') return false;
+  }
+  if (!wallpaperSearch.matchesAnimeStyle(item, S.animeOnly)) return false;
   if (!wallpaperSearch.matchesGenre(item, S.genre)) return false;
   if (S.tone !== 'any' && (item.tone || defaultTone) !== S.tone) return false;
   if (S.ratio !== 'any') {
     const itemRatio = (item.width && item.height) ? ratioOf(item.width, item.height) : item.ratio;
     if (itemRatio !== S.ratio) return false;
   }
-  if (S.resolution !== 'any') {
-    const known = !!(item.width && item.height && !item.sizeFromThumb);
-    if (S.resolution === 'unknown') {
-      if (known) return false;
-    } else {
-      if (!known) return false;
-      if (Math.min(item.width, item.height) < RES_MIN[S.resolution]) return false;
-    }
-  }
+  if (S.resolution !== 'any' && wallpaperSearch.resolutionTier(item) !== S.resolution) return false;
   return true;
 }
 
@@ -1022,7 +1056,9 @@ function applyFilters() {
     return;
   }
   const words = wallpaperSearch.terms(S.query);
-  S.filtered = scopedItems().filter(item => !words.length || (S.scope === 'all' && onlineItems.has(item.id)) ||
+  const intent = wallpaperSearch.characterQuery(S.query, S.animeOnly ? 'anime' : S.genre);
+  S.filtered = scopedItems().filter(item => intent ? wallpaperSearch.matchesCharacter(item, intent, customName(item)) :
+    !words.length || (S.scope === 'all' && onlineItems.has(item.id)) ||
     wallpaperSearch.matches(wallpaperSearch.indexWithName(item, customName(item)), words));
   if (S.sort === 'popular') S.filtered.sort(wallpaperSearch.comparePopularity);
   else if (S.sort === 'newest') S.filtered.sort(wallpaperSearch.compareDate);
@@ -1038,13 +1074,15 @@ function renderSearch(append = false, preservePosition = append) {
     const positions = new Map(previous.map((item, position) => [item.id, position]));
     S.filtered.sort((left, right) => (positions.get(left.id) ?? previous.length) - (positions.get(right.id) ?? previous.length));
   }
-  const samePrefix = previous.every((item, index) => item.id === S.filtered[index]?.id);
-  for (const item of S.filtered) {
-    const card = cardsById.get(item.id);
-    if (card && cardItems.get(card) !== item) updateCard(card, item);
-  }
+  const samePrefix = previous.every((item, index) => {
+    const next = S.filtered[index];
+    return item === next || (item.id === next?.id && cardAspect(item) === cardAspect(next));
+  });
   if (!samePrefix || previous.length !== S.filtered.length) render(append && samePrefix ? previous.length : 0, preservePosition);
-  else paintSearchCount();
+  else {
+    paintVisibleCards();
+    paintSearchCount();
+  }
 }
 
 function paintSearchCount() {
@@ -1120,20 +1158,21 @@ function hasSimilarNeighbors(items, index, ratio) {
     group.every(item => Math.abs(cardAspect(item, 0) / ratio - 1) < 0.08);
 }
 
-function layoutCards(anchor) {
+function layoutCards(anchor, appendFrom = 0, animate = false) {
   const grid = $('#grid');
   const style = getComputedStyle(grid);
   const gap = parseFloat(style.columnGap) || 0;
-  const columns = [0, 0, 0];
-  const width = (grid.clientWidth - (parseFloat(style.paddingRight) || 0) - gap * (columns.length - 1)) / columns.length;
+  const width = (grid.clientWidth - (parseFloat(style.paddingRight) || 0) - gap * 2) / 3;
   if (width <= 0) return;
   const items = S.filtered;
-  let nextFeatureIndex = 0;
-  let featureColumn = 0;
-  for (let index = 0; index < items.length; index++) {
+  if (appendFrom < 3 || galleryLayout?.count !== appendFrom || galleryLayout.width !== width || galleryLayout.gap !== gap) {
+    galleryLayout = { count: 0, width, gap, columns: [0, 0, 0], lanes: [[], [], []], boxes: new Map(),
+      nextFeatureIndex: 0, featureColumn: 0 };
+  }
+  const { columns, lanes, boxes } = galleryLayout;
+  let { nextFeatureIndex, featureColumn } = galleryLayout;
+  for (let index = galleryLayout.count; index < items.length; index++) {
     const item = items[index];
-    const card = cardsById.get(item.id);
-    if (!card) continue;
     const ratio = cardAspect(item);
     let y = Math.min(...columns);
     let column = columns.indexOf(y), span = 1;
@@ -1153,20 +1192,19 @@ function layoutCards(anchor) {
     const x = column * (width + gap);
     const cardWidth = width * span + gap * (span - 1);
     const height = cardWidth / ratio;
-    const previous = cardBoxes.get(card);
-    if (!previous || previous.x !== x || previous.y !== y || previous.width !== cardWidth || previous.height !== height) {
-      cardBoxes.set(card, { x, y, width: cardWidth, height });
-      Object.assign(card.style, { left: x + 'px', top: y + 'px', width: cardWidth + 'px', height: height + 'px' });
-    }
+    const box = { index, x, y, width: cardWidth, height };
+    boxes.set(item.id, box);
+    lanes[column].push(box);
     columns.fill(y + height + gap, column, column + span);
   }
   const contentHeight = Math.max(0, Math.max(...columns) - gap);
+  Object.assign(galleryLayout, { count: items.length, nextFeatureIndex, featureColumn });
   grid.style.setProperty('--cards-height', contentHeight + 'px');
   if (anchor) {
-    const card = cardsById.get(anchor.id);
-    const box = card && cardBoxes.get(card);
+    const box = boxes.get(anchor.id);
     grid.scrollTop = box ? box.y + anchor.offset : anchor.top;
   }
+  paintVisibleCards(animate);
 }
 
 function queueGridLayout() {
@@ -1182,23 +1220,38 @@ function queueGridLayout() {
 function render(appendFrom = 0, preservePosition = false) {
   const grid = $('#grid');
   const anchor = !appendFrom && preservePosition ? gridAnchor(grid) : null;
-  const previousTop = grid.scrollTop;
+  $('#empty-state').classList.toggle('is-on', !S.filtered.length);
+  layoutCards(anchor, appendFrom, !reducedMotion.matches && !appendFrom && !preservePosition);
+  paintSearchCount();
+}
+
+function paintVisibleCards(allowStagger = false) {
+  if (!galleryLayout) return;
+  const grid = $('#grid');
   const list = S.filtered;
-  $('#empty-state').classList.toggle('is-on', list.length === 0);
-  if (!appendFrom) {
-    const keep = new Set(list.map(item => item.id));
-    for (const [id, card] of cardsById) {
-      if (keep.has(id)) continue;
-      io.unobserve(card);
-      card.remove();
-      cardsById.delete(id);
+  const top = grid.scrollTop - 600, bottom = top + grid.clientHeight + 1200;
+  const visible = [];
+  for (const lane of galleryLayout.lanes) {
+    let low = 0, high = lane.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (lane[mid].y + lane[mid].height < top) low = mid + 1;
+      else high = mid;
     }
+    for (let i = low; i < lane.length && lane[i].y <= bottom; i++) visible.push(lane[i]);
   }
-  let cursor = appendFrom ? null : grid.firstElementChild;
+  visible.sort((a, b) => a.index - b.index);
+  const keep = new Set(visible.map(box => list[box.index].id));
+  for (const [id, card] of cardsById) {
+    if (keep.has(id)) continue;
+    io.unobserve(card);
+    card.remove();
+    cardsById.delete(id);
+  }
+  let cursor = grid.firstElementChild;
   let staggerSlot = 0;
-  const allowStagger = !reducedMotion.matches && !appendFrom && !preservePosition;
-  for (let index = appendFrom; index < list.length; index++) {
-    const item = list[index];
+  for (const box of visible) {
+    const item = list[box.index];
     let card = cardsById.get(item.id);
     if (!card) {
       card = document.createElement('article');
@@ -1230,13 +1283,14 @@ function render(appendFrom = 0, preservePosition = false) {
       cardsById.set(item.id, card);
       io.observe(card);
     }
-    updateCard(card, item);
+    if (cardItems.get(card) !== item) updateCard(card, item);
+    if (cardBoxes.get(card) !== box) {
+      cardBoxes.set(card, box);
+      Object.assign(card.style, { left: box.x + 'px', top: box.y + 'px', width: box.width + 'px', height: box.height + 'px' });
+    }
     if (card === cursor) cursor = cursor.nextElementSibling;
     else grid.insertBefore(card, cursor);
   }
-  layoutCards(anchor);
-  if (appendFrom) grid.scrollTop = previousTop;
-  paintSearchCount();
 }
 function updateCard(card, item) {
   const previous = cardItems.get(card);
@@ -1725,6 +1779,12 @@ function loadPreviewImage(item) {
       if (!img.naturalWidth || !img.naturalHeight) { fail(); return; }
       preview.pending--;
       const knownSize = !item.sizeFromThumb && item.width > 0 && item.height > 0;
+      if (original && !knownSize && img.naturalWidth && img.naturalHeight) {
+        preview.learnedSize = true;
+        Object.assign(item, { width: img.naturalWidth, height: img.naturalHeight, sizeFromThumb: false,
+          ratio: ratioOf(img.naturalWidth, img.naturalHeight) });
+        $('#detail-tags').textContent = detailMetadata(item);
+      }
       Object.assign(preview, {
         url: img.src, original,
         width: !original && knownSize ? item.width : img.naturalWidth,
@@ -1751,7 +1811,50 @@ function detailMetadata(item) {
   return [(item.tags || []).slice(0, 8).join(' · '), sizeLabel(item), ...counts].filter(Boolean).join('  /  ');
 }
 
-function openDetail(item, card, direction = 0) {
+let previewSequence = null;
+let similarRequest = 0;
+
+async function openSimilar() {
+  const reference = S.current;
+  if (!reference) return;
+  const dialog = $('#similar-dialog');
+  if (dialog.open) return;
+  const grid = $('#similar-grid');
+  const status = $('#similar-status');
+  const request = ++similarRequest;
+  grid.replaceChildren();
+  status.textContent = t('similarLoading');
+  dialog.showModal();
+  try {
+    const found = await api.findSimilar(reference, (previewSequence || S.filtered).slice(0, 80), onlineFilters());
+    if (request !== similarRequest || !dialog.open) return;
+    status.textContent = found.length ? '' : t('similarEmpty');
+    const sequence = found.map(row => row.item);
+    for (const {item, shared, visual} of found) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      const img = new Image();
+      img.alt = ''; img.loading = 'lazy'; img.src = thumbOf(item);
+      const title = document.createElement('span');
+      title.textContent = customName(item) || item.title;
+      const reason = document.createElement('small');
+      reason.textContent = [shared.length && t('similarTags') + ' · ' + shared.join(' / '),
+        visual && t('similarVisual')].filter(Boolean).join(' · ');
+      button.title = reason.textContent;
+      button.append(img, title, reason);
+      button.addEventListener('click', () => {
+        dialog.close();
+        openDetail(item, cardsById.get(item.id), 0, sequence);
+      });
+      grid.appendChild(button);
+    }
+  } catch {
+    if (request === similarRequest && dialog.open) status.textContent = t('searchUnavailable');
+  }
+}
+
+function openDetail(item, card, direction = 0, sequence = null) {
+  previewSequence = sequence;
   if (!$('#detail').classList.contains('is-open')) detailReturnFocus = document.activeElement;
   clearTimeout(detailCloseTimer);
   cancelPreviewGesture();
@@ -1768,13 +1871,14 @@ function openDetail(item, card, direction = 0) {
   const d = $('#detail');
   $('#detail-source').textContent = `${item.sourceLabel || SOURCE_NAMES[item.source] || ''} / ${item.license || ''}`;
   $('#detail-author').textContent = item.author || 'UNKNOWN';
-  const idx = S.filtered.findIndex(x => x.id === item.id) + 1;
-  $('#detail-index').textContent = `${pad(idx)} / ${pad(S.filtered.length)}`;
+  const list = sequence || S.filtered;
+  const idx = list.findIndex(x => x.id === item.id) + 1;
+  $('#detail-index').textContent = `${pad(idx)} / ${pad(list.length)}`;
   paintDetailFavorite();
   $('#receipt').textContent = $('#receipt').title = '';
   setApplyRetry(false);
   paintSide();
-  toast(`${t('opened')} · ${pad(idx)} / ${pad(S.filtered.length)}`);
+  toast(`${t('opened')} · ${pad(idx)} / ${pad(list.length)}`);
 
   const img = $('#detail-preview');
   img.style.transition = 'none';
@@ -1827,7 +1931,13 @@ function closeDetail() {
       img.style.transform = `translate(${r.left - tRect.left}px, ${r.top - tRect.top}px) scale(${r.width / tRect.width}, ${r.height / tRect.height})`;
     }
   }
+  if (S.previewImage?.learnedSize) {
+    applyFilters();
+    render(0, true);
+  }
   S.previewImage = null;
+  previewSequence = null;
+  if ($('#similar-dialog').open) $('#similar-dialog').close();
   paintApplyControls();
   toast(t('closed'));
   d.classList.add('is-closing');
@@ -1880,13 +1990,14 @@ function paintSide() {
 }
 
 function stepDetail(dir) {
-  if (!S.current || S.filtered.length < 2 || $('#detail').classList.contains('is-closing')) return;
-  const i = S.filtered.findIndex(x => x.id === S.current.id);
-  const n = i < 0 ? (dir > 0 ? 0 : S.filtered.length - 1) : (i + dir + S.filtered.length) % S.filtered.length;
-  const next = S.filtered[n];
+  const list = previewSequence || S.filtered;
+  if (!S.current || list.length < 2 || $('#detail').classList.contains('is-closing')) return;
+  const i = list.findIndex(x => x.id === S.current.id);
+  const n = i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length;
+  const next = list[n];
   const card = document.querySelector(`.card[data-id="${CSS.escape(next.id)}"]`);
-  openDetail(next, card, dir);
-  toast(`${dir > 0 ? t('nextItem') : t('prevItem')} · ${pad(n + 1)} / ${pad(S.filtered.length)}`);
+  openDetail(next, card, dir, previewSequence);
+  toast(`${dir > 0 ? t('nextItem') : t('prevItem')} · ${pad(n + 1)} / ${pad(list.length)}`);
 }
 
 function bindPreviewControls() {
@@ -2297,9 +2408,7 @@ async function requestWindowMode(mode) {
 }
 
 /* ---------------- settings ---------------- */
-async function openSettings() {
-  $('#search').blur();
-  const s = $('#settings');
+function paintSourceReport() {
   const report = $('#sources-report');
   report.innerHTML = '';
   for (const src of S.sources) {
@@ -2312,6 +2421,13 @@ async function openSettings() {
       `<span class="sr-state${src.ok ? ' is-ok' : ''}">${esc(state)}</span>`;
     report.appendChild(row);
   }
+}
+
+async function openSettings() {
+  $('#search').blur();
+  const s = $('#settings');
+  const opening = !s.classList.contains('is-open');
+  paintSourceReport();
   $('#folder-list').innerHTML = S.folders.length
     ? S.folders.map(f => `<div class="folder-row">${esc(f)}</div>`).join('')
     : `<div class="folder-row">${esc(t('localFolderNone'))}</div>`;
@@ -2319,15 +2435,23 @@ async function openSettings() {
       ['cred-ai-key', 'aiApiKey'], ['cred-serper', 'serperKey'], ['cred-brave', 'braveKey']]) {
     const el = $('#' + id);
     if (!el) continue;
-    el.value = '';
+    if (opening) el.value = '';
     el.placeholder = `${t(el.dataset.i18nPh)}${S.credentials[key] ? ' · ✓' : ''}`;
   }
-  S.aiProviderDraft = S.credentials.aiProvider === 'gemini' ? 'gemini' : 'openai';
+  const mask = S.settings.wallhavenPurity || '100';
+  if (opening) {
+    document.querySelectorAll('.rating-word').forEach((button, index) =>
+      button.setAttribute('aria-pressed', String(mask[index] === '1')));
+    $('#cred-wallhaven').value = '';
+    $('#rating-status').textContent = mask[2] === '1' && !S.credentials.wallhaven ? t('ratingNeedsKey') : '';
+  }
+  $('#cred-wallhaven').placeholder = S.credentials.wallhaven ? t('ratingStoredKey') : 'WALLHAVEN API KEY';
+  if (opening) {
+    S.aiProviderDraft = S.credentials.aiProvider === 'gemini' ? 'gemini' : 'openai';
+    $('#cred-ai-base').value = S.credentials.aiBaseUrl || '';
+    $('#cred-ai-model').value = S.credentials.aiModel || '';
+  }
   paintAiProviderWords();
-  const aiBase = $('#cred-ai-base');
-  const aiModel = $('#cred-ai-model');
-  if (aiBase) aiBase.value = S.credentials.aiBaseUrl || '';
-  if (aiModel) aiModel.value = S.credentials.aiModel || '';
   const aiStatus = $('#ai-test-status');
   if (aiStatus) { aiStatus.textContent = ''; aiStatus.classList.remove('is-bad'); }
   $('#btn-autostart').textContent = `${t('autoStart')} / ${S.settings.autoStart ? t('on') : t('off')}`;
@@ -2371,6 +2495,10 @@ function updateCatalog(data, { preserveOrder = false } = {}) {
   S.items = (data.items || []).map(item => {
     const previous = indexedItems.get(item.id);
     if (!previous || thumbOf(previous) !== thumbOf(item)) return item;
+    if (previous.fullUrl === item.fullUrl && wallpaperSearch.resolutionTier(item) === 'unknown' &&
+        wallpaperSearch.resolutionTier(previous) !== 'unknown') {
+      Object.assign(item, { width: previous.width, height: previous.height, sizeFromThumb: false, ratio: previous.ratio });
+    }
     if (previous.thumbWidth) {
       item.thumbWidth = previous.thumbWidth;
       item.thumbHeight = previous.thumbHeight;
@@ -2380,6 +2508,7 @@ function updateCatalog(data, { preserveOrder = false } = {}) {
     return item;
   });
   S.sources = data.sources || [];
+  if ($('#settings').classList.contains('is-open')) paintSourceReport();
   indexCatalog();
   renderSearch(preserveOrder || $('#grid').scrollTop > 0, true);
   refreshSuggestions();
@@ -2424,11 +2553,11 @@ async function refresh() {
 }
 
 function filteredWallhaven() {
-  return S.genre !== 'all' || S.ratio !== 'any' || S.resolution !== 'any';
+  return S.animeOnly || S.genre !== 'all' || S.ratio !== 'any' || S.resolution !== 'any';
 }
 
 function onlineFilters() {
-  return { ratio: S.ratio, resolution: S.resolution, sort: S.sort };
+  return { animeOnly: S.animeOnly, genre: S.genre, ratio: S.ratio, resolution: S.resolution, sort: S.sort };
 }
 
 function mergeOnlinePage(result, preserveOrder = true, refreshFirst = false) {
@@ -2447,11 +2576,11 @@ function mergeOnlinePage(result, preserveOrder = true, refreshFirst = false) {
 function wallhavenBrowseKey(includeSearch = false) {
   if (S.scope !== 'all' || S.aiResults || S.resolution === 'unknown' ||
       (!includeSearch && wallpaperSearch.normalize(S.query)) || !filteredWallhaven()) return null;
-  return JSON.stringify([S.genre, S.ratio, S.resolution, S.sort]);
+  return JSON.stringify([S.animeOnly, S.genre, S.ratio, S.resolution, S.sort]);
 }
 
 function wallhavenMorePage() {
-  if (S.scope !== 'all' || S.aiResults || S.resolution === 'unknown') return null;
+  if (S.scope !== 'all' || S.aiResults || S.resolution === 'unknown' || S.settings.wallhavenPurity === '000') return null;
   if (wallpaperSearch.normalize(S.query)) return wallhavenNextSearchPage;
   const feed = S.sources.find(entry => entry.id === 'wallhaven');
   if (!feed) return null;
@@ -2489,6 +2618,7 @@ function paintWallhavenMore() {
   else if (loadingMore || (page && !autoLoadPaused)) message = 'waitingForImages';
   if (onlineStatus) message = onlineStatus;
   if (S.aiResults) message = aiStatus() || 'searchEmpty';
+  if (message === 'searchEmpty' && wallpaperSearch.characterQuery(S.query, S.animeOnly ? 'anime' : S.genre)?.series) message = 'noCharacterMatch';
   empty.textContent = t(message);
 }
 
@@ -2521,7 +2651,7 @@ async function loadMoreWallhaven(automatic = false) {
   paintWallhavenMore();
   try {
     const result = await api.wallhavenMore(query, page, genre, onlineFilters());
-    if (wallhavenCooldown(result)) return;
+    if (request !== onlineRequest || wallhavenCooldown(result)) return;
     if (!supplemental) updateWallhavenIndex(result);
     else if (request === onlineRequest) mergeOnlinePage(result, Boolean(query) || page > 1);
     if (request === onlineRequest) {
@@ -2602,7 +2732,7 @@ async function submitSearch(userSubmitted = true, force = false) {
     toast(`${pad(S.filtered.length)} ${t('images')}`);
     return;
   }
-  const key = `${genre}:${query}`;
+  const key = `${S.animeOnly}:${genre}:${query}`;
   if (!force && key === onlineSearchKey) return;
   onlineSearchKey = key;
   const request = ++onlineRequest;
@@ -2615,7 +2745,7 @@ async function submitSearch(userSubmitted = true, force = false) {
   catch { result = { ok: false, items: [], failed: ['online'] }; }
   if (request !== onlineRequest) return;
   onlineMeta = result;
-  onlineStatus = searchOutcome(result, attempted);
+  onlineStatus = searchOutcome(result, result.total ?? attempted);
   if (onlineStatus === 'searchEmpty' && S.filtered.length) onlineStatus = '';
   if (force) mergeOnlinePage({
     items: result.items,
@@ -2693,6 +2823,14 @@ function paintSort() {
 }
 
 function bind() {
+  $('#btn-similar').addEventListener('click', openSimilar);
+  $('#similar-close').addEventListener('click', () => $('#similar-dialog').close());
+  $('#similar-dialog').addEventListener('close', () => {
+    if ($('#similar-dialog').open) return;
+    similarRequest++;
+    api.cancelSimilar();
+    $('#similar-grid').replaceChildren();
+  });
   $('#sort-control').addEventListener('click', event => {
     const sort = event.target.closest('[data-sort]')?.dataset.sort;
     if (!SORTS.includes(sort) || sort === S.sort) return;
@@ -2751,6 +2889,7 @@ function bind() {
   });
   $('#btn-back-to-top').addEventListener('click', backToTop);
   $('#grid').addEventListener('scroll', () => {
+    paintVisibleCards();
     paintBackToTop();
     queueWallhavenAutoLoad();
   }, { passive: true });
@@ -2836,6 +2975,7 @@ function bind() {
     if (brave) patch.braveKey = brave;
     const r = await api.setCredentials(patch);
     if (r?.credentials) S.credentials = r.credentials;
+    for (const id of ['cred-ai-key', 'cred-serper', 'cred-brave']) $('#' + id).value = '';
     openSettings();
     toast(t('aiSaved'));
   });
@@ -2859,6 +2999,40 @@ function bind() {
     }
     toast(r.ok ? t('aiTestOk') : t('aiTestFailed'));
   });
+  const ratingButtons = [...document.querySelectorAll('.rating-word')];
+  for (const button of ratingButtons) button.addEventListener('click', () => {
+    button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+    $('#rating-status').textContent = t('ratingDirty');
+  });
+  $('#cred-wallhaven').addEventListener('input', () => { $('#rating-status').textContent = t('ratingDirty'); });
+  $('#btn-save-rating').addEventListener('click', async event => {
+    const save = event.currentTarget;
+    const status = $('#rating-status');
+    const key = $('#cred-wallhaven');
+    const mask = ratingButtons.map(button => button.getAttribute('aria-pressed') === 'true' ? '1' : '0').join('');
+    if (mask === S.settings.wallhavenPurity && !key.value.trim()) { status.textContent = t('nothingChanged'); return; }
+    for (const control of [...ratingButtons, key, save]) control.disabled = true;
+    try {
+      const result = await api.setWallhaven(mask, key.value.trim()).catch(() => ({ error: 'ratingWriteFailed' }));
+      if (result.error) { status.textContent = t(result.error); return; }
+      const wasAi = Boolean(S.aiResults) || S.aiBusy;
+      S.settings.wallhavenPurity = result.mask;
+      S.credentials = result.credentials;
+      key.value = '';
+      key.placeholder = S.credentials.wallhaven ? t('ratingStoredKey') : 'WALLHAVEN API KEY';
+      status.textContent = t(mask[2] === '1' && !S.credentials.wallhaven ? 'ratingNeedsKey' : 'ratingSaved');
+      resetOnlineSearch();
+      wallhavenBrowseFeeds.clear();
+      exitAiResults();
+      updateCatalog(result);
+      api.startSources(true);
+      if (S.query.trim()) {
+        if (wasAi) submitAiSearch();
+        else submitSearch(false, true);
+      } else loadGenreFeed();
+    } catch { toast(t('searchUnavailable')); }
+    finally { for (const control of [...ratingButtons, key, save]) control.disabled = false; }
+  });
   $('#btn-save-cred').addEventListener('click', async () => {
     const patch = {};
     for (const [id, key] of [['cred-unsplash', 'unsplash'], ['cred-pexels', 'pexels']]) {
@@ -2871,7 +3045,9 @@ function bind() {
       resetOnlineSearch();
       updateCatalog(r);
     }
-    toast(t('credentialsSaved')); closeSettings();
+    $('#cred-unsplash').value = '';
+    $('#cred-pexels').value = '';
+    openSettings(); toast(t('credentialsSaved'));
   });
   $('#btn-add-folder').addEventListener('click', async () => {
     const r = await api.pickFolder();
@@ -2897,7 +3073,11 @@ function bind() {
     w.addEventListener('click', () => requestWindowMode(w.dataset.mode)));
 
   document.addEventListener('keydown', e => {
-    if ($('#motion-library').classList.contains('is-open') || $('#favorite-name-dialog').open || $('#recovery-dialog').open ||
+    if (e.repeat && e.key === 'Enter' && ($('#similar-dialog').open || $('#recovery-dialog').open)) {
+      e.preventDefault();
+      return;
+    }
+    if ($('#similar-dialog').open || $('#motion-library').classList.contains('is-open') || $('#favorite-name-dialog').open || $('#recovery-dialog').open ||
         composingSearch || e.isComposing || e.keyCode === 229) return;
     const detailOpen = $('#detail').classList.contains('is-open');
     const settingsOpen = $('#settings').classList.contains('is-open');
@@ -3029,6 +3209,10 @@ function bindApiEvents() {
 
 function updateWallhavenIndex({ added, status, replace }) {
   if (!status) return;
+  if (S.credentials.wallhaven && /HTTP (401|403)\b/.test(status.error || '') &&
+      $('#settings').classList.contains('is-open')) {
+    $('#rating-status').textContent = t('ratingDenied');
+  }
   const sources = S.sources.map(source => source.id === status.id ? status : source);
   if (replace) {
     updateCatalog({ items: added.concat(S.items.filter(item => item.source !== 'wallhaven')), sources },
