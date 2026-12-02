@@ -238,15 +238,21 @@ test('similar IPC settles at the shared deadline even when a tag reader ignores 
   });
   const api = openApp(tempDir(t), fakeDesktop(screens('left')), null, { modules: {
     './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
-    './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess,
-      wallhavenPage: async () => ({ items: [{ id: 'wallhaven:two', source: 'wallhaven' }] }),
+    './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess, wallhavenScope: require('../core/providers').wallhavenScope,
+      wallhavenPage: async options => {
+        assert.equal(options.recall, true);
+        assert.equal(options.query, 'like:one');
+        assert.equal(options.signal.aborted, false);
+        return { items: [{ id: 'wallhaven:two', source: 'wallhaven' }] };
+      },
       wallhavenTags: () => pending.promise }
   } });
   const result = api.findSimilar({ id: 'wallhaven:one', source: 'wallhaven' }, [], {});
   await new Promise(setImmediate);
   timers.get(8000).abort(new DOMException('timeout', 'TimeoutError'));
   assert.deepEqual(await result, []);
-  pending.resolve([]);
+  pending.resolve([{ name: 'Hatsune Miku', category: 'Characters' }]);
+  await new Promise(setImmediate);
 });
 
 for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pending', '101']]) {
@@ -258,7 +264,7 @@ for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pendin
     const cached = { items: [], sources: [{ id: 'wallhaven', configured: true }] };
     const api = openApp(dir, fakeDesktop(screens('left', 'primary')), null, { modules: {
       './core/fetch': require('../core/fetch'),
-      './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess, wallhavenGenres: [],
+      './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess, wallhavenScope: require('../core/providers').wallhavenScope, wallhavenGenres: [],
         loadCached: () => cached, loadAll: async () => cached },
       './core/similar': { findSimilar(opts) {
         const read = Promise.withResolvers();
@@ -1248,4 +1254,73 @@ test('anime animal pages verify every list slot across cursors before it can rea
   h.state.genre = 'people';
   h.run('renderSearch()');
   assert.ok(Array.from(h.state.filtered, i => i.id).includes('neko'));
+});
+
+for (const [mask, key] of [['100', 'initial'], ['101', 'replacement']]) {
+  test('pending directed recall stops before candidate details after access change ' + mask, async t => {
+    const dir = tempDir(t);
+    new Store(path.join(dir, 'data')).setWallhaven('101', 'initial');
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const pages = [], reads = [];
+    const row = id => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', tags: ['anime'] });
+    const cached = { items: [], sources: [] };
+    const providers = require('../core/providers');
+    const api = openApp(dir, fakeDesktop(screens('left', 'primary')), null, { modules: {
+      './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
+      './core/providers': { ...providers, loadCached: () => cached, loadAll: async () => cached,
+        wallhavenPage: async options => {
+          pages.push(options);
+          if (options.query === 'like:one') return { items: [row('two')] };
+          started.resolve();
+          return pending.promise;
+        },
+        wallhavenTags: async (item, access, signal) => {
+          reads.push({ id: item.id, signal });
+          return [{ id: 3, name: 'Hatsune Miku', category: 'Characters' }];
+        }
+      }
+    } });
+    const result = api.findSimilar(row('one'), [], {});
+    await started.promise;
+    assert.deepEqual(pages.map(p => p.query), ['like:one', 'id:3']);
+    assert.ok(pages.every(p => p.recall && p.signal === reads[0].signal));
+    await api.setWallhaven(mask, key);
+    assert.equal(reads[0].signal.aborted, true);
+    pending.resolve({ items: [row('late')] });
+    assert.deepEqual(await result, []);
+    await new Promise(setImmediate);
+    assert.deepEqual(reads.map(r => r.id), ['wallhaven:one']);
+  });
+}
+
+
+test('the production similar IPC returns independently verified directed hits through the renderer', async t => {
+  const providers = require('../core/providers');
+  const row = (id, tags) => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', tags,
+    width: 1920, height: 1080, ratio: '16:9' });
+  const pages = [];
+  const api = openApp(tempDir(t), fakeDesktop(screens('left', 'primary')), null, { modules: {
+    './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
+    './core/providers': { ...providers,
+      wallhavenPage: async opts => {
+        pages.push(opts);
+        return { items: [opts.query === 'id:3' ? row('match', ['anime']) : row('generic', ['anime', '1girl'])] };
+      },
+      wallhavenTags: async item => item.id.endsWith(':generic') ? [] : [{ id: 3, name: 'Hatsune Miku', category: 'Characters' }]
+    }
+  } });
+  const h = harness({ findSimilar: api.findSimilar, cancelSimilar: api.cancelSimilar });
+  h.open('seed');
+  h.state.current = row('seed', ['anime']);
+  h.state.animeOnly = true;
+  h.state.genre = 'people';
+  const dialog = h.$('#similar-dialog');
+  dialog.showModal = () => { dialog.open = true; };
+  await h.run('openSimilar()');
+  assert.deepEqual(pages.map(p => p.query), ['like:seed', 'id:3']);
+  assert.ok(pages.every(p => p.animeOnly && p.genre === 'people'));
+  const grid = h.$('#similar-grid');
+  assert.equal(grid.children.length, 1);
+  assert.equal(grid.children[0].title, '同为初音未来');
 });

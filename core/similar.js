@@ -1,17 +1,17 @@
 'use strict';
 
-const { resolutionTier } = require('../renderer/search');
+const { resolutionTier, normalize, index } = require('../renderer/search');
 const { sourceCooldown } = require('./fetch');
+
+const { ratioOf } = require('./providers');
 
 const fingerprints = new Map();
 const commonTags = new Set(['general', 'anime', 'people', 'wallpaper', 'wallpapers', 'collection', 'local', 'art', 'artwork', 'illustration', 'digital art', 'anime girls', 'anime boys', 'women', 'men', 'sfw', '动漫', '二次元', '壁纸']);
-const tagsOf = item => new Set((item.tags || []).map(t => String(t).toLowerCase().trim()).filter(t => t && !commonTags.has(t)));
-const imageKey = item => item.fullUrl || item.id;
-
-async function fingerprint(item, fetch, signal) {
+async function fingerprint(item, fetch, signal, scope) {
   const url = item.thumbUrl || '';
   if (!url || signal.aborted) return null;
-  if (fingerprints.has(url)) return fingerprints.get(url);
+  const key = scope + '/' + url;
+  if (fingerprints.has(key)) return fingerprints.get(key);
   try {
     let img;
     if (item.source === 'local' && item.localPath) {
@@ -50,7 +50,7 @@ async function fingerprint(item, fetch, signal) {
     const pixels = img.resize({ width: 8, height: 8, quality: 'best' }).toBitmap();
     if (pixels.length !== 256) return null;
     if (fingerprints.size >= 384) fingerprints.delete(fingerprints.keys().next().value);
-    fingerprints.set(url, pixels);
+    fingerprints.set(key, pixels);
     return pixels;
   } catch { return null; }
 }
@@ -71,86 +71,285 @@ function visualMatch(left, right) {
   const spreadA = Math.sqrt(Math.max(0, squaresA/count - (sumA/count)**2));
   const spreadB = Math.sqrt(Math.max(0, squaresB/count - (sumB/count)**2));
   if (Math.min(spreadA, spreadB) < 8) {
-    return Math.max(spreadA, spreadB) < 10 && error < 16 ? 1 - error/100 : 0;
+    return 0;
   }
   const correlation = (products/count - sumA*sumB/(count*count)) / (spreadA*spreadB);
   return error < 48 && correlation >= 0.48 ? (1 - error/100 + correlation)/2 : 0;
 }
 
-function tagEvidence(reference, item, referenceDetails, details) {
-  const tags = tagsOf(item);
-  const ref = tagsOf(reference);
-  const names = new Map();
-  const subjects = new Set();
-  for (const t of referenceDetails) {
-    const key = t.name.toLowerCase();
-    if (commonTags.has(key)) continue;
-    ref.add(key); names.set(key,t.name);
-    if (['Characters','Series','Artists'].includes(t.category)) subjects.add(key);
-  }
-  for (const t of details) {
-    const key = t.name.toLowerCase();
-    if (!commonTags.has(key)) tags.add(key);
-  }
-  const shared = [...tags].filter(t => ref.has(t));
-  shared.sort((a,b) => Number(subjects.has(b)) - Number(subjects.has(a)));
-  const hasSubject = shared.some(t => subjects.has(t));
-  const strength = shared.length / Math.max(1, Math.sqrt(tags.size * ref.size));
-  return { shared: shared.slice(0,3).map(t => names.get(t) || t), strength, hasSubject };
+
+for (const word of ['每日', '每日一图', 'bing', '风景', 'photography', 'photo', '1girl', '1boy',
+  'simple background', 'looking at viewer', 'solo', 'portrait display', 'landscape', 'architecture',
+  'animals', 'space', 'abstract', 'sky', 'blue eyes', 'long hair', 'high resolution', '4k', 'a', 'an', 'the', 'on', 'in', 'from', 'with', 'of', 'at', 'and', 'by',
+  'daily', 'wallhaven', 'blue', 'red', 'green', 'black', 'white', 'gray', 'grey', 'landscapes', '风景', 'photo of']) commonTags.add(word);
+
+const vocabulary = [
+  ['Hatsune Miku', '初音未来', '初音ミク', 'miku hatsune', '初音未來'],
+  ['Dolomites', '多洛米蒂', 'ドロミーティ', 'dolomiti'],
+  ['church', '教堂', '教会', 'churches'],
+  ['brutalism', '粗野主义建筑', 'ブルータリズム建築', 'brutalist', 'brutalist architecture', '粗野主义'],
+  ['barn owl', '仓鸮', 'メンフクロウ', 'barn owls', '仓鸮属'],
+];
+const concepts = new Map(vocabulary.flatMap(names => names.map(name => [normalize(name), normalize(names[0])])));
+const canonical = text => concepts.get(normalize(text)) || normalize(text);
+const entityScores = { character: 60, artist: 46, series: 36 };
+const creatorSources = new Set(['bing', 'unsplash', 'pexels', 'commons', 'nekos']);
+const placeholder = /^(?:unknown|anonymous|本机|bing|microsoft bing|wikimedia commons|wallhaven community|unsplash|pexels|nekos\.best)$/i;
+
+function itemTags(item) {
+  if (Array.isArray(item.evidence?.tags)) return item.evidence.tags;
+  const synthesized = item.source === 'wallhaven' && item.title?.endsWith(' · ' + item.id.split(':').pop()) &&
+    !item.title.startsWith('Wallhaven · ');
+  return synthesized ? [] : item.tags || [];
 }
 
-async function findSimilar({ reference, catalog, related, filters, allowed, fetch, readTags, signal }) {
-  const targetTags = tagsOf(reference);
-  const seenIds = new Set([reference.id]);
-  const seenImages = new Set([imageKey(reference)]);
-  const candidates = [];
-  function add(item, fromSource) {
-    if (!item?.id || seenIds.has(item.id) || seenImages.has(imageKey(item)) || !allowed(item)) return;
-    if (filters.ratio && filters.ratio !== 'any' && item.ratio !== filters.ratio) return;
-    if (filters.resolution && filters.resolution !== 'any' && resolutionTier(item) !== filters.resolution) return;
-    seenIds.add(item.id);
-    seenImages.add(imageKey(item));
-    const tags = tagsOf(item);
-    let shared = 0;
-    for (const tag of tags) if (targetTags.has(tag)) shared++;
-    const overlap = shared / Math.max(1, Math.sqrt(targetTags.size * tags.size));
-    candidates.push({ item, fromSource, priority: (fromSource ? 0.62 : 0) + overlap });
+function evidenceProfile(item) {
+  const wall = item.source === 'wallhaven';
+  const fields = item.evidence;
+  const tags = new Map();
+  const identities = new Map();
+  function add(raw, origin) {
+    const tag = typeof raw === 'string' ? { name: raw } : raw;
+    if (!tag?.name) return;
+    const key = canonical(tag.name);
+    if (!key || commonTags.has(key) || placeholder.test(key) || /^\d+\s*(?:girls?|boys?)$/.test(key)) return;
+    const category = normalize(tag.category);
+    const kind = /^(?:anime |game |fictional )?characters?$/.test(category) || key === 'hatsune miku' ? 'character'
+      : /^(artists?|photographers?)$/.test(category) ? 'artist'
+      : /^(?:series|(?:anime|game|manga) series|franchises?)$/.test(category) ? 'series' : '';
+    const entry = { key, name: tag.name, id: wall ? tag.id : null, kind, origin: tag.origin || origin,
+      aliases: (tag.aliases || []).map(canonical) };
+    const keys = [key, ...entry.aliases, ...(entry.id ? ['id:' + entry.id] : [])];
+    const existing = keys.map(k => identities.get(k)).find(Boolean);
+    const savedKey = existing || key;
+    const previous = tags.get(savedKey);
+    if (!previous || kind || tag.id) tags.set(savedKey, { ...entry, aliases: [...new Set([
+      ...entry.aliases, ...(previous?.aliases || []), savedKey
+    ])] });
+    for (const identity of keys) identities.set(identity, savedKey);
   }
-  for (const item of related) add(item, true);
-  for (const item of catalog) add(item, false);
-  candidates.sort((a,b) => b.priority - a.priority);
-  // Sample the wider catalogue too, so unnamed pictures can match on appearance.
-  const shortlist = candidates.slice(0, 16);
-  const rest = candidates.slice(16);
-  const sampleCount = Math.min(12, rest.length);
-  for (let i = 0; i < sampleCount; i++) shortlist.push(rest[Math.floor(i * rest.length / sampleCount)]);
-  if (!shortlist.length) return [];
-  const verify = readTags && reference.source === 'wallhaven' ? readTags : async () => [];
-  const [base, referenceDetails] = await Promise.all([
-    fingerprint(reference, fetch, signal), verify(reference)
-  ]);
-  // Only a bounded subset needs extra source requests. Unverified provider
-  // suggestions can still qualify via their thumbnails.
-  const detailIds = new Set(referenceDetails.length
-    ? shortlist.filter(row => row.fromSource).slice(0, 4).map(row => row.item.id) : []);
-  const results = [];
-  let next = 0;
-  async function compare() {
-    while (next < shortlist.length) {
-      const {item} = shortlist[next++];
-      const [image, details] = await Promise.all([
-        base ? fingerprint(item, fetch, signal) : null,
-        !signal.aborted && detailIds.has(item.id) ? verify(item) : []
-      ]);
-      const visual = visualMatch(base, image);
-      const evidence = tagEvidence(reference, item, referenceDetails, details);
-      if (!visual && !evidence.hasSubject && !(evidence.shared.length >= 2 && evidence.strength >= 0.35)) continue;
-      const score = visual + evidence.strength + (evidence.hasSubject ? 0.45 : 0);
-      results.push({ item, shared: evidence.shared, visual: Boolean(visual), score });
+  // Older Wallhaven character searches inserted the query into the title and tags.
+  const rawTags = itemTags(item);
+  for (const tag of rawTags) add(tag, item.source || 'catalog');
+  const legacyTitle = wall && item.title?.endsWith(' · ' + item.id.split(':').pop()) ? '' : item.title;
+  const title = (wall && fields ? fields.title : legacyTitle) || '';
+  const description = (item.source !== 'local' && (fields?.description || item.description)) || '';
+  const caption = normalize(title + ' ' + description.split('©')[0]);
+  for (const [alias, key] of concepts) {
+    if (/[^\x00-\x7F]/.test(alias) ? caption.includes(alias) : (' ' + caption + ' ').includes(' ' + alias + ' ')) {
+      if (!tags.has(key)) add(alias, 'caption');
     }
   }
-  await Promise.all(Array.from({length: 4}, compare));
-  return results.sort((a,b) => b.score-a.score || a.item.id.localeCompare(b.item.id)).slice(0,18);
+  if ((item.authorRole === 'creator' || creatorSources.has(item.source)) && !wall && item.authorRole !== 'uploader' && typeof item.author === 'string' &&
+      item.author.trim() && !placeholder.test(item.author.trim())) {
+    add({ name: item.author, category: 'Artists' }, item.source + '-credit');
+  }
+  const names = rawTags.map(t => typeof t === 'string' ? t : t.name).filter(Boolean);
+  if (fields?.category) names.push(fields.category);
+  const clean = { ...item, title, description, author: '', tags: names.filter(t => item.source !== 'bing' || t !== '风景'),
+    tagsCn: [], genres: wall ? [] : item.genres, medium: wall ? '' : item.medium };
+  const { style, genres } = index(clean);
+  const subjects = new Set([...genres.keys()].filter(g => g !== 'anime'));
+  if (tags.has('barn owl')) subjects.add('animals');
+  if (tags.has('church') || tags.has('brutalism')) subjects.add('architecture');
+  return { item, clean, tags, style, subjects };
 }
 
-module.exports = { findSimilar, visualMatch, tagEvidence };
+function weightsFor(profiles) {
+  const counts = new Map();
+  for (const { tags } of profiles) for (const key of tags.keys()) counts.set(key, (counts.get(key) || 0) + 1);
+  // Smooth small local catalogues with an unseen background of 24 wallpapers.
+  const denominator = Math.log(25 + profiles.length);
+  return new Map([...counts].map(([key, count]) => [key, 1 - Math.log(count) / denominator]));
+}
+
+function palette(colors) {
+  return (colors || []).filter(c => /^#[0-9a-f]{6}$/i.test(c))
+    .map(c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)))
+    .filter(rgb => Math.max(...rgb) - Math.min(...rgb) >= 16);
+}
+
+function scoreEvidence(left, right, { weights = new Map(), nativeRank = 0, layout = 0 } = {}) {
+  const matches = [], used = new Set();
+  let entity;
+  for (const a of left.tags.values()) {
+    const b = [...right.tags.values()].find(tag => !used.has(tag.key) &&
+      (a.id && tag.id ? a.id === tag.id : [a.key, ...a.aliases].some(key => key === tag.key || tag.aliases.includes(key))));
+    if (!b) continue;
+    used.add(b.key);
+    const names = vocabulary.find(group => canonical(group[0]) === a.key);
+    const labels = names && { en: names[0], zh: names[1], ja: names[2] };
+    const evidence = { key: a.key, name: a.name, labels, sources: [a.origin, b.origin] };
+    if (a.kind && b.kind === a.kind) {
+      if (!entity || entityScores[a.kind] > entityScores[entity.kind]) entity = { ...evidence, kind: a.kind };
+    } else if (!a.kind && !b.kind) matches.push({ ...evidence, weight: weights.get(a.key) ?? 1 });
+  }
+  matches.sort((a,b) => b.weight - a.weight);
+  const themes = matches.slice(0, 3);
+  const sameSubject = [...left.subjects].some(g => right.subjects.has(g));
+  const incompatibleSubject = (left.subjects.has('animals') && !right.subjects.has('animals') && right.subjects.has('architecture')) ||
+    (right.subjects.has('animals') && !left.subjects.has('animals') && left.subjects.has('architecture'));
+  const knownStyle = left.style !== 'unknown' && right.style !== 'unknown';
+  const sameStyle = knownStyle && left.style === right.style;
+  const a = left.item, b = right.item;
+  const tier = resolutionTier(a);
+  const ratio = i => i.width > 0 && i.height > 0 && !i.sizeFromThumb ? i.width / i.height : 0;
+  const colorsA = palette(a.evidence?.colors || a.colors), colorsB = palette(b.evidence?.colors || b.colors);
+  let color = 0;
+  if (colorsA.length && colorsB.length) {
+    const proximity = (p, q) => p.reduce((sum, rgb) => sum + Math.min(...q.map(other =>
+      Math.hypot(...rgb.map((v, i) => v - other[i])))), 0) / p.length;
+    color = Math.max(0, 1 - Math.max(proximity(colorsA, colorsB), proximity(colorsB, colorsA)) / 96);
+  }
+  const dimensions = {
+    E: entity ? entityScores[entity.kind] : 0,
+    T: Math.min(50, themes.reduce((sum, t, i) => sum + [30, 20, 12][i] * t.weight, 0)),
+    M: (sameStyle ? 8 : 0) + (sameSubject ? 6 : 0),
+    V: sameSubject && sameStyle ? 6 * color + 6 * Math.min(1, Math.max(0, layout)) : 0,
+    R: ratio(a) && ratio(b) ? 4 * Math.max(0, 1 - Math.abs(Math.log2(ratio(b) / ratio(a)))) : 0,
+    D: tier !== 'unknown' && tier === resolutionTier(b) ? 2 : 0,
+    L: nativeRank ? 3 / Math.sqrt(nativeRank) : 0
+  };
+  const score = Object.values(dimensions).reduce((sum, n) => sum + n, 0);
+  let reason = 'accepted';
+  if (knownStyle && !sameStyle) reason = 'medium-conflict';
+  else if (incompatibleSubject || left.subjects.size && right.subjects.size && !sameSubject) reason = 'subject-conflict';
+  else if (!entity && !(themes[1]?.weight >= 0.5) && !(themes[0]?.weight >= 0.85 && sameSubject)) reason = 'weak-evidence';
+  else if (score < 55) reason = 'below-threshold';
+  const sourcePair = field => [a, b].map(i => i.evidence?.sources?.[field] || i.source || 'catalog');
+  const sources = { E: entity?.sources || [], T: themes.map(t => t.sources),
+    M: { media: [left.style, right.style], subjects: [[...left.subjects], [...right.subjects]] },
+    V: { palette: color ? sourcePair('colors') : [], layout: layout > 0 ? 'thumbnail' : null },
+    R: sourcePair('width'), D: sourcePair('height'), L: nativeRank || null };
+  return { dimensions, sources, entity, themes, score, reason, accepted: reason === 'accepted',
+    shared: [entity, ...themes].filter(Boolean).map(t => t.name), visual: dimensions.V > 0 };
+}
+
+function recallQueries(profile, weights) {
+  const entries = [...profile.tags.values()].filter(t => t.kind || (weights.get(t.key) ?? 1) >= 0.5);
+  entries.sort((a,b) => (entityScores[b.kind] || 0) - (entityScores[a.kind] || 0) ||
+    (weights.get(b.key) ?? 1) - (weights.get(a.key) ?? 1));
+  const strongest = entries.find(tag => tag.kind);
+  const topics = entries.filter(tag => !tag.kind);
+  const queries = strongest ? [strongest, ...(topics.length ? topics : entries.filter(tag => tag !== strongest))] : topics;
+  return queries.slice(0, 2).map(t => Number.isSafeInteger(t.id) && t.id > 0 ? 'id:' + t.id : t.key);
+}
+
+async function eachLimit(rows, limit, signal, work) {
+  let next = 0;
+  async function run() {
+    while (!signal.aborted && next < rows.length) await work(rows[next++]);
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, rows.length) }, run));
+}
+
+function withDetails(item, details) {
+  if (!details || Array.isArray(details) && !details.length) return item;
+  const fields = Array.isArray(details) ? { tags: details } : details;
+  const prior = item.evidence || {};
+  const original = itemTags(item);
+  const distinct = new Map();
+  for (const tag of [...original, ...fields.tags]) {
+    const key = typeof tag === 'string' ? tag : JSON.stringify([tag.id, tag.name, tag.category, tag.aliases, tag.origin]);
+    distinct.set(key, tag);
+  }
+  const tags = [...distinct.values()];
+  const evidence = { ...prior, ...fields, tags, sources: { ...prior.sources, ...fields.sources } };
+  for (const field of ['category', 'title', 'description', 'width', 'height', 'colors']) {
+    if (!fields[field] || Array.isArray(fields[field]) && !fields[field].length) {
+      evidence[field] = prior[field];
+      evidence.sources[field] = prior.sources?.[field] || item.source || 'catalog';
+    }
+  }
+  const width = fields.width || item.width, height = fields.height || item.height;
+  return { ...item, evidence, tags: [...new Set([evidence.category, ...tags.map(t => typeof t === 'string' ? t : t.name)].filter(Boolean))],
+    width, height, ratio: ratioOf(width, height) || item.ratio };
+}
+
+async function findSimilar({ reference, catalog = [], related = [], filters = {}, allowed, canRead = () => true,
+  scope = '', fetch, readTags, searchPage, nativeQuery, signal }) {
+  const search = async query => {
+    if (!searchPage || signal.aborted) return [];
+    try { return await searchPage(query); } catch { return []; }
+  };
+  const detail = async item => {
+    if (!readTags || item.source !== 'wallhaven' || signal.aborted) return [];
+    try { return await readTags(item); } catch { return []; }
+  };
+  const [raw, native] = await Promise.all([detail(reference), nativeQuery ? search(nativeQuery) : related]);
+  if (signal.aborted || raw === null) return [];
+  const base = evidenceProfile(withDetails(reference, raw));
+  const records = new Map(), images = new Map();
+  const identityOf = item => item.source === 'wallhaven' ? item.id.toLowerCase() : item.id;
+  const referenceId = identityOf(reference);
+  function collect(item, nativeRank = 0, targeted = false) {
+    if (!item?.id || !canRead(item) || identityOf(item) === referenceId || (item.fullUrl && item.fullUrl === reference.fullUrl)) return;
+
+    // An exact HTTPS original can identify a cross-source copy. Keep Wallhaven
+    // identities inside their rating boundary when merging catalog evidence.
+    const identity = /^https:\/\//i.test(item.fullUrl) && (item.source === 'wallhaven' ? 'wh/' : '') + item.fullUrl;
+    const id = identityOf(item);
+    const row = records.get(id) || images.get(identity);
+    if (row) {
+      if (row.item.purity !== item.purity) return;
+      row.item = withDetails(row.item, { width: item.width, height: item.height, ...item.evidence, tags: itemTags(item) });
+      row.nativeRank ||= nativeRank;
+      row.targeted ||= targeted;
+      records.set(id, row);
+      if (identity) images.set(identity, row);
+    } else {
+      const entry = { item, nativeRank, targeted };
+      records.set(id, entry);
+      if (identity) images.set(identity, entry);
+    }
+  }
+  native.forEach((item, i) => collect(item, i + 1));
+  catalog.forEach(item => collect(item));
+  const rows = () => [...new Set(records.values())];
+  // Directed results are selected by the query itself. Estimate rarity on the independent pool.
+  const weights = weightsFor(rows().map(row => evidenceProfile(row.item)));
+  const pages = await Promise.all(recallQueries(base, weights).map(search));
+  if (signal.aborted) return [];
+  pages.forEach(page => page.forEach(item => collect(item, 0, true)));
+  const candidates = rows();
+  for (const row of candidates) {
+    row.profile = evidenceProfile(row.item);
+    row.preliminary = scoreEvidence(base, row.profile, { nativeRank: row.nativeRank, weights });
+  }
+  candidates.sort((a,b) => b.preliminary.score - a.preliminary.score || Number(b.targeted) - Number(a.targeted));
+  const remote = candidates.filter(row => row.item.source === 'wallhaven' && (row.nativeRank || row.targeted));
+  // Reserve verification for independent directed hits even when the native page is full.
+  const verify = [...new Set([...remote.filter(row => row.targeted).slice(0, 2), ...remote])].slice(0, 6);
+  await eachLimit(verify, 2, signal, async row => {
+    const data = await detail(row.item);
+    if (data === null) row.denied = true;
+    else {
+      row.item = withDetails(row.item, data);
+      row.profile = evidenceProfile(row.item);
+    }
+  });
+  if (signal.aborted) return [];
+  const finalists = [];
+  for (const row of candidates) {
+    if (row.denied || filters.ratio && filters.ratio !== 'any' && row.item.ratio !== filters.ratio ||
+      filters.resolution && filters.resolution !== 'any' && resolutionTier(row.item) !== filters.resolution) continue;
+    const profile = row.profile;
+    if (!allowed(profile.clean)) continue;
+    const result = scoreEvidence(base, profile, { nativeRank: row.nativeRank, weights });
+    if (result.accepted || result.reason === 'below-threshold' && result.score + 6 >= 55) finalists.push({ row, profile, result });
+  }
+  finalists.sort((a,b) => b.result.score - a.result.score);
+  const pixels = finalists.length ? await fingerprint(reference, fetch, signal, scope) : null;
+  const thumbnails = new Map();
+  if (pixels) await eachLimit(finalists.slice(0, 28), 4, signal, async finalist => {
+    const item = finalist.row.item;
+    if (!thumbnails.has(item.thumbUrl)) thumbnails.set(item.thumbUrl, fingerprint(item, fetch, signal, scope));
+    const other = await thumbnails.get(item.thumbUrl);
+    finalist.result = scoreEvidence(base, finalist.profile, { ...finalist.row, weights, layout: visualMatch(pixels, other) });
+  });
+  if (signal.aborted) return [];
+  return finalists.filter(f => f.result.accepted).sort((a,b) => b.result.score - a.result.score ||
+    a.row.item.id.localeCompare(b.row.item.id)).slice(0,18).map(f => ({ item: f.row.item, ...f.result }));
+}
+
+module.exports = { findSimilar, visualMatch, evidenceProfile, scoreEvidence, recallQueries };

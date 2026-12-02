@@ -34,10 +34,10 @@ test('the repaired state reader migrates the old anime genre and preserves new f
 
 test('rate-limited similar thumbnails keep tag evidence and respect the same origin cooldown on retry', async () => {
   let requests = 0;
-  const tags = ['needlework', 'embroidered'];
+  const tags = ['Dolomites', 'church'];
   const options = {
-    reference: { id: 'ref', tags, thumbUrl: 'https://similar-fixture.invalid/ref' },
-    catalog: [{ id: 'hit', tags, thumbUrl: 'https://similar-fixture.invalid/hit' }],
+    reference: { id: 'ref', tags, medium: 'photo', width: 1920, height: 1080, thumbUrl: 'https://similar-fixture.invalid/ref' },
+    catalog: [{ id: 'hit', tags, medium: 'photo', width: 1920, height: 1080, thumbUrl: 'https://similar-fixture.invalid/hit' }],
     related: [], filters: {}, allowed: () => true, signal: new AbortController().signal,
     fetch: async () => { requests++; return new Response('', { status: 429, headers: { 'retry-after': '120' } }); }
   };
@@ -64,13 +64,14 @@ test('similar dialog ignores stale results and held Enter while retaining reduce
   dialog.close();
   const second = h.run('openSimilar()');
   assert.equal(h.document.fire('keydown', { key: 'Enter', repeat: true }).defaultPrevented, true);
-  const row = id => ({ item: item(id), shared: ['sky', 'trees'], visual: false });
+  const row = id => ({ item: item(id), entity: { kind: 'character', name: 'Hatsune Miku', labels: { zh: '初音未来' } } });
   reads[1].resolve([row('new'), row('next')]);
   await second;
   reads[0].resolve([row('old')]);
   await first;
   const grid = h.$('#similar-grid');
   assert.equal(grid.children.length, 2);
+  assert.equal(grid.children[0].title, '同为初音未来');
   grid.children[0].fire('click');
   assert.equal(h.state.current.id, 'new');
   h.run('stepDetail(1)');
@@ -92,5 +93,23 @@ test('virtual gallery mounts only nearby cards and applies entry animation accor
     h.$('#grid').scrollTop = 6000;
     h.run('paintVisibleCards()');
     assert.ok(!h.run('cardsById.has("0")'));
+  }
+});
+
+test('strong-match empty state and single subject reasons follow the selected language', async () => {
+  const reason = { key: 'brutalism', name: 'brutalism', labels: { en: 'brutalism', zh: '粗野主义建筑', ja: 'ブルータリズム建築' } };
+  for (const [language, empty, label] of [['zh', '暂无强相关推荐', '同为粗野主义建筑'],
+    ['en', 'No strong matches found', 'Shared subject · brutalism'], ['ja', '関連性の高い壁紙が見つかりません', '共通の題材 · ブルータリズム建築']]) {
+    let results = [];
+    const h = harness({ findSimilar: async () => results });
+    h.open('seed');
+    const dialog = h.$('#similar-dialog');
+    dialog.showModal = () => { dialog.open = true; };
+    h.run("lang = '" + language + "'");
+    await h.run('openSimilar()');
+    assert.equal(h.$('#similar-status').textContent, empty);
+    results = [{ item: item('match'), themes: [reason] }];
+    await h.run('refreshSimilar()');
+    assert.equal(h.$('#similar-grid').children[0].title, label);
   }
 });

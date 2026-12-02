@@ -743,25 +743,24 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
   const revision = wallhavenAccessRevision;
   try {
     const access = currentWallhavenAccess();
+    const scope = providers.wallhavenScope(access);
     const allowed = item => item.source !== 'wallhaven' ||
-      access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw')] === '1';
+      (!item.evidence?.scope || item.evidence.scope === scope) && access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw')] === '1';
     if (!allowed(reference)) return [];
     const allowedCandidate = item => allowed(item) && matchesAnimeStyle(item, filters.animeOnly, filters.genre) &&
       matchesGenre(item, filters.genre || 'all');
     const wh = reference.source === 'wallhaven' && /^wallhaven:([a-z0-9]+)$/.exec(reference.id);
-    let related = [];
-    if (wh && access.mask !== '000') {
-      const relatedSignal = AbortSignal.any([signal, AbortSignal.timeout(3200)]);
-      const result = await within(providers.wallhavenPage({ query: 'like:' + wh[1], access,
-        ratio: filters.ratio, resolution: filters.resolution, genre: filters.genre, animeOnly: filters.animeOnly,
-        signal: relatedSignal }), relatedSignal).catch(() => null);
-      related = result?.items || [];
-    }
-    if (signal.aborted) return [];
-    const found = await within(require('./core/similar').findSimilar({ reference, related, filters, allowed: allowedCandidate, signal,
+    const searchPage = async query => {
+      const page = await providers.wallhavenPage({ query, recall: true, access, signal,
+        ratio: filters.ratio, resolution: filters.resolution, genre: filters.genre, animeOnly: filters.animeOnly });
+      return page.items;
+    };
+    const found = await within(require('./core/similar').findSimilar({ reference, filters, allowed: allowedCandidate, signal,
+      canRead: allowed, scope,
+      nativeQuery: wh && 'like:' + wh[1], searchPage: access.mask !== '000' ? searchPage : null,
       fetch: (url, options) => sender.session.fetch(url, options),
-      readTags: item => providers.wallhavenTags(item, access, signal).catch(() => []),
-      catalog: [...extra.slice(0, 80), ...store.state.favorites, ...items, ...store.state.history] }), signal);
+      readTags: item => providers.wallhavenTags(item, access, signal, undefined, true),
+      catalog: [...extra, ...store.state.favorites, ...items, ...store.state.history] }), signal);
     if (signal.aborted || revision !== wallhavenAccessRevision || similarJobs.get(id) !== job) return [];
     return found.filter(row => allowedCandidate(row.item));
   } catch (error) {

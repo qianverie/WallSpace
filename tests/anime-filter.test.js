@@ -206,3 +206,69 @@ test('illustrated animals retain their own subject, including animal portraits a
     'open mouth', 'Cosmic Princess Kaguya!', 'ahoge'] };
   assert.ok(matchesGenre(kaguya, 'people') && !matchesGenre(kaguya, 'space'));
 });
+
+test('independent recall keeps a bare query and structured source fields across detail scopes', async t => {
+  const client = require('../core/fetch');
+  const entry = { id: 'abcd', purity: 'sfw', category: 'general', dimension_x: 1920, dimension_y: 1080,
+    tags: [{ id: 8, name: 'church', alias: '教堂', category: 'Buildings' }], colors: ['#887766', 'invalid'],
+    path: 'https://w.wallhaven.cc/full/test.jpg', thumbs: { small: 'https://th.wallhaven.cc/test.jpg' } };
+  const calls = [];
+  t.mock.method(client, 'json', async (url, options) => {
+    calls.push({ url: new URL(url), options });
+    return { data: url.includes('/search?') ? [entry] : entry };
+  });
+  const path = require.resolve('../core/providers');
+  const previous = require.cache[path];
+  delete require.cache[path];
+  t.after(() => { require.cache[path] = previous; });
+  const { wallhavenPage, wallhavenTags, wallhavenAccess } = require(path);
+  const access = wallhavenAccess('100', 'example');
+  for (const query of ['like:abcd', 'id:8']) {
+    const { items } = await wallhavenPage({ recall: true, genre: 'architecture', animeOnly: false,
+      ratio: '16:9', resolution: 'fhd', query, access });
+    const params = calls.at(-1).url.searchParams;
+    assert.equal(params.get('q'), query);
+    assert.equal(params.get('categories'), '100');
+    assert.equal(params.get('purity'), '100');
+    assert.ok(params.has('ratios') && params.has('atleast'));
+    assert.deepEqual(items[0].evidence.colors, ['#887766']);
+    assert.deepEqual(items[0].evidence.tags[0].aliases, ['教堂']);
+    assert.equal(items[0].tags.includes(query), false);
+  }
+  const item = { id: 'wallhaven:abcd', source: 'wallhaven', purity: 'sfw' };
+  const fields = await wallhavenTags(item, access, undefined, undefined, true);
+  assert.equal(fields.id, 'abcd');
+  assert.equal(fields.tags[0].id, 8);
+  assert.equal(fields.sources.width, 'wallhaven-detail');
+  await wallhavenTags(item, access, undefined, undefined, true);
+  await wallhavenTags(item, wallhavenAccess('100', 'other'), undefined, undefined, true);
+  await wallhavenTags(item, wallhavenAccess('110', 'other'), undefined, undefined, true);
+  assert.equal(calls.length, 5);
+  assert.ok(calls.every(c => c.options.followRedirects === 0));
+});
+
+
+test('Wallhaven detail rejects mismatched ID, rating and late data before caching', async t => {
+  const client = require('../core/fetch');
+  const late = Promise.withResolvers();
+  const id = 'guarded';
+  const responses = [{ id: 'another', purity: 'sfw' }, { id, purity: 'nsfw' }, late.promise,
+    { id, purity: 'sfw', tags: [{ name: 'verified' }] }];
+  let calls = 0;
+  t.mock.method(client, 'json', async () => ({ data: await responses[calls++] }));
+  const path = require.resolve('../core/providers'), previous = require.cache[path];
+  delete require.cache[path];
+  t.after(() => { require.cache[path] = previous; });
+  const { wallhavenTags, wallhavenAccess } = require(path);
+  const read = signal => wallhavenTags({ source: 'wallhaven', id: 'wallhaven:' + id, purity: 'sfw' },
+    wallhavenAccess('100', 'guard'), signal, undefined, true);
+  assert.equal(await read(), null);
+  assert.equal(await read(), null);
+  const cancel = new AbortController();
+  const result = read(cancel.signal);
+  cancel.abort();
+  late.resolve({ id, purity: 'sfw', tags: [{ name: 'stale' }] });
+  await assert.rejects(result, { name: 'AbortError' });
+  assert.equal((await read()).tags[0].name, 'verified');
+  assert.equal(calls, 4);
+});
