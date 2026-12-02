@@ -302,6 +302,65 @@ for (const intent of ['show', 'show after timeout', 'stay hidden', 'hide again',
   });
 }
 
+for (const receipt of ['before timeout', 'after timeout']) {
+  test('ignored native exit cancels reveal with cleanup ' + receipt, async t => {
+    const { win, menu, invoke, hide, clearPanel, acknowledge, edges, placements, frames } =
+      await paintedImmersiveWindow();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const exit = invoke('window:setMode', { mode: 'window' });
+    assert.deepEqual(win.requests, [true, false]);
+    const ticket = hide();
+    menu[0].click();
+    assert.deepEqual(win.events.at(-1), ['similar:before-show', ticket]);
+
+    function assertHidden(fullscreen) {
+      assert.equal(win.isFullScreen(), fullscreen);
+      assert.deepEqual(edges, []); // Includes every show, restore and maximize call.
+      assert.deepEqual(frames, []);
+      assert.deepEqual(placements, []);
+      assert.equal(win.isVisible(), false);
+    }
+    function deliverReceipt() {
+      clearPanel(ticket);
+      acknowledge(ticket);
+      assertHidden(true);
+    }
+    assertHidden(true);
+    t.mock.timers.tick(2499);
+    if (receipt === 'before timeout') deliverReceipt();
+    t.mock.timers.tick(1);
+    assert.deepEqual(await exit, { ok: false, mode: 'immersive' });
+    assertHidden(true);
+    if (receipt === 'after timeout') deliverReceipt();
+    win.complete(false);
+    await Promise.resolve();
+    assert.equal(invoke('window:mode').mode, 'window');
+    assertHidden(false);
+
+    menu[0].click();
+    assertRestoredFrame(frames, 'maximize');
+  });
+}
+
+test('an older exit timeout preserves an explicit retry queued behind cleanup', async t => {
+  const { win, menu, invoke, hide, clearPanel, acknowledge, edges, frames } = await paintedImmersiveWindow();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const exit = invoke('window:setMode', { mode: 'window' });
+  const ticket = hide();
+  menu[0].click();
+  const retry = invoke('window:setMode', { mode: 'window' });
+  t.mock.timers.tick(2500);
+  assert.deepEqual(await exit, { ok: false, mode: 'immersive' });
+  clearPanel(ticket);
+  acknowledge(ticket);
+  assert.deepEqual(win.requests, [true, false, false]);
+  assert.deepEqual(edges, []);
+  assert.equal(win.isVisible(), false);
+  win.complete(false);
+  assert.deepEqual(await retry, { ok: true, mode: 'window' });
+  assertRestoredFrame(frames, 'maximize');
+});
+
 test('an acknowledged mode change hidden again cannot reveal a subsequent hide generation', async () => {
   const { win, invoke, openPanel, hide, acknowledge, clearPanel, frames, edges, placements, menu } =
     await paintedImmersiveWindow();

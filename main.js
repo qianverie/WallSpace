@@ -164,7 +164,7 @@ function createWindow() {
     remember: windowBounds => saveWindowSettings({ windowBounds }),
     getAspect: () => primaryDisplayMetrics().aspect,
     canRestoreNormal: (atTarget = true) => win === window && !app.isQuitting && !state.pendingClear &&
-      (!state.hidden || (state.showRequested && atTarget)),
+      (!state.hidden || (state.showTarget === 'window' && atTarget)),
     onMode(mode) {
       windowMode = mode;
       saveWindowSettings({ windowMode: mode, pendingFeedback: '' });
@@ -172,10 +172,10 @@ function createWindow() {
     onSettled(ok, mode) {
       if (win !== window || window.isDestroyed() || app.isQuitting) return;
       if (mode && !window.webContents.isDestroyed()) window.webContents.send('window:resized', { mode });
-      if (state.showRequested && !state.pendingClear) {
-        if (ok) presentWindow(window, state);
-        else state.showRequested = false;
-      }
+      // A queued mode request owns the next reveal, independently of this result.
+      if (!state.showTarget || state.pendingMode) return;
+      if (!ok || state.showTarget !== controller.toggleBase) state.showTarget = null;
+      else if (!state.pendingClear) presentWindow(window, state);
     }
   });
   modeController = controller;
@@ -229,7 +229,7 @@ function setWindowMode(mode) {
   if (changed) {
     dragOrigin = null;
     if (modeController.ready && (win.isMinimized() || !win.isVisible())) {
-      state.showRequested = true;
+      state.showTarget = next;
       if (pending) win.webContents.send('similar:before-show', state.pendingClear);
     }
   }
@@ -253,7 +253,7 @@ function revokeSimilarWindow(window) {
   const sender = window.webContents;
   const state = similarState(sender);
   if (state.hidden) return;
-  state.showRequested = false;
+  state.showTarget = null;
   state.hidden = true;
   const revoked = state.ticket;
   state.generation++;
@@ -267,7 +267,7 @@ function revokeSimilarWindow(window) {
 
 function hideWindow(window) {
   const state = similarState(window.webContents);
-  state.showRequested = false;
+  state.showTarget = null;
   finishDeferredMode(state);
   revokeSimilarWindow(window);
   window.hide();
@@ -283,7 +283,7 @@ function showWindow() {
 
 function revealWindow(window) {
   const state = similarState(window.webContents);
-  state.showRequested = true;
+  state.showTarget = state.pendingMode?.target ?? modeController.toggleBase;
   if (state.pendingClear) {
     window.webContents.send('similar:before-show', state.pendingClear);
     return;
@@ -292,7 +292,7 @@ function revealWindow(window) {
 }
 
 function presentWindow(window, state) {
-  state.showRequested = false;
+  state.showTarget = null;
   state.hidden = false;
   if (window.isMinimized()) window.restore();
   if (!window.isVisible()) window.show();
@@ -1181,7 +1181,7 @@ ipcMain.on('similar:cleared', ({ sender }, ticket) => {
   const window = BrowserWindow.fromWebContents(sender);
   if (window && window === win && !window.isDestroyed() && !app.isQuitting) {
     if (state.pendingMode) finishDeferredMode(state, modeController);
-    else if (state.showRequested) modeController.prepareShow();
+    else if (state.showTarget) modeController.prepareShow();
   }
 });
 ipcMain.on('window:generation', event => {
