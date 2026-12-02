@@ -565,13 +565,14 @@ function currentWallhavenAccess() {
 async function loadSources(onlyWallhaven = false) {
   const revision = onlyWallhaven ? sourcesRevision : ++sourcesRevision;
   const ratingRevision = ++wallhavenRevision;
+  const isCurrent = () => ratingRevision === wallhavenRevision;
   const r = await providers.loadAll({
-    cacheDir: DATA, onlyWallhaven,
+    cacheDir: DATA, onlyWallhaven, isCurrent,
     access: currentWallhavenAccess(),
     credentials: store.state.credentials,
     folders: store.state.customFolders,
     onWallhaven: ({ items: fresh, status }) => {
-      if (ratingRevision !== wallhavenRevision) return;
+      if (!isCurrent()) return;
       items = withWallhavenItems(items, fresh);
       sourcesState = sourcesState.some(source => source.id === 'wallhaven')
         ? sourcesState.map(source => source.id === 'wallhaven' ? status : source)
@@ -595,22 +596,25 @@ function wallhavenSource() {
   return sourcesState.find(entry => entry.id === 'wallhaven');
 }
 
-function requestWallhaven(options) {
+function requestWallhaven(options, access = currentWallhavenAccess()) {
   const signal = AbortSignal.timeout(12000);
-  return within(providers.wallhavenPage({ ...options, access: currentWallhavenAccess(), signal }), signal);
+  return within(providers.wallhavenPage({ ...options, access, signal }), signal);
 }
 
 function appendWallhavenPage(source) {
   if (wallhavenPending?.source === source) return wallhavenPending.promise;
-  const promise = requestWallhaven({ page: source.nextPage, animeOnly: false }).then(result => {
-    if (!sourcesState.includes(source)) return null;
+  const access = currentWallhavenAccess();
+  const revision = wallhavenRevision;
+  const isCurrent = () => revision === wallhavenRevision;
+  const promise = requestWallhaven({ page: source.nextPage, animeOnly: false }, access).then(result => {
+    if (!isCurrent() || !sourcesState.includes(source)) return null;
     const ids = new Set(items.map(item => item.id));
     const added = result.items.filter(item => !ids.has(item.id) && ids.add(item.id));
     items = items.concat(added);
     const status = { ...source, nextPage: result.nextPage, total: result.total || source.total,
       count: source.count + added.length, ok: true, error: null, stale: false };
     sourcesState = sourcesState.map(entry => entry === source ? status : entry);
-    providers.saveWallhavenIndex(DATA, items.filter(item => item.source === 'wallhaven'), status, currentWallhavenAccess());
+    providers.saveWallhavenIndex(DATA, items.filter(item => item.source === 'wallhaven'), status, access, isCurrent);
     return { added, status };
   }).finally(() => { if (wallhavenPending?.promise === promise) wallhavenPending = null; });
   wallhavenPending = { source, promise };
@@ -619,7 +623,7 @@ function appendWallhavenPage(source) {
 
 function browseWallhaven(options, reuseFirstPage = true) {
   if (options.page !== 1 || options.query) return requestWallhaven(options);
-  const key = JSON.stringify([currentWallhavenAccess().mask, options.animeOnly, options.genre || 'all', options.ratio || 'any', options.resolution || 'any',
+  const key = JSON.stringify([wallhavenAccessRevision, options.animeOnly, options.genre || 'all', options.ratio || 'any', options.resolution || 'any',
     options.sort === 'popular' ? 'popular' : 'newest']);
   const cached = wallhavenFirstPages.get(key);
   if (reuseFirstPage && cached && Date.now() - cached.at < 5 * 60 * 1000) return Promise.resolve(cached.result);

@@ -12,8 +12,9 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { json, deadline, within, searchStatus } = require('./fetch');
-const { characterQuery, matchesAnimeStyle, resolutionTier, resolutionFloors } = require('../renderer/search');
+const { characterQuery, resolutionTier, resolutionFloors } = require('../renderer/search');
 
 const GH_API = 'https://api.github.com';
 const GH_OWNER = 'DenverCoder1';
@@ -24,10 +25,9 @@ const GH_WEB = `https://github.com/${GH_OWNER}/${GH_REPO}/blob/${GH_BRANCH}/imag
 const BING = 'https://cn.bing.com';
 const COMMONS = 'https://commons.wikimedia.org';
 const COMMONS_CACHE = 'commons-tree.json';
-const WALLHAVEN_CACHE = 'wallhaven-index.json';
 const WALLHAVEN_TTL = 15 * 60 * 1000;
 const WALLHAVEN_CACHE_LIMIT = 720;
-const WALLHAVEN_CACHE_VERSION = 4;
+const WALLHAVEN_CACHE_VERSION = 5;
 const WALLHAVEN_GENRES = {
   anime: { categories: '010' },
   characters: { tag: 'character' },
@@ -331,11 +331,11 @@ function commonsItems(payload) {
   return items;
 }
 
-function readIndex(cacheDir, file) {
+function readIndex(cacheDir, file, allowEmpty = false) {
   if (!file) return null;
   try {
     const cached = JSON.parse(fs.readFileSync(path.join(cacheDir, file), 'utf8'));
-    return Array.isArray(cached.data) && cached.data.length ? cached : null;
+    return Array.isArray(cached.data) && (allowEmpty || cached.data.length) ? cached : null;
   } catch { return null; }
 }
 
@@ -400,16 +400,16 @@ function wallhavenAccess(mask, key) {
   return { mask: key ? requested : requested.slice(0, 2) + '0', key: key || '' };
 }
 
-function wallhavenCache(access) {
-  return access.mask === '100' ? WALLHAVEN_CACHE : 'wallhaven-index-' + access.mask + '.json';
+function wallhavenScope(access) {
+  return access.mask + '-' + createHash('sha256').update(access.key || '').digest('hex');
 }
 
 function readWallhavenIndex(cacheDir, access) {
-  const cached = readIndex(cacheDir, wallhavenCache(access));
-  // Earlier home feeds included anime and used different pagination.
-  if (cached && cached.version !== WALLHAVEN_CACHE_VERSION) {
-    return { ...cached, data: cached.data.filter(item => matchesAnimeStyle(item, false)), at: 0, total: 0, nextPage: null };
-  }
+  const scope = wallhavenScope(access);
+  // The old mask-only files cannot establish which credential supplied their rows or cursor.
+  const cached = readIndex(cacheDir, 'wallhaven-index-' + scope + '.json', true);
+  if (cached?.version !== WALLHAVEN_CACHE_VERSION || cached.scope !== scope ||
+      !cached.data.every(item => item?.source === 'wallhaven' && access.mask[ratings.indexOf(item.purity)] === '1')) return null;
   return cached;
 }
 
@@ -421,7 +421,7 @@ const similarTagCache = new Map();
 async function wallhavenTags(item, access, signal) {
   const id = /^wallhaven:([a-z0-9]+)$/.exec(item.id)?.[1];
   if (!id || item.source !== 'wallhaven' || signal.aborted) return [];
-  const key = access.mask + '/' + id;
+  const key = wallhavenScope(access) + '/' + id;
   if (similarTagCache.has(key)) return similarTagCache.get(key);
   const {data} = await json('https://wallhaven.cc/api/v1/w/' + id,
     { ...wallhavenRequest(access), signal, timeout: 2200 });
@@ -488,7 +488,7 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, u
     nextPage: response.data.length && page < Number(response.meta?.last_page) ? page + 1 : null };
 }
 
-async function wallhavenLatest(cacheDir, access) {
+async function wallhavenLatest(cacheDir, access, isCurrent) {
   const cached = readWallhavenIndex(cacheDir, access);
   if (cached?.version === WALLHAVEN_CACHE_VERSION && Date.now() - cached.at < WALLHAVEN_TTL) {
     return { ...cached, items: cached.data, indexedAt: cached.at };
@@ -509,16 +509,17 @@ async function wallhavenLatest(cacheDir, access) {
     result.nextPage = cached.nextPage;
   }
   result.items = [...items.values()].slice(0, WALLHAVEN_CACHE_LIMIT);
-  saveWallhavenIndex(cacheDir, result.items, result, access);
+  saveWallhavenIndex(cacheDir, result.items, result, access, isCurrent);
   return result;
 }
 
-function saveWallhavenIndex(cacheDir, items, status, access = wallhavenAccess()) {
-  if (items.length > WALLHAVEN_CACHE_LIMIT) return;
-  const file = path.join(cacheDir, wallhavenCache(access));
+function saveWallhavenIndex(cacheDir, items, status, access = wallhavenAccess(), isCurrent) {
+  if ((isCurrent && !isCurrent()) || items.length > WALLHAVEN_CACHE_LIMIT) return;
+  const scope = wallhavenScope(access);
+  const file = path.join(cacheDir, 'wallhaven-index-' + scope + '.json');
   try {
     fs.writeFileSync(file + '.tmp', JSON.stringify({
-      version: WALLHAVEN_CACHE_VERSION, at: status.indexedAt, data: items, total: status.total, nextPage: status.nextPage
+      version: WALLHAVEN_CACHE_VERSION, scope, at: status.indexedAt, data: items, total: status.total, nextPage: status.nextPage
     }));
     fs.renameSync(file + '.tmp', file);
   } catch (error) {
@@ -553,7 +554,7 @@ function localFolders(folders) {
 // ---------- orchestration ----------
 const SOURCES = [
   { id: 'bing', load: () => bingCn() },
-  { id: 'wallhaven', paged: true, load: ({ cacheDir, access }) => wallhavenLatest(cacheDir, access),
+  { id: 'wallhaven', paged: true, load: ({ cacheDir, access, isCurrent }) => wallhavenLatest(cacheDir, access, isCurrent),
     search: (_credentials, query, genre, filters) => wallhavenPage({ ...filters, query, genre }) },
   { id: 'github', cache: 'github-tree.json', load: ({ cacheDir }) => githubCollection(cacheDir) },
   { id: 'anime', cache: 'anime-tree.json', load: ({ cacheDir }) => animeGithub(cacheDir) },
@@ -578,12 +579,12 @@ function pageStatus(source, batch) {
     indexedAt: batch?.indexedAt || batch?.at || 0 } : {};
 }
 
-async function loadAll({ cacheDir, credentials = {}, folders, onWallhaven, access = wallhavenAccess(), onlyWallhaven = false }) {
+async function loadAll({ cacheDir, credentials = {}, folders, onWallhaven, access = wallhavenAccess(), onlyWallhaven = false, isCurrent }) {
   const sources = onlyWallhaven ? SOURCES.filter(source => source.id === 'wallhaven') : SOURCES;
   const rows = sources.map(async source => {
     if ((source.paged && access.mask === '000') || (source.needsKey && !credentials[source.id])) return sourceRow(source, [], { configured: false });
     try {
-      const batch = await source.load({ cacheDir, credentials, folders, access });
+      const batch = await source.load({ cacheDir, credentials, folders, access, isCurrent });
       const items = source.paged ? batch.items : batch;
       if (!items.length && !source.local && !source.paged) throw new Error('no images returned');
       return sourceRow(source, items, pageStatus(source, batch));

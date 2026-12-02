@@ -318,6 +318,133 @@ test('changing a Wallhaven key fences an old first-page cache fill even with the
   assert.equal(reads.length, 2);
 });
 
+function wallhavenApp(dir, json) {
+  const filename = fromMain.resolve('./core/providers');
+  const fromProvider = createRequire(filename);
+  const module = { exports: {} };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    id => id === './fetch' ? { ...fromProvider(id), json } : fromProvider(id), module);
+  return openApp(dir, fakeDesktop(screens('left', 'primary')), null, { modules: {
+    './core/fetch': require('../core/fetch'),
+    './core/providers': { ...module.exports, wallhavenGenres: [] } // Skip background genre warmup.
+  } });
+}
+
+function nextBootstrap(api) {
+  return new Promise(resolve => {
+    const off = api.on('bootstrap:ready', result => { off(); resolve(result); });
+  });
+}
+
+function wallhavenResponse(prefix, page, lastPage, purity = 'sfw') {
+  const id = prefix + page;
+  return { data: [{ id, purity, category: 'general', path: 'https://w.wallhaven.cc/full/' + id,
+    thumbs: { original: 'https://th.wallhaven.cc/' + id }, dimension_x: 1920, dimension_y: 1080 }],
+    meta: { total: lastPage, last_page: lastPage } };
+}
+
+function checkHome(result, ids, nextPage) {
+  assert.deepEqual(result.items.filter(i => i.source === 'wallhaven').map(i => i.id), ids.map(id => 'wallhaven:' + id));
+  assert.equal(result.sources.find(s => s.id === 'wallhaven').nextPage, nextPage);
+}
+
+test('home rows and pagination survive restart only for the matching Wallhaven key and rating', async t => {
+  const dir = tempDir(t), data = path.join(dir, 'data');
+  const keyA = 'private-fixture-A', keyB = 'private-fixture-B';
+  new Store(data).setWallhaven('101', keyA);
+  const legacy = { version: 4, at: Date.now(), nextPage: 19,
+    data: [{ id: 'wallhaven:legacy', source: 'wallhaven', purity: 'nsfw' }] };
+  for (const name of ['wallhaven-index.json', 'wallhaven-index-101.json']) {
+    fs.writeFileSync(path.join(data, name), JSON.stringify(legacy));
+  }
+  const request = async (url, opts) => {
+    const query = new URL(url).searchParams, page = Number(query.get('page'));
+    const a = opts.headers['X-API-Key'] === keyA;
+    return wallhavenResponse(a ? 'a' : 'b', page, a ? 8 : 3, a ? 'nsfw' : 'sfw');
+  };
+  let api = wallhavenApp(dir, request);
+  checkHome(await api.bootstrap(), [], null);
+  let ready = nextBootstrap(api);
+  api.startSources(true);
+  checkHome(await ready, ['a1', 'a2', 'a3'], 4);
+  assert.equal((await api.wallhavenMore('', 4, 'all', {})).status.nextPage, 5);
+  checkHome(await api.setWallhaven('101', keyB), [], null);
+  ready = nextBootstrap(api);
+  api.startSources(true);
+  checkHome(await ready, ['b1', 'b2', 'b3'], null);
+  api = wallhavenApp(dir, () => { throw Error('unexpected network read on restart'); });
+  checkHome(await api.bootstrap(), ['b1', 'b2', 'b3'], null);
+  checkHome(await api.setWallhaven('100', keyA), [], null);
+  checkHome(await api.setWallhaven('101', keyA), ['a1', 'a2', 'a3', 'a4'], 5);
+  const indexes = fs.readdirSync(data).filter(name => /^wallhaven-index-101-[0-9a-f]{64}\.json$/.test(name));
+  assert.equal(indexes.length, 2);
+  for (const name of indexes) {
+    const bytes = fs.readFileSync(path.join(data, name), 'utf8');
+    for (const key of [keyA, keyB]) assert.ok(!(name + bytes).includes(key));
+  }
+});
+
+test('an obsolete home load finishing last cannot write a Wallhaven index even after switching back', async t => {
+  const dir = tempDir(t), data = path.join(dir, 'data');
+  const keyA = 'old-fixture-key', keyB = 'new-fixture-key';
+  new Store(data).setWallhaven('100', keyA);
+  const old = Promise.withResolvers();
+  let delayA = true, oldRequests = 0;
+  const api = wallhavenApp(dir, async (url, opts) => {
+    const page = Number(new URL(url).searchParams.get('page'));
+    const a = opts.headers['X-API-Key'] === keyA;
+    if (a && delayA) { oldRequests++; await old.promise; return wallhavenResponse('stale', page, 20); }
+    return wallhavenResponse(a ? 'fresh' : 'other', page, a ? 3 : 8);
+  });
+  await api.bootstrap();
+  api.startSources(true);
+  assert.equal(oldRequests, 3);
+  await api.setWallhaven('100', keyB);
+  let ready = nextBootstrap(api);
+  api.startSources(true);
+  checkHome(await ready, ['other1', 'other2', 'other3'], 4);
+  delayA = false;
+  await api.setWallhaven('100', keyA);
+  ready = nextBootstrap(api);
+  api.startSources(true);
+  checkHome(await ready, ['fresh1', 'fresh2', 'fresh3'], null);
+  const files = fs.readdirSync(data).filter(name => name.startsWith('wallhaven-index-'));
+  const disk = () => files.map(name => fs.readFileSync(path.join(data, name), 'utf8'));
+  const before = disk();
+  ready = nextBootstrap(api);
+  old.resolve();
+  checkHome(await ready, ['fresh1', 'fresh2', 'fresh3'], null);
+  assert.equal(files.length, 2);
+  assert.deepEqual(disk(), before);
+  checkHome(await wallhavenApp(dir, null).bootstrap(), ['fresh1', 'fresh2', 'fresh3'], null);
+});
+
+test('a late Wallhaven page cannot advance either credential cursor after a key change', async t => {
+  const dir = tempDir(t), data = path.join(dir, 'data');
+  new Store(data).setWallhaven('100', 'first-key');
+  const delayed = Promise.withResolvers();
+  const api = wallhavenApp(dir, async (url, opts) => {
+    const page = Number(new URL(url).searchParams.get('page'));
+    const first = opts.headers['X-API-Key'] === 'first-key';
+    if (first && page === 4) await delayed.promise;
+    return wallhavenResponse(first ? 'first' : 'second', page, first ? 8 : 3);
+  });
+  await api.bootstrap();
+  let ready = nextBootstrap(api);
+  api.startSources(true);
+  checkHome(await ready, ['first1', 'first2', 'first3'], 4);
+  const append = api.wallhavenMore('', 4, 'all', {});
+  await api.setWallhaven('100', 'second-key');
+  ready = nextBootstrap(api);
+  api.startSources(true);
+  checkHome(await ready, ['second1', 'second2', 'second3'], null);
+  delayed.resolve();
+  assert.deepEqual((await append).added, []);
+  const restarted = wallhavenApp(dir, null);
+  checkHome(await restarted.bootstrap(), ['second1', 'second2', 'second3'], null);
+  checkHome(await restarted.setWallhaven('100', 'first-key'), ['first1', 'first2', 'first3'], 4);
+});
+
 test('a selected-display apply can be undone after restarting and clearing the cache', async t => {
   const dir = tempDir(t);
   const monitors = screens('left', 'primary');
