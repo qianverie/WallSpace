@@ -163,10 +163,19 @@ function createWindow() {
     initialMode: windowMode, saved,
     remember: windowBounds => saveWindowSettings({ windowBounds }),
     getAspect: () => primaryDisplayMetrics().aspect,
+    canRestoreNormal: (atTarget = true) => win === window && !app.isQuitting && !state.pendingClear &&
+      (!state.hidden || (state.showRequested && atTarget)),
     onMode(mode) {
       windowMode = mode;
       saveWindowSettings({ windowMode: mode, pendingFeedback: '' });
-      if (!window.webContents.isDestroyed()) window.webContents.send('window:resized', { mode });
+    },
+    onSettled(ok, mode) {
+      if (win !== window || window.isDestroyed() || app.isQuitting) return;
+      if (mode && !window.webContents.isDestroyed()) window.webContents.send('window:resized', { mode });
+      if (state.showRequested && !state.pendingClear) {
+        if (ok) presentWindow(window, state);
+        else state.showRequested = false;
+      }
     }
   });
   modeController = controller;
@@ -219,7 +228,10 @@ function setWindowMode(mode) {
   }
   if (changed) {
     dragOrigin = null;
-    if (modeController.ready && (win.isMinimized() || !win.isVisible())) showWindow();
+    if (modeController.ready && (win.isMinimized() || !win.isVisible())) {
+      state.showRequested = true;
+      if (pending) win.webContents.send('similar:before-show', state.pendingClear);
+    }
   }
   return pending ? pending.promise : modeController.request(next);
 }
@@ -241,6 +253,7 @@ function revokeSimilarWindow(window) {
   const sender = window.webContents;
   const state = similarState(sender);
   if (state.hidden) return;
+  state.showRequested = false;
   state.hidden = true;
   const revoked = state.ticket;
   state.generation++;
@@ -270,11 +283,15 @@ function showWindow() {
 
 function revealWindow(window) {
   const state = similarState(window.webContents);
+  state.showRequested = true;
   if (state.pendingClear) {
-    state.showRequested = true;
     window.webContents.send('similar:before-show', state.pendingClear);
     return;
   }
+  modeController.prepareShow();
+}
+
+function presentWindow(window, state) {
   state.showRequested = false;
   state.hidden = false;
   if (window.isMinimized()) window.restore();
@@ -1162,9 +1179,9 @@ ipcMain.on('similar:cleared', ({ sender }, ticket) => {
       state.pendingClear.requestId !== ticket.requestId) return;
   state.pendingClear = null;
   const window = BrowserWindow.fromWebContents(sender);
-  if (window && !window.isDestroyed() && !app.isQuitting) {
-    if (state.showRequested) revealWindow(window);
-    if (window === win) finishDeferredMode(state, modeController);
+  if (window && window === win && !window.isDestroyed() && !app.isQuitting) {
+    if (state.pendingMode) finishDeferredMode(state, modeController);
+    else if (state.showRequested) modeController.prepareShow();
   }
 });
 ipcMain.on('window:generation', event => {

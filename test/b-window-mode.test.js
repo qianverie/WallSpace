@@ -125,7 +125,7 @@ async function launch(settings = {}) {
   }, { filename: 'main.js' });
   await Promise.resolve();
   return { win: windows[0], windows, app, screen, settings, shortcuts, menu, ipcMain,
-    invoke: (name, args) => handlers.get(name)({}, args) };
+    invoke: (name, args) => handlers.get(name)({ sender: windows[0].webContents }, args) };
 }
 
 test('settings, F IPC, tray, global shortcut and legacy IPC operate on one loaded renderer', async () => {
@@ -163,65 +163,188 @@ test('settings, F IPC, tray, global shortcut and legacy IPC operate on one loade
   assert.equal(win.destroyed, undefined);
 });
 
-for (const entry of ['tray', 'Ctrl+Alt+M']) {
-  test(entry + ' waits for the hidden panel acknowledgement before restoring maximized mode', async () => {
-    const { win, invoke, menu, shortcuts, ipcMain, settings } = await launch({ windowMode: 'window' });
-    win.emit('ready-to-show');
-    win.maximize();
-    win.setFullScreen = flag => { win.requests.push(flag); win.complete(flag); };
-    await invoke('window:setMode', { mode: 'immersive' });
-    assert.equal(settings.windowBounds.maximized, true);
-    assert.equal(win.isMaximized(), false);
+async function paintedImmersiveWindow(firstEdge = 'maximize') {
+  const env = await launch({ windowMode: 'window', windowBounds: {
+    ...secondaryBounds, maximized: true, resizable: false
+  } });
+  const { win, invoke, ipcMain, settings } = env;
+  win.emit('ready-to-show');
+  const entering = invoke('window:setMode', { mode: 'immersive' });
+  win.complete(true);
+  await entering;
+  assert.equal(settings.windowBounds.maximized, true);
+  win.normal = { ...primary.bounds }; // A native exit can leave transient geometry.
 
-    const event = { sender: win.webContents };
-    const sync = (channel, ticket) => { ipcMain.emit(channel, event, ticket); return event.returnValue; };
-    const h = harness({
-      beginSimilar: () => sync('similar:begin'),
-      similarCurrent: ticket => sync('similar:current', ticket),
-      findSimilar: async () => [{ item: { id: 'old', title: 'Old' }, shared: [] }]
-    });
-    const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
-    dialog.showModal = () => { dialog.open = true; };
-    dialog.close = () => { dialog.open = false; };
-    h.open('seed');
-    await h.run('openSimilar()');
-    assert.equal(grid.children[0].children[1].textContent, 'Old');
-    menu[0].click(); // Hide, keeping the renderer notification in transit.
-    const [hidden, ticket] = win.events.at(-1);
-    assert.equal(hidden, 'similar:hidden');
+  const event = { sender: win.webContents };
+  const sync = (channel, ticket) => { ipcMain.emit(channel, event, ticket); return event.returnValue; };
+  const h = harness({
+    beginSimilar: () => sync('similar:begin'),
+    similarCurrent: ticket => sync('similar:current', ticket),
+    findSimilar: async () => [{ item: { id: 'old', title: 'Old' }, shared: [] }]
+  });
+  const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  h.open('seed');
+  await h.run('openSimilar()');
+  assert.equal(grid.children[0].children[1].textContent, 'Old');
 
-    let maximizations = 0;
-    const frames = [];
-    win.show = () => {
-      frames.push({ open: dialog.open, rows: grid.children.length });
-      win.visible = true;
-    };
-    win.maximize = () => {
-      maximizations++;
-      if (!win.isVisible()) win.show();
-      FakeWindow.prototype.maximize.call(win);
-    };
+  const edges = [], frames = [], placements = [];
+  function edge(method, shows) {
+    edges.push(method);
+    if (!shows || win.isVisible()) return;
+    win.visible = true;
+    frames.push({ method, fullscreen: win.isFullScreen(), mode: invoke('window:mode').mode,
+      bounds: { ...win.getBounds() }, normal: { ...win.getNormalBounds() }, maximized: win.isMaximized(),
+      resizable: win.isResizable(), aspect: win.aspect, open: dialog.open, rows: grid.children.length });
+  }
+  win.setBounds = rect => { placements.push({ ...rect }); FakeWindow.prototype.setBounds.call(win, rect); };
+  win.maximize = () => { FakeWindow.prototype.maximize.call(win); edge('maximize', firstEdge === 'maximize'); };
+  win.isMinimized = () => firstEdge === 'restore' && !win.isVisible();
+  win.restore = () => edge('restore', true);
+  win.show = () => edge('show', true);
+  const clearPanel = ticket => h.events.get('similar:hidden')(ticket);
+  const acknowledge = ticket => sync('similar:cleared', ticket);
+  function hide() {
+    env.menu[0].click();
+    const [channel, ticket] = win.events.at(-1);
+    assert.equal(channel, 'similar:hidden');
+    return ticket;
+  }
+  return { ...env, frames, edges, placements, hide, acknowledge, clearPanel, dialog, openPanel: () => h.run('openSimilar()') };
+}
+
+function assertRestoredFrame(frames, method) {
+  assert.deepEqual(frames, [{ method, fullscreen: false, mode: 'window', bounds: left.workArea,
+    normal: secondaryBounds, maximized: true, resizable: false, aspect: 16 / 9, open: false, rows: 0 }]);
+}
+
+for (const [entry, firstEdge] of [['tray', 'maximize'], ['Ctrl+Alt+M', 'restore'], ['Ctrl+Alt+M', 'show']]) {
+  test(entry + ' restores the complete saved layout at first visibility via ' + firstEdge, async () => {
+    const { win, menu, shortcuts, hide, clearPanel, acknowledge, edges, frames, dialog } =
+      await paintedImmersiveWindow(firstEdge);
+    const ticket = hide();
     const toggle = entry === 'tray' ? menu[1].click : shortcuts.get('CommandOrControl+Alt+M');
     const restoring = toggle();
-    ipcMain.emit('similar:cleared', event, { ...ticket, generation: ticket.generation - 1 });
-    await Promise.resolve(); // Allow a synchronous native fullscreen exit to settle.
+    acknowledge({ ...ticket, generation: ticket.generation - 1 });
     assert.deepEqual(win.requests, [true]);
-    assert.equal(maximizations, 0);
+    assert.deepEqual(edges, []);
     assert.equal(win.isVisible(), false);
     assert.equal(dialog.open, true);
     assert.deepEqual(win.events.at(-1), ['similar:before-show', ticket]);
 
-    h.events.get('similar:hidden')(ticket);
+    clearPanel(ticket);
     assert.equal(win.isVisible(), false); // Cleanup alone has not acknowledged the ticket.
-    ipcMain.emit('similar:cleared', event, ticket);
+    acknowledge(ticket);
+    assert.deepEqual(win.requests, [true, false]);
+    assert.deepEqual(edges, []); // The native exit has been requested, but has not completed.
+    win.complete(false);
     assert.deepEqual(await restoring, { ok: true, mode: 'window' });
     assert.deepEqual(win.requests, [true, false]);
-    assert.deepEqual(frames, [{ open: false, rows: 0 }]);
-    assert.equal(maximizations, 1);
-    assert.equal(win.isMaximized(), true);
-    assert.equal(settings.windowMode, 'window');
+    assertRestoredFrame(frames, firstEdge);
   });
 }
+
+for (const intent of ['show', 'show after timeout', 'stay hidden', 'hide again', 'return to immersive']) {
+  test('native exit before panel cleanup respects the latest intent to ' + intent, async t => {
+    const { win, menu, invoke, hide, clearPanel, acknowledge, edges, placements, frames } =
+      await paintedImmersiveWindow();
+    const restore = t.mock.method(WindowMode.prototype, 'restoreNormal');
+    if (intent === 'show after timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+    const exit = invoke('window:setMode', { mode: 'window' });
+    assert.deepEqual(win.requests, [true, false]);
+    const ticket = hide();
+    if (intent !== 'stay hidden') menu[0].click();
+    if (intent === 'hide again') assert.equal(invoke('window:hide', ticket.generation + 1), true);
+    if (intent === 'show after timeout') {
+      win.fullscreen = false;
+      t.mock.timers.tick(2500);
+    } else win.complete(false);
+    win.emit('leave-full-screen');
+    await exit;
+    win.emit('moved'); // Saving the transient geometry would overwrite the deferred layout.
+    acknowledge({ ...ticket, generation: ticket.generation - 1 });
+    assert.equal(restore.mock.callCount(), 0);
+    assert.deepEqual(placements, []);
+    assert.deepEqual(edges, []);
+    assert.equal(win.isVisible(), false);
+
+    const reversal = intent === 'return to immersive' && menu[1].click();
+    clearPanel(ticket);
+    acknowledge(ticket);
+    acknowledge(ticket);
+    if (reversal) {
+      assert.deepEqual(win.requests, [true, false, true]);
+      assert.deepEqual(edges, []);
+      win.complete(true);
+      await reversal;
+      assert.equal(restore.mock.callCount(), 0);
+      assert.deepEqual(placements, []);
+      assert.deepEqual(edges, ['show']);
+      assert.equal(frames[0].fullscreen, true);
+      assert.equal(frames[0].mode, 'immersive');
+      assert.equal(frames[0].rows, 0);
+      return;
+    }
+    if (intent === 'stay hidden' || intent === 'hide again') {
+      assert.equal(restore.mock.callCount(), 0);
+      assert.deepEqual(placements, []);
+      assert.deepEqual(edges, []);
+      assert.equal(win.isVisible(), false);
+      menu[0].click();
+    }
+    win.emit('leave-full-screen');
+    await Promise.resolve();
+    assert.equal(restore.mock.callCount(), 1);
+    assert.deepEqual(placements, [secondaryBounds]);
+    assert.deepEqual(edges, ['maximize']);
+    assertRestoredFrame(frames, 'maximize');
+  });
+}
+
+test('an acknowledged mode change hidden again cannot reveal a subsequent hide generation', async () => {
+  const { win, invoke, openPanel, hide, acknowledge, clearPanel, frames, edges, placements, menu } =
+    await paintedImmersiveWindow();
+  const old = hide();
+  menu[0].click();
+  clearPanel(old);
+  acknowledge(old);
+  assert.equal(win.isVisible(), true);
+  edges.length = frames.length = 0;
+  await openPanel();
+  const current = hide();
+  assert.ok(current.generation > old.generation);
+  const exit = menu[1].click();
+  acknowledge(old);
+  assert.deepEqual(win.requests, [true]);
+  clearPanel(current);
+  acknowledge(current);
+  assert.deepEqual(win.requests, [true, false]);
+  assert.equal(invoke('window:hide', current.generation + 1), true);
+  win.complete(false);
+  await exit;
+  acknowledge(current);
+  assert.deepEqual([edges, placements, frames], [[], [], []]);
+  menu[0].click();
+  assertRestoredFrame(frames, 'maximize');
+});
+
+test('destroying a hidden window discards its queued native exit and cleanup receipt', async () => {
+  const { win, app, windows, invoke, hide, acknowledge, frames, edges, placements, menu } =
+    await paintedImmersiveWindow();
+  const exit = invoke('window:toggleMode');
+  const ticket = hide();
+  menu[0].click();
+  win.complete(false);
+  win.destroy(); // The native completion is queued on the old controller.
+  app.emit('second-instance');
+  const replacement = windows[1];
+  acknowledge(ticket);
+  assert.deepEqual(await exit, { ok: false, mode: 'immersive' });
+  assert.deepEqual([placements, edges, frames], [[], [], []]);
+  assert.equal(replacement.isVisible(), false);
+  assert.deepEqual(replacement.requests, []);
+});
 
 test('rapid toggles coalesce at native boundaries, ignoring duplicate events and transition resizes', async () => {
   const { win, invoke, settings } = await launch({ windowMode: 'window', windowBounds: secondaryBounds });
