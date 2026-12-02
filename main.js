@@ -16,7 +16,7 @@ const { createBackup } = require('./core/backup');
 const { exportImage } = require('./core/image-export');
 const { createMotion } = require('./core/motion');
 const aiSearch = require('./core/ai-search');
-const { characterQuery, matchesGenre, matchesAnimeStyle } = require('./renderer/search');
+const { normalizeGenre, characterQuery, matchesGenre, matchesAnimeStyle } = require('./renderer/search');
 const { download, searchStatus, within } = require('./core/fetch');
 
 const ROOT = __dirname;
@@ -622,6 +622,7 @@ function appendWallhavenPage(source) {
 }
 
 function browseWallhaven(options, reuseFirstPage = true) {
+  options = { ...options, genre: normalizeGenre(options.genre || 'all') };
   if (options.page !== 1 || options.query) return requestWallhaven(options);
   const key = JSON.stringify([wallhavenAccessRevision, options.animeOnly, options.genre || 'all', options.ratio || 'any', options.resolution || 'any',
     options.sort === 'popular' ? 'popular' : 'newest']);
@@ -653,8 +654,7 @@ function seedWallhavenGenres() {
       if (app.isQuitting) return;
       const next = genres.shift();
       let interval = 1300;
-      try { await browseWallhaven({ ...filters, genre: next === 'anime' ? 'all' : next,
-        animeOnly: next === 'anime' || Boolean(animeOnly), page: 1 }); }
+      try { await browseWallhaven({ ...filters, genre: next, page: 1 }); }
       catch (error) {
         if (error.code === 'COOLDOWN') {
           genres.unshift(next);
@@ -745,7 +745,7 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
     const allowed = item => item.source !== 'wallhaven' ||
       access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw')] === '1';
     if (!allowed(reference)) return [];
-    const allowedCandidate = item => allowed(item) && matchesAnimeStyle(item, filters.animeOnly) &&
+    const allowedCandidate = item => allowed(item) && matchesAnimeStyle(item, filters.animeOnly, filters.genre) &&
       matchesGenre(item, filters.genre || 'all');
     const wh = reference.source === 'wallhaven' && /^wallhaven:([a-z0-9]+)$/.exec(reference.id);
     let related = [];
@@ -784,7 +784,7 @@ ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = 
     const signal = controller.signal;
     const access = currentWallhavenAccess();
     const local = providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal });
-    if (!characterQuery(query, filters?.animeOnly ? 'anime' : genre)) return await local;
+    if (filters?.animeOnly === false || !characterQuery(query, filters?.animeOnly ? 'anime' : genre)) return await local;
     const [catalog, web] = await Promise.all([local, aiSearch.search({ prompt: query, context: { ...filters, genre },
       access, signal, timeoutMs: 12000, fetchFn: (url, options) => sender.session.fetch(url, options) })]);
     signal.throwIfAborted();

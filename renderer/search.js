@@ -6,16 +6,17 @@ const wallpaperSearch = (() => {
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
   const stopWords = new Set(['and', 'the', 'in', 'by', 'of', 'on', 'for', 'with', 'from', 'a', 'an', 'to', 'unknown']);
   const animeSubject = /\b(anime|manga|waifu|chibi|vtuber|vocaloid|hatsune miku|miku hatsune|genshin impact)\b|动漫|動漫|动画|動畫|漫画|漫畫|二次元|アニメ|初音(?:未来|未來|ミク)/u;
-  const drawnSubject = /\b(illustrations?|fan art|fanart|digital art|paintings?|cartoon|drawings?)\b|插画|插畫|同人图|同人圖|手绘|手繪|イラスト/u;
-  const photoSubject = /\b(photograph(?:s|y|ic)?|photos?|live action|cosplay)\b|摄影|攝影|照片|写真|寫真|真人|実写/u;
+  const drawnSubject = /\b(illustrations?|fan ?art|concept art|game art|artworks?|digital (?:art|paintings?)|paintings?|cartoons?|drawings?|wlop)\b|厚涂|厚塗|板绘|板繪|数字绘画|數字繪畫|数码绘画|數碼繪畫|插画|插畫|同人图|同人圖|手绘|手繪|イラスト/u;
+  const renderSubject = /\b(cgi|3d(?:cg)?|cg|renders?|rendered|rendering|computer generated imagery)\b|虚拟渲染|虛擬渲染|三维渲染|三維渲染|ゲームcg/u;
+  const photoSubject = /\b(photograph(?:s|y|ic)?|photos?|live action|cosplayers?|cosplay|astrophotography|dslr|long exposure)\b|摄影|攝影|实拍|實拍|照片|写真|寫真|真人|実写/u;
   const realPerson = /\b(celebrit(?:y|ies)|actors?|actress(?:es)?|singers?|cosplayers?)\b|明星|艺人|藝人|演员|演員|歌手|模特|有名人/u;
-  const humanSubject = /\b(people|person|portraits?|women|woman|men|man|children|girls?|boys?|models?)\b|人物|人像|肖像|少女|少年|ポートレート/u;
-  const photoSources = new Set(['unsplash', 'pexels']);
+  const humanSubject = /\b(people|persons?|portraits?|females?|males?|women|woman|men|man|children|girls?|boys?|models?)\b|女性|男性|女孩|男孩|人物|人像|肖像|少女|少年|ポートレート/u;
+  const photoSources = new Set(['unsplash', 'pexels', 'bing', 'commons']);
   const genres = {
     landscape: /\b(landscapes?|scenery|mountains?|forests?|lakes?|oceans?|rivers?|beaches|waterfalls?|deserts?|sunsets?|sunrises?)\b|风景|風景|山脉|山脈|森林|树林|海洋|山水|瀑布|日落|日出|湖泊/u,
     animals: /\b(animals?|wildlife|cats?|kittens?|felines?|dogs?|pupp(?:y|ies)|shiba|birds?|owls?|eagles?|fox(?:es)?|wolves|wolf|dolphins?|whales?|lions?|tigers?|pandas?|bears?|deer|rabbits?|bunn(?:y|ies)|butterfl(?:y|ies))\b|动物|動物|野生动物|猛兽|海豚|鲸|猫|猫咪|小猫|狗|小狗|柴犬|鸟|鳥|狐狸|狼|虎|狮|熊猫|鹿|兔/u,
     architecture: /\b(architecture|cityscapes?|cities|city|buildings?|skyscrapers?|bridges?|castles?)\b|建筑|建築|城市|都市|楼宇|桥梁|天际线|街景/u,
-    space: /\b(astronomy|galax(?:y|ies)|nebulae?|planets?|stars?|milky way|outer space)\b|太空|宇宙|星系|星云|行星|星空|銀河/u,
+    space: /\b(astronomy|galax(?:y|ies)|nebulae?|planets?|stars?|milky way|space)\b|太空|宇宙|星系|星云|行星|星空|銀河/u,
     abstract: /\b(abstract|minimal(?:ism|ist)?|geometric|monochrome|gradients?|fractal)\b|抽象|极简|極簡|几何|幾何|渐变|漸變|ミニマル/u
   };
 
@@ -77,7 +78,11 @@ const wallpaperSearch = (() => {
     return intent.aliases.some(alias => hasName(evidence, alias));
   }
 
-  function genreScores(item, tags, themeText) {
+  const genreIds = Object.freeze(['all', 'people', 'landscape', 'animals', 'architecture', 'space', 'abstract']);
+  const normalizeGenre = genre => genre === 'characters' ? 'people' : genre;
+  const characterLabel = /\b(characters?|protagonists?|waifu|hatsune miku|miku hatsune)\b|角色|主人公|キャラクター|初音(?:未来|未來|ミク)/u;
+
+  function classify(item, tags, themeText) {
     const scores = new Map();
     const declared = new Set(item.genres || []);
     for (const [genre, pattern] of Object.entries(genres)) {
@@ -86,24 +91,29 @@ const wallpaperSearch = (() => {
       else if (pattern.test(themeText)) scores.set(genre, 1);
     }
     const curatedAnime = item.source === 'anime' || item.source === 'nekos' || declared.has('anime');
-    const photo = item.medium === 'photo' || photoSubject.test(themeText);
-    const cosplayPhoto = photo && !drawnSubject.test(themeText) &&
-      /\b(cosplay|cosplayer|live action)\b|真人版|真人翻拍|実写/u.test(themeText);
-    const gameArt = !photo && seriesNames.some(names => names.some(alias => hasName(themeText, alias.toLowerCase())));
-    if (curatedAnime || (!cosplayPhoto && (animeSubject.test(themeText) || gameArt))) {
-      scores.set('anime', curatedAnime ? 3 : tags.some(tag => animeSubject.test(tag)) ? 2 : 1);
-    } else if (!drawnSubject.test(themeText)) {
-      if (item.medium === 'photo' && declared.has('people')) scores.set('people', 3);
-      else if (realPerson.test(themeText) || cosplayPhoto) scores.set('people', 2);
-      else if ((photo || photoSources.has(item.source)) && humanSubject.test(themeText)) scores.set('people', 1);
-    }
-    const characterLabel = /\b(characters?|protagonists?|waifu|hatsune miku|miku hatsune)\b|角色|主人公|キャラクター|初音(?:未来|未來|ミク)/u;
-    if (declared.has('characters') || item.source === 'nekos') scores.set('characters', 3);
-    else if (!photo && (characterLabel.test(themeText) ||
-        ((scores.has('anime') || drawnSubject.test(themeText)) && humanSubject.test(themeText)))) {
-      scores.set('characters', 2);
-    }
-    return scores;
+    const medium = normalize(item.medium);
+    const photo = photoSources.has(item.source) || photoSubject.test(medium) || photoSubject.test(themeText);
+    // These describe physical subjects or photographic techniques.
+    const artText = themeText.replace(/\b(?:light painting|3d glasses)\b/g, '');
+    const liveAction = /\b(cosplay(?:ers?)?|live action)\b|真人版|実写/u.test(themeText);
+    const drawn = drawnSubject.test(artText) || drawnSubject.test(medium) || normalize(item.author) === 'wlop';
+    const rendered = renderSubject.test(artText) || renderSubject.test(medium);
+    const series = !photo && seriesNames.some(names => names.some(alias => hasName(themeText, normalize(alias))));
+    const livePhoto = liveAction && (photoSubject.test(medium) || photoSources.has(item.source) ||
+      /\b(photographs?|photography|photos?|photoshoot)\b|实拍|實拍|摄影|攝影|写真/u.test(themeText));
+    const illustrated = drawn || (!livePhoto && curatedAnime) ||
+      (!liveAction && (animeSubject.test(themeText) || animeSubject.test(medium) || series));
+    if (illustrated) scores.set('anime', curatedAnime ? 3 : 2);
+
+    if (declared.has('people') || declared.has('characters') || item.source === 'nekos') scores.set('people', 3);
+    else if (characterLabel.test(themeText) || realPerson.test(themeText) || humanSubject.test(themeText) ||
+        /\bcosplay\b/u.test(themeText)) scores.set('people', 2);
+
+    let style = 'unknown';
+    if (illustrated) style = 'illustration';
+    else if (rendered) style = 'render';
+    else if (photo) style = 'photo';
+    return { genres: scores, style };
   }
 
   function index(item) {
@@ -127,7 +137,7 @@ const wallpaperSearch = (() => {
     if (normalize(item.author) !== `${item.source} community`) add(item.author, 1);
     const themeText = normalize([item.title, ...tags, item.source === 'local' ? '' : item.description].join(' '));
     const entry = { text: normalize([item.title, item.author, item.description, item.source, item.sourceLabel, ...tags].join(' ')),
-      words, genres: genreScores(item, tags.map(normalize), themeText), date: String(item.date || '').replace(/\D/g, '') };
+      words, ...classify(item, tags.map(normalize), themeText), date: String(item.date || '').replace(/\D/g, '') };
     cache.set(item, entry);
     return entry;
   }
@@ -190,15 +200,21 @@ const wallpaperSearch = (() => {
       left.result.localeCompare(right.result)).slice(0, limit).map(entry => entry.result);
   }
 
-  const matchesGenre = (item, genre) => genre === 'all' || index(item).genres.has(genre);
+  const matchesGenre = (item, genre) => genre === 'all' || index(item).genres.has(normalizeGenre(genre));
   function compareGenre(left, right, genre, newestFirst) {
+    genre = normalizeGenre(genre);
     const leftEntry = index(left);
     const rightEntry = index(right);
     const priority = (rightEntry.genres.get(genre) || 0) - (leftEntry.genres.get(genre) || 0);
     return priority || (newestFirst ? rightEntry.date.localeCompare(leftEntry.date) : 0);
   }
-  function matchesAnimeStyle(item, animeOnly) {
-    return typeof animeOnly !== 'boolean' || matchesGenre(item, 'anime') === animeOnly;
+  function matchesAnimeStyle(item, animeOnly, genre = 'all') {
+    if (typeof animeOnly !== 'boolean') return true;
+    const { style, genres } = index(item);
+    if (animeOnly) return style === 'illustration';
+    if (style === 'photo') return true;
+    return style === 'unknown' && (genre === 'all' || genre === 'abstract') &&
+      genres.has('abstract') && !genres.has('people');
   }
   const compareDate = (left, right) => index(right).date.localeCompare(index(left).date);
   const comparePopularity = (left, right) => (right.stats?.favorites ?? -1) - (left.stats?.favorites ?? -1) ||
@@ -215,7 +231,7 @@ const wallpaperSearch = (() => {
     return 'sd';
   }
 
-  return { resolutionFloors, resolutionTier, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
+  return { resolutionFloors, resolutionTier, genreIds, normalizeGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;

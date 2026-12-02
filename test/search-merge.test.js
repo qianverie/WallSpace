@@ -18,14 +18,16 @@ test('the repaired state reader migrates the old anime genre and preserves new f
   assert.equal(store.state.settings.genre, 'all');
   assert.equal(store.state.settings.animeOnly, true);
   store.setSettings({ genre: 'characters', wallhavenPurity: '110' });
+  assert.equal(store.state.settings.genre, 'people');
+  fs.writeFileSync(file, JSON.stringify({ settings: { ...store.state.settings, genre: 'characters' } }));
   const saved = new Store(dir);
   assert.deepEqual(saved.state.settings, store.state.settings);
   assert.deepEqual(fs.readdirSync(dir), ['state.json']);
-  const corrupt = JSON.stringify({ settings: { ...saved.state.settings, wallhavenPurity: 'bad' } });
+  const corrupt = JSON.stringify({ settings: { ...saved.state.settings, genre: 'characters', wallhavenPurity: 'bad' } });
   fs.writeFileSync(file, corrupt);
   const repaired = new Store(dir);
   assert.equal(repaired.state.settings.wallhavenPurity, '100');
-  assert.equal(repaired.state.settings.genre, 'characters');
+  assert.equal(repaired.state.settings.genre, 'people');
   const backup = fs.readdirSync(dir).find(name => name.endsWith('.bak'));
   assert.equal(fs.readFileSync(path.join(dir, backup), 'utf8'), corrupt);
 });

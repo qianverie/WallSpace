@@ -1,5 +1,7 @@
 'use strict';
 
+const { genreIds } = require('../renderer/search');
+
 const record = value => value != null && typeof value === 'object' && !Array.isArray(value);
 const string = value => typeof value === 'string';
 const identifier = value => string(value) && Boolean(value.trim());
@@ -13,7 +15,7 @@ const choices = {
   sort: ['relevance', 'popular', 'newest'], tone: ['any', 'warm', 'cool', 'green', 'mono', 'neutral'],
   ratio: ['any', '16:9', '16:10', '4:3', '1:1', 'ultrawide', 'portrait'],
   resolution: ['any', 'sd', 'hd', 'fhd', 'qhd', 'uhd', 'unknown'],
-  genre: ['all', 'anime', 'characters', 'people', 'landscape', 'animals', 'architecture', 'space', 'abstract']
+  genre: [...genreIds, 'anime', 'characters'] // Legacy values are migrated after recovery.
 };
 
 function snapshot(value) {

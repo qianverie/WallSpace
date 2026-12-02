@@ -32,7 +32,7 @@ const I18N = {
     previewLoading: '正在载入预览…', searchTimeout: '搜索超时', searchCooldown: '图源限流',
     shortEdge: '短边 px', similar: '找相似壁纸', similarVisual: '配色与明暗布局相近', similarTags: '共同标签', similarLoading: '正在查找相似壁纸…', similarEmpty: '没有找到相似壁纸',
     scopeAll: '全部', scopeSaved: '收藏', scopeHistory: '历史',
-    animeOnHint: '只显示动漫', animeOffHint: '排除动漫', genreCharacters: '角色', genreAll: '全部题材', genreAnime: '动漫 / 二次元', genreLandscape: '风景', genrePeople: '真人 / 明星', genreAnimals: '动物',
+    animeOnHint: '已开启 · 显示动漫、二次元与插画', animeOffHint: '已关闭 · 真实摄影 / 实拍，排除动漫与 CG 插画', genreAll: '全部题材', genreAnime: '动漫 / 二次元', genreLandscape: '风景', genrePeople: '人物', genreAnimals: '动物',
     genreArchitecture: '城市建筑', genreSpace: '太空', genreAbstract: '抽象极简', genreLabel: '题材',
     toneAny: '全部', toneWarm: '暖', toneCool: '冷', toneGreen: '绿', toneMono: '单色', toneNeutral: '中性',
     ratioAny: '全部', searchPlaceholder: '搜索壁纸', recentSearches: '最近搜索',
@@ -126,7 +126,7 @@ const I18N = {
     previewLoading: 'Loading preview…', searchTimeout: 'Search timed out', searchCooldown: 'Source rate limit',
     shortEdge: 'Short edge · px', similar: 'Find similar wallpapers', similarVisual: 'Similar palette and light pattern', similarTags: 'Shared tags', similarLoading: 'Finding similar wallpapers…', similarEmpty: 'No similar wallpapers found',
     scopeAll: 'ALL', scopeSaved: 'SAVED', scopeHistory: 'HISTORY',
-    animeOnHint: 'Show anime only', animeOffHint: 'Exclude anime', genreCharacters: 'CHARACTERS', genreAll: 'ALL THEMES', genreAnime: 'ANIME', genreLandscape: 'LANDSCAPE', genrePeople: 'REAL PEOPLE', genreAnimals: 'ANIMALS',
+    animeOnHint: 'On · Anime, manga and illustration', animeOffHint: 'Off · Real photography, excluding anime, illustrations and CGI', genreAll: 'ALL THEMES', genreAnime: 'ANIME', genreLandscape: 'LANDSCAPE', genrePeople: 'PEOPLE', genreAnimals: 'ANIMALS',
     genreArchitecture: 'ARCHITECTURE', genreSpace: 'SPACE', genreAbstract: 'ABSTRACT', genreLabel: 'Themes',
     toneAny: 'ANY', toneWarm: 'WARM', toneCool: 'COOL', toneGreen: 'GREEN', toneMono: 'MONO', toneNeutral: 'NEUTRAL',
     ratioAny: 'ANY', searchPlaceholder: 'SEARCH THE COLLECTION', recentSearches: 'Recent searches',
@@ -220,7 +220,7 @@ const I18N = {
     previewLoading: 'プレビューを読み込み中…', searchTimeout: '検索タイムアウト', searchCooldown: '画像ソースのレート制限',
     shortEdge: '短辺 px', similar: '似た壁紙を探す', similarVisual: '配色・明暗の配置が近い', similarTags: '共通タグ', similarLoading: '似た壁紙を検索中…', similarEmpty: '似た壁紙が見つかりません',
     scopeAll: 'すべて', scopeSaved: 'お気に入り', scopeHistory: '履歴',
-    animeOnHint: 'アニメのみ表示', animeOffHint: 'アニメを除く', genreCharacters: 'キャラクター', genreAll: 'すべてのテーマ', genreAnime: 'アニメ', genreLandscape: '風景', genrePeople: '実写・有名人', genreAnimals: '動物',
+    animeOnHint: 'オン · アニメ・二次元・イラスト', animeOffHint: 'オフ · 写真・実写（アニメ・イラスト・CG を除く）', genreAll: 'すべてのテーマ', genreAnime: 'アニメ', genreLandscape: '風景', genrePeople: '人物', genreAnimals: '動物',
     genreArchitecture: '街・建築', genreSpace: '宇宙', genreAbstract: '抽象・ミニマル', genreLabel: 'テーマ',
     toneAny: 'すべて', toneWarm: '暖色', toneCool: '寒色', toneGreen: '緑', toneMono: 'モノクロ', toneNeutral: '中間色',
     ratioAny: 'すべて', searchPlaceholder: '壁紙を検索', recentSearches: '最近の検索',
@@ -312,8 +312,7 @@ const FRAMING_KEY_PREFIX = 'wallscape.framing:';
 const MIN_PREVIEW_ZOOM = 0.25;
 const MAX_PREVIEW_ZOOM = 5;
 const TONES = [['any', 'toneAny'], ['warm', 'toneWarm'], ['cool', 'toneCool'], ['green', 'toneGreen'], ['mono', 'toneMono'], ['neutral', 'toneNeutral']];
-const GENRES = [['all', 'genreAll'], ['characters', 'genreCharacters'], ['people', 'genrePeople'], ['landscape', 'genreLandscape'],
-  ['animals', 'genreAnimals'], ['architecture', 'genreArchitecture'], ['space', 'genreSpace'], ['abstract', 'genreAbstract']];
+const GENRES = wallpaperSearch.genreIds.map(id => [id, 'genre' + id[0].toUpperCase() + id.slice(1)]);
 const RATIOS = [['any', 'ratioAny'], ['16:9', '16:9'], ['16:10', '16:10'], ['4:3', '4:3'], ['1:1', '1:1'], ['ultrawide', 'ULTRA'], ['portrait', 'PORT']];
 /* Resolution buckets use the SHORT edge, so portrait artwork is judged fairly.
    Sources without real dimensions are never guessed - they only match ANY / —. */
@@ -448,7 +447,8 @@ async function boot() {
 
   S.scope = S.settings.scope || 'all';
   S.animeOnly = Boolean(S.settings.animeOnly);
-  S.genre = GENRES.some(([id]) => id === S.settings.genre) ? S.settings.genre : 'all';
+  const genre = wallpaperSearch.normalizeGenre(S.settings.genre);
+  S.genre = GENRES.some(([id]) => id === genre) ? genre : 'all';
   S.tone = S.settings.tone || 'any';
   S.ratio = S.settings.ratio || 'any';
   S.resolution = S.settings.resolution || 'any';
@@ -811,7 +811,7 @@ function buildFilters() {
         $('#grid').scrollTop = 0;
         buildFilters(); applyFilters(); render();
         toast(`${t(labelKey)} · ${pad(S.filtered.length)}`);
-        if (key === 'animeOnly' && S.aiResults && S.aiMode && $('#search').value.trim()) {
+        if ((key === 'animeOnly' || key === 'genre') && (S.aiResults || S.aiBusy) && S.aiMode && $('#search').value.trim()) {
           submitAiSearch();
           return;
         }
@@ -890,7 +890,7 @@ function aiStatus() {
   if (S.aiBusy) return 'aiSearching';
   if (S.aiMeta?.stopped) return 'aiStopped';
   const status = searchOutcome(S.aiMeta || {});
-  return status === 'searchEmpty' && wallpaperSearch.characterQuery(S.query, S.animeOnly ? 'anime' : S.genre)?.series
+  return status === 'searchEmpty' && S.animeOnly && wallpaperSearch.characterQuery(S.query, 'anime')?.series
     ? 'noCharacterMatch' : status;
 }
 
@@ -1024,7 +1024,7 @@ function wallhavenRatingAllowed(item) {
 
 function matchesFilters(item, defaultTone) {
   if (item.source === 'wallhaven' && !wallhavenRatingAllowed(item)) return false;
-  if (!wallpaperSearch.matchesAnimeStyle(item, S.animeOnly)) return false;
+  if (!wallpaperSearch.matchesAnimeStyle(item, S.animeOnly, S.genre)) return false;
   if (!wallpaperSearch.matchesGenre(item, S.genre)) return false;
   if (S.tone !== 'any' && (item.tone || defaultTone) !== S.tone) return false;
   if (S.ratio !== 'any') {
@@ -1040,7 +1040,7 @@ function scopedItems() {
   const browseItems = wallhavenBrowseFeeds.get(wallhavenBrowseKey(true))?.items;
   const loaded = !onlineItems.size ? browseItems : !browseItems?.size || browseItems === onlineItems
     ? onlineItems : new Map([...browseItems, ...onlineItems]);
-  const items = archive ? archive.map(item => item.genres?.includes(S.genre)
+  const items = archive ? archive.map(item => item.genres?.some(genre => wallpaperSearch.normalizeGenre(genre) === S.genre)
     ? item : indexedItems.get(item.id) || item)
     : loaded?.size
       ? S.items.map(item => loaded.get(item.id) || item).concat([...loaded.values()].filter(item => !indexedItems.has(item.id)))
@@ -1058,7 +1058,7 @@ function applyFilters() {
     return;
   }
   const words = wallpaperSearch.terms(S.query);
-  const intent = wallpaperSearch.characterQuery(S.query, S.animeOnly ? 'anime' : S.genre);
+  const intent = S.animeOnly && wallpaperSearch.characterQuery(S.query, 'anime');
   S.filtered = scopedItems().filter(item => intent ? wallpaperSearch.matchesCharacter(item, intent, customName(item)) :
     !words.length || (S.scope === 'all' && onlineItems.has(item.id)) ||
     wallpaperSearch.matches(wallpaperSearch.indexWithName(item, customName(item)), words));
@@ -2655,7 +2655,7 @@ function paintWallhavenMore() {
   else if (loadingMore || (page && !autoLoadPaused)) message = 'waitingForImages';
   if (onlineStatus) message = onlineStatus;
   if (S.aiResults) message = aiStatus() || 'searchEmpty';
-  if (message === 'searchEmpty' && wallpaperSearch.characterQuery(S.query, S.animeOnly ? 'anime' : S.genre)?.series) message = 'noCharacterMatch';
+  if (message === 'searchEmpty' && S.animeOnly && wallpaperSearch.characterQuery(S.query, 'anime')?.series) message = 'noCharacterMatch';
   empty.textContent = t(message);
 }
 

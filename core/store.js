@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { cleanState, salvage } = require('./state-recovery');
+const { normalizeGenre } = require('../renderer/search');
 
 const DEFAULTS = {
   favorites: [],
@@ -60,6 +61,7 @@ class Store {
       state.settings.genre = 'all';
       state.settings.animeOnly = true;
     }
+    state.settings.genre = normalizeGenre(state.settings.genre);
     return state;
   }
 
@@ -93,7 +95,9 @@ class Store {
   snapshot() { return structuredClone(this.state); }
 
   setSettings(patch) {
-    this.update({ settings: { ...this.state.settings, ...patch } });
+    const settings = { ...this.state.settings, ...patch };
+    settings.genre = normalizeGenre(settings.genre);
+    this.update({ settings });
     return this.state.settings;
   }
 

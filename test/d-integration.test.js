@@ -214,7 +214,7 @@ test('ordinary character search shares cancellation, deadlines and cooldowns wit
   });
   const first = api.searchSources('初音', 'characters', { animeOnly: true });
   await new Promise(setImmediate);
-  const next = api.searchSources('Hatsune Miku', 'characters', { animeOnly: true });
+  const next = api.searchSources('Hatsune Miku', 'people', { animeOnly: true });
   await new Promise(setImmediate);
   assert.equal((await first).canceled, true);
   assert.equal(signals[0].aborted, true);
@@ -278,7 +278,7 @@ for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pendin
     dialog.showModal = () => { dialog.open = true; };
     const painted = [];
     grid.appendChild = button => { painted.push(button.children[1].textContent); grid.append(button); };
-    const row = purity => ({ item: { id: 'wallhaven:' + purity, source: 'wallhaven', purity, title: purity }, shared: ['sky'] });
+    const row = purity => ({ item: { id: 'wallhaven:' + purity, source: 'wallhaven', purity, title: purity, medium: 'photo' }, shared: ['sky'] });
     h.open('seed');
     const first = h.run('openSimilar()');
     assert.equal(reads[0].allowed(row('nsfw').item), true);
@@ -407,6 +407,68 @@ test('home rows and pagination survive restart only for the matching Wallhaven k
     const bytes = fs.readFileSync(path.join(data, name), 'utf8');
     for (const key of [keyA, keyB]) assert.ok(!(name + bytes).includes(key));
   }
+});
+
+test('the renderer builds one localized people button and applies the style switch to saved items', () => {
+  for (const [language, label, artHint, photoHint] of [
+    ['zh', '人物', /插画/, /实拍/], ['en', 'PEOPLE', /illustration/, /photography/], ['ja', '人物', /イラスト/, /実写/]
+  ]) {
+    for (const animeOnly of [true, false]) {
+      const h = harness();
+      h.state.genre = 'people';
+      h.state.scope = 'saved';
+      h.state.animeOnly = animeOnly;
+      h.state.favorites = [
+        { id: 'art', title: 'WLOP woman', genres: ['characters'] },
+        { id: 'photo', title: 'Woman portrait photograph' },
+        { id: 'scene', title: 'Mountain landscape photograph' },
+        { id: 'render', title: 'CGI game character' }
+      ];
+      h.run('lang = ' + JSON.stringify(language) + '; buildFilters(); applyFilters()');
+      const buttons = h.$('#genre-block').children;
+      assert.equal(buttons.length, 7);
+      assert.equal(buttons[1].textContent, label);
+      assert.equal(buttons[1].getAttribute('aria-pressed'), 'true');
+      const toggle = h.$('#anime-block').children[0];
+      assert.equal(toggle.getAttribute('aria-checked'), String(animeOnly));
+      assert.match(toggle.title, animeOnly ? artHint : photoHint);
+      assert.deepEqual(Array.from(h.state.filtered, item => item.id), [animeOnly ? 'art' : 'photo']);
+    }
+  }
+});
+
+test('old character requests share the people page only in the same style; filtered cursors stay off disk', async t => {
+  const dir = tempDir(t), data = path.join(dir, 'data');
+  const calls = [];
+  const request = async url => {
+    const q = new URL(url).searchParams, mask = q.get('categories'), page = Number(q.get('page'));
+    calls.push([mask, page]);
+    const kind = { '010': 'anime', '001': 'people', '101': 'general' }[mask];
+    const result = wallhavenResponse(kind, page, kind === 'general' ? 8 : 3);
+    result.data[0].category = kind;
+    return result;
+  };
+  const api = wallhavenApp(dir, request);
+  const ready = nextBootstrap(api);
+  api.startSources(true);
+  checkHome(await ready, ['general1', 'general2', 'general3'], 4);
+  const page = (genre, animeOnly, number = 1) => api.wallhavenMore('', number, genre, { animeOnly });
+  for (const animeOnly of [true, false]) {
+    const kind = animeOnly ? 'anime' : 'people';
+    for (const genre of ['characters', 'people']) {
+      const result = await page(genre, animeOnly);
+      assert.deepEqual(result.items.map(i => i.id), ['wallhaven:' + kind + '1']);
+      assert.equal(result.nextPage, 2);
+    }
+    assert.equal((await page('characters', animeOnly, 2)).items[0].id, 'wallhaven:' + kind + '2');
+  }
+  assert.deepEqual(calls.slice(3), [['010', 1], ['010', 2], ['001', 1], ['001', 2]]);
+  checkHome(await wallhavenApp(dir, null).bootstrap(), ['general1', 'general2', 'general3'], 4);
+  const index = fs.readdirSync(data).find(name => name.startsWith('wallhaven-index-'));
+  const file = path.join(data, index);
+  const cached = JSON.parse(fs.readFileSync(file));
+  fs.writeFileSync(file, JSON.stringify({ ...cached, version: 5, nextPage: 99 }));
+  checkHome(await wallhavenApp(dir, null).bootstrap(), [], null);
 });
 
 test('an obsolete home load finishing last cannot write a Wallhaven index even after switching back', async t => {
@@ -895,7 +957,7 @@ test('search views show real provider deadline and degraded AI receipts through 
   const dir = tempDir(t);
   const store = new Store(path.join(dir, 'data'));
   store.setCredentials({ aiApiKey: 'fixture' });
-  const ready = { id: 'ready', title: 'cat', source: 'local', fullUrl: 'https://fixture.invalid/cat' };
+  const ready = { id: 'ready', title: 'cat', source: 'local', medium: 'photo', fullUrl: 'https://fixture.invalid/cat' };
   const slow = () => new Promise(() => {});
   let finishOld, oldSignal;
   const sources = [{ id: 'ready', search: (_credentials, term, _genre, { signal }) => {
@@ -914,7 +976,7 @@ test('search views show real provider deadline and degraded AI receipts through 
       const host = new URL(url).hostname;
       if (host === 'www.bing.com') return slow();
       if (host === 'api.openai.com') throw new Error('offline planner');
-      const data = host === 'image.baidu.com' ? { data: [{ replaceUrl: [{ ObjURL: ready.fullUrl }], width: 1920, height: 1080 }] } : {};
+      const data = host === 'image.baidu.com' ? { data: [{ fromPageTitleEnc: 'Cat photograph', replaceUrl: [{ ObjURL: ready.fullUrl }], width: 1920, height: 1080 }] } : {};
       return new Response(JSON.stringify(data));
     }
   });
