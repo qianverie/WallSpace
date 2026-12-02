@@ -258,8 +258,21 @@ function translateZhToEn(raw) {
   return [...new Set(translated.join(' ').split(/\s+/).filter(Boolean))].join(' ');
 }
 
+// Strip conflicting media before adding genre and resolution hints. The same
+// check at dispatch covers planner expansions and timeout fallbacks.
+function searchQuery(value, animeOnly) {
+  const text = String(value ?? '').trim();
+  if (!text || animeOnly !== false) return text;
+  const cleaned = text.normalize('NFKC')
+    .replace(/(?<![a-z0-9])(?:character[\s_-]+)?(?:digital[\s_-]+(?:art(?:works?)?|paintings?|illustrations?)|(?:game|concept|fan)[\s_-]*art|3d[\s_-]+(?:render(?:ing|ed)?s?|models?|art)|computer[\s_-]+generated[\s_-]+imagery|illustrations?|paintings?|artworks?|drawings?|cartoons?|wlop|cgi|3d(?:cg)?|cg|render(?:ing|ed)?s?|anime|manga|waifu|chibi)(?![a-z0-9])/gi, ' ')
+    .replace(/(?:游戏|遊戲|角色)?(?:插[画畫]|原[画畫])|(?:数字|數字|数码|數碼)(?:艺术|藝術|[绘繪][画畫])|[动動]漫|[动動][画畫]|漫[画畫]|二次元|厚[涂塗]|手[绘繪]|板[绘繪]|(?:三[维維]|虚拟|虛擬)?渲染|アニメ|イラスト|レンダリング/gu, ' ')
+    .replace(/[_-]*\s+[_-]*/g, ' ').trim();
+  if (!/[\p{L}\p{N}]/u.test(cleaned.replace(/\b(?:wallpapers?|4k|hd|uhd|characters?)\b|高清|壁[纸紙]|角色/gi, ''))) return '';
+  return cleaned;
+}
+
 function fallbackPlan(prompt, context = {}) {
-  const clean = String(prompt || '').trim();
+  const clean = searchQuery(prompt, context.animeOnly);
   const ratio = context.ratio && context.ratio !== 'any' ? context.ratio : 'any';
   const genre = normalizeGenre(context.genre || 'all');
   const anime = context.animeOnly === true || (context.animeOnly == null && genre === 'anime');
@@ -277,8 +290,8 @@ function fallbackPlan(prompt, context = {}) {
 
   return {
     summary: clean,
-    webQueries: [...new Set(webQueries)].slice(0, 2),
-    zhQueries: zhQueries.slice(0, 2),
+    webQueries: clean ? [...new Set(webQueries)].slice(0, 2) : [],
+    zhQueries: clean ? zhQueries.slice(0, 2) : [],
     wallhavenQueries,
     tags: [...new Set([...(enBase ? enBase.toLowerCase().split(/\s+/) : []), ...clean.split(/[\s,，、/]+/)])].filter(Boolean).slice(0, 6),
     genre,
@@ -289,9 +302,10 @@ function fallbackPlan(prompt, context = {}) {
 
 async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
   context = { ...context, genre: normalizeGenre(context.genre || 'all') };
+  const fb = fallbackPlan(prompt, context);
   const hasKey = Boolean(String(credentials?.aiApiKey || '').trim());
-  if (!hasKey) {
-    return { plan: fallbackPlan(prompt, context), aiUsed: false, aiError: null };
+  if (!hasKey || !fb.summary) {
+    return { plan: fb, aiUsed: false, aiError: null };
   }
   const screenRatio = context.displayRatio || '16:9';
   const systemPrompt = [
@@ -309,7 +323,7 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     '- ratio: one of ["any","16:9","16:10","4:3","1:1","ultrawide","portrait"] (use "any" unless the user explicitly specifies an orientation/ratio)'
   ].join('\n');
 
-  const userPrompt = `User query: ${prompt}\nSelected subject: ${context.genre}\nMedium: ${context.animeOnly ? 'anime / game illustration' : 'real photography; use photographic queries and exclude illustration and CGI'}\nCurrent screen ratio: ${screenRatio}\nActive ratio filter: ${context.ratio || 'any'}`;
+  const userPrompt = `User query: ${fb.summary}\nSelected subject: ${context.genre}\nMedium: ${context.animeOnly ? 'anime / game illustration' : 'real photography; use photographic queries and exclude illustration and CGI'}\nCurrent screen ratio: ${screenRatio}\nActive ratio filter: ${context.ratio || 'any'}`;
   try {
     const res = await callLLM({ credentials, systemPrompt, userPrompt, maxTokens: 380, jsonMode: true, fetchFn });
     const parsed = extractJsonObject(res.text);
@@ -317,14 +331,13 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     // them to an image engine; the result's own metadata is checked separately.
     const queries = values => (Array.isArray(values) ? values : [])
       .map(q => String(q || '').trim())
-      .filter(q => q && (context.animeOnly !== false || matchesAnimeStyle({ title: q, medium: 'photo' }, false)))
+      .filter(q => q && searchQuery(q, context.animeOnly) === q)
       .slice(0, 2);
     const webQueries = queries(parsed.webQueries);
     const zhQueries = queries(parsed.zhQueries);
     const wallhavenQueries = queries(parsed.wallhavenQueries);
     const validTones = ['any', 'warm', 'cool', 'green', 'mono', 'neutral'];
     const validRatios = ['any', '16:9', '16:10', '4:3', '1:1', 'ultrawide', 'portrait'];
-    const fb = fallbackPlan(prompt, context);
     const character = normalize(parsed.character), series = normalize(parsed.series);
     const original = normalize(prompt);
     const plan = {
@@ -344,7 +357,7 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     return { plan, aiUsed: true, aiError: null, model: res.model, provider: res.provider };
   } catch (error) {
     return {
-      plan: fallbackPlan(prompt, context),
+      plan: fb,
       aiUsed: false,
       aiError: String(error.message || error),
       planningIssue: { code: error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'FAILED', retryAt: error.retryAt }
@@ -811,15 +824,16 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   const { plan } = planned;
   const intent = context.animeOnly === false ? null : characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre) || plan.characterIntent;
   const preciseQuery = intent && [intent.name, intent.series].filter(Boolean).map(word => '"' + word + '"').join(' ') + ' 壁纸';
-  const literal = normalize(cleanPrompt.replace(/(?:高清)?壁[纸紙]$/u, ''));
+  const literal = normalize(searchQuery(cleanPrompt, context.animeOnly).replace(/(?:高清)?壁[纸紙]$/u, ''));
   const requireLiteral = !intent && !planned.aiUsed && hasCjk(literal) &&
     /^[\p{L}\p{M}]{2,16}$/u.test(literal) && translateZhToEn(literal) === literal;
-  const primaryWebQuery = preciseQuery || plan.webQueries[0] || `${cleanPrompt} wallpaper 4k`;
-  const secondaryWebQuery = intent ? '' : plan.webQueries[1] || '';
-  const zhQuery = (intent?.chineseName && intent.chineseName + ' 壁纸') || preciseQuery || (plan.zhQueries && plan.zhQueries[0]) || `${cleanPrompt} 4K壁纸`;
-  const zhQuery2 = intent ? '' : (plan.zhQueries && plan.zhQueries[1]) || '';
-  const whQuery = (intent?.wallhavenTag && intent.name) || (plan.wallhavenQueries && plan.wallhavenQueries[0]) || '';
-  const whQuery2 = (plan.wallhavenQueries && plan.wallhavenQueries[1]) || '';
+  // Every outbound channel draws from these validated lists, including
+  // fallback plans produced when the planner misses its deadline.
+  const outbound = values => [...new Set(values.map(q => searchQuery(q, context.animeOnly)).filter(Boolean))];
+  const [primaryWebQuery, secondaryWebQuery] = outbound(preciseQuery ? [preciseQuery] : plan.webQueries);
+  const [zhQuery, zhQuery2] = outbound(intent?.chineseName ? [intent.chineseName + ' 壁纸']
+    : preciseQuery ? [preciseQuery] : plan.zhQueries);
+  const [whQuery, whQuery2] = outbound(intent?.wallhavenTag ? [intent.name] : plan.wallhavenQueries);
   const enReady = Boolean(whQuery && !hasCjk(whQuery));
   const activeGenre = plan.genre;
   const targetRatio = plan.ratio !== 'any' ? plan.ratio : 'any';
@@ -848,17 +862,17 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     if (series) addTask('Wallhaven', () => taggedSearch({ name: intent.name }, series));
   }
 
-  if (credentials.serperKey) {
+  if (primaryWebQuery && credentials.serperKey) {
     addTask('Google', () => searchSerper(primaryWebQuery, credentials.serperKey, targetRatio, fetchFn));
   }
-  if (credentials.braveKey) {
+  if (primaryWebQuery && credentials.braveKey) {
     addTask('Brave', () => searchBrave(primaryWebQuery, credentials.braveKey, targetRatio, fetchFn));
   }
-  addTask('百度', () => searchBaiduWeb(zhQuery, targetRatio, fetchFn));
-  if (zhQuery2 && zhQuery2 !== zhQuery) {
+  if (zhQuery) addTask('百度', () => searchBaiduWeb(zhQuery, targetRatio, fetchFn));
+  if (zhQuery2) {
     addTask('百度', () => searchBaiduWeb(zhQuery2, targetRatio, fetchFn));
   }
-  addTask('Bing', () => searchBingWeb(primaryWebQuery, targetRatio, fetchFn));
+  if (primaryWebQuery) addTask('Bing', () => searchBingWeb(primaryWebQuery, targetRatio, fetchFn));
   if (secondaryWebQuery && secondaryWebQuery.toLowerCase() !== primaryWebQuery.toLowerCase()) {
     addTask('Bing', () => searchBingWeb(secondaryWebQuery, targetRatio, fetchFn));
   }

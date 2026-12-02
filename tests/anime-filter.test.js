@@ -69,7 +69,8 @@ test('Wallhaven enforces both axes on the wire, on received rows and on later pa
   t.mock.method(client, 'json', async url => {
     requested = new URL(url).searchParams;
     const rows = ['anime', 'general', 'people', 'cgi'].map(id => ({
-      id, category: id === 'cgi' ? 'people' : id, tags: id === 'cgi' ? [{ name: '3d render' }] : [],
+      id, category: id === 'cgi' ? 'people' : id,
+      tags: { cgi: ['3d render'], people: ['anime', 'portrait photography'], general: ['geometric texture'] }[id] || [],
       purity: 'sfw', dimension_x: 1920, dimension_y: 1080,
       path: 'https://w.wallhaven.cc/full/demo.jpg', thumbs: { small: 'https://th.wallhaven.cc/demo.jpg' }
     }));
@@ -86,7 +87,9 @@ test('Wallhaven enforces both axes on the wire, on received rows and on later pa
         assert.equal(requested.get('page'), String(page));
         assert.ok(q.includes('night'));
         if (genre !== 'all') assert.ok(q.includes('+' + (people ? animeOnly ? 'character' : 'photography' : genre)));
-        for (const word of ['-anime', '-illustration', '-digital_art', '-cgi', '-3d', '-render', '-artwork']) {
+        assert.equal(q.includes('-anime'), !animeOnly && !people);
+        assert.equal(q.includes('-manga'), !animeOnly && !people);
+        for (const word of ['-illustration', '-digital_art', '-cgi', '-3d', '-render', '-artwork']) {
           assert.equal(q.includes(word), !animeOnly, word);
         }
         assert.deepEqual(result.items.map(item => item.id.split(':')[1]), animeOnly ? ['anime']
@@ -103,4 +106,29 @@ test('Wallhaven enforces both axes on the wire, on received rows and on later pa
   assert.equal(requested.get('categories'), '010');
   assert.equal(requested.get('q'), 'id:3');
   assert.ok(matchesGenre(miku.items[0], 'people'));
+});
+
+test('anime subjects on photographs stay in people photography while explicit media still win', () => {
+  for (const item of [
+    ...['unsplash', 'pexels', 'bing'].map(source => ({ source, title: 'Woman wearing an anime T-shirt' })),
+    { title: 'Anime convention portrait photograph' }, { title: 'Anime convention portrait', tags: ['anime'] }
+  ]) {
+    assert.ok(matchesGenre(item, 'people'));
+    assert.ok(matchesAnimeStyle(item, false, 'people'));
+    assert.ok(!matchesAnimeStyle(item, true, 'people'));
+    for (const medium of ['digital art', 'illustration', 'CGI', '3D render']) {
+      assert.ok(!matchesAnimeStyle({ ...item, medium }, false, 'people'));
+    }
+  }
+});
+
+test('abstract browsing requires subject evidence even on old rows with a query-derived genre', () => {
+  const general = { id: 'wallhaven:abstract', title: 'Wallhaven · abstract', source: 'wallhaven',
+    tags: ['general'], genres: ['abstract'] };
+  assert.ok(!matchesAnimeStyle(general, false, 'abstract'));
+  assert.ok(!matchesAnimeStyle({ ...general, medium: 'photo' }, false, 'abstract'));
+  for (const text of ['geometric pattern', 'light and shadow', 'minimalist texture', '极简纹理']) {
+    assert.ok(matchesAnimeStyle({ ...general, description: text }, false, 'abstract'));
+  }
+  assert.ok(!matchesAnimeStyle({ ...general, description: 'geometric anime girl illustration' }, false, 'abstract'));
 });

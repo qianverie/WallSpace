@@ -343,15 +343,19 @@ test('changing a Wallhaven key fences an old first-page cache fill even with the
   assert.equal(reads.length, 2);
 });
 
-function wallhavenApp(dir, json) {
+function isolatedProviders(json) {
   const filename = fromMain.resolve('./core/providers');
   const fromProvider = createRequire(filename);
   const module = { exports: {} };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
     id => id === './fetch' ? { ...fromProvider(id), json } : fromProvider(id), module);
+  return module.exports;
+}
+
+function wallhavenApp(dir, json) {
   return openApp(dir, fakeDesktop(screens('left', 'primary')), null, { modules: {
     './core/fetch': require('../core/fetch'),
-    './core/providers': { ...module.exports, wallhavenGenres: [] } // Skip background genre warmup.
+    './core/providers': { ...isolatedProviders(json), wallhavenGenres: [] } // Skip background genre warmup.
   } });
 }
 
@@ -407,6 +411,116 @@ test('home rows and pagination survive restart only for the matching Wallhaven k
     const bytes = fs.readFileSync(path.join(data, name), 'utf8');
     for (const key of [keyA, keyB]) assert.ok(!(name + bytes).includes(key));
   }
+});
+
+test('imported files and legacy saved snapshots reach the default grid without invented photo metadata', t => {
+  const dir = tempDir(t), local = path.join(dir, 'illustration-folder');
+  fs.mkdirSync(local);
+  const filenames = ['IMG_1234.jpg', 'Mountain.jpg', 'Anime girl.png', 'digital_art.jpg', 'CGI render.jpg'];
+  for (const name of filenames) fs.writeFileSync(path.join(local, name), png);
+  const { items } = require('../core/providers').loadCached(dir, {}, [local]);
+  const h = harness();
+  h.state.items = items;
+  h.run('indexCatalog(); renderSearch()');
+  const visibleFiles = () => Array.from(h.state.filtered, i => path.basename(i.localPath)).sort();
+  assert.deepEqual(visibleFiles(), ['IMG_1234.jpg', 'Mountain.jpg']);
+  assert.ok(h.state.filtered.every(i => !i.medium));
+  h.state.animeOnly = true;
+  h.run('renderSearch()');
+  assert.deepEqual(visibleFiles(), ['Anime girl.png', 'digital_art.jpg']);
+
+  const favorites = [{ id: 'old', title: 'Summer', source: 'wallhaven', tags: ['general'] },
+    { id: 'art', title: 'Winter', tags: ['digital art'] }, { id: 'cgi', title: 'CGI portrait' }];
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ favorites }));
+  h.run('setFavorites')(new Store(dir).state.favorites);
+  h.state.scope = 'saved';
+  for (const animeOnly of [false, true]) {
+    h.state.animeOnly = animeOnly;
+    h.run('renderSearch()');
+    assert.deepEqual(Array.from(h.state.filtered, i => i.id), [animeOnly ? 'art' : 'old']);
+  }
+  h.state.animeOnly = false;
+  h.state.scope = 'all';
+  h.state.items = [{ id: 'unverified', source: 'aiweb', title: 'Summer' }];
+  h.run('indexCatalog(); renderSearch()');
+  assert.equal(h.state.filtered.length, 0);
+});
+
+test('a tagless abstract page admits only verified General details and preserves its next page', async () => {
+  const detailReads = [];
+  const ids = ['empty', 'geometry', 'reclassified', 'beyondlimit'];
+  const providers = isolatedProviders(async url => {
+    const { pathname } = new URL(url);
+    if (pathname.includes('/w/')) {
+      const id = pathname.split('/').pop();
+      detailReads.push(id);
+      return { data: { id, category: id === 'reclassified' ? 'anime' : 'general', purity: 'sfw',
+        tags: id === 'empty' ? [] : [{ name: 'geometric light and shadow' }] } };
+    }
+    const row = wallhavenResponse('base', 1, 3).data[0];
+    return { data: ids.map(id => ({ ...row, id })), meta: { total: 12, last_page: 3 } };
+  });
+  const page = () => providers.wallhavenPage({ genre: 'abstract', animeOnly: false });
+  for (let i = 0; i < 2; i++) {
+    const result = await page();
+    assert.deepEqual(result.items.map(item => item.id), ['wallhaven:geometry']);
+    assert.equal(result.nextPage, 2);
+  }
+  assert.deepEqual(detailReads, ids.slice(0, 3));
+});
+
+for (const planning of ['no key', 'rejected request', 'timeout', 'off-style model queries']) {
+  test('photo search sends clean terms to every image endpoint after ' + planning, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const requests = [];
+    function capture(url, options = {}) {
+      const { hostname, searchParams } = new URL(url);
+      const query = options.body ? JSON.parse(options.body).q :
+        ['q', 'word', 'gsrsearch', 'query'].map(key => searchParams.get(key)).find(Boolean);
+      requests.push({ hostname, query });
+      return hostname === 'wallhaven.cc' ? { data: [], meta: {} } : {};
+    }
+    const proposed = { webQueries: ['Alice character illustration'], zhQueries: ['Alice 厚涂'],
+      wallhavenQueries: ['Alice digital_art', 'Alice CGI'] };
+    let plannerCalls = 0;
+    const pending = require('../core/ai-search').search({
+      prompt: 'Alice character illustration digital_art CGI 厚涂', context: { genre: 'people', animeOnly: false },
+      credentials: { aiApiKey: planning === 'no key' ? '' : 'fixture', serperKey: 'fixture', braveKey: 'fixture',
+        pexels: 'fixture', unsplash: 'fixture' }, providers: isolatedProviders(capture), timeoutMs: 200,
+      fetchFn: async (url, options) => {
+        if (new URL(url).hostname !== 'api.openai.com') return Response.json(capture(url, options));
+        plannerCalls++;
+        if (planning === 'timeout') return new Promise(() => {});
+        if (planning === 'rejected request') return new Response('refused', { status: 403 });
+        return Response.json({ choices: [{ message: { content: JSON.stringify(proposed) } }] });
+      }
+    });
+    await new Promise(setImmediate);
+    if (planning === 'timeout') t.mock.timers.tick(100);
+    const result = await pending;
+    assert.equal(plannerCalls, planning === 'no key' ? 0 : 1);
+    assert.equal(result.planningDegraded, planning === 'timeout' || planning === 'rejected request');
+    if (planning === 'timeout') assert.equal(result.planningIssue.code, 'TIMEOUT');
+    assert.deepEqual(new Set(requests.map(r => r.hostname)), new Set(['www.bing.com', 'image.baidu.com',
+      'google.serper.dev', 'api.search.brave.com', 'api.openverse.org', 'commons.wikimedia.org',
+      'wallhaven.cc', 'api.unsplash.com', 'api.pexels.com']));
+    for (const { hostname, query } of requests) {
+      assert.match(query, /Alice/, hostname);
+      const positive = hostname === 'wallhaven.cc' ? query.split(' ').filter(q => !q.startsWith('-')).join(' ') : query;
+      assert.doesNotMatch(positive, /character|illustration|digital[_ ]art|cgi|厚涂/i, hostname);
+    }
+  });
+}
+
+test('a media-only photo query sends no planner or image requests', async () => {
+  const requests = [];
+  const result = await require('../core/ai-search').search({ prompt: 'character illustration DIGITAL_ART / 厚涂 CGI 4K壁纸',
+    context: { genre: 'people', animeOnly: false }, credentials: { aiApiKey: 'fixture', serperKey: 'fixture' },
+    providers: isolatedProviders(url => { requests.push(url); return {}; }),
+    fetchFn: async url => { requests.push(url); return Response.json({}); } });
+  assert.deepEqual(requests, []);
+  assert.equal(result.status, 'empty');
+  assert.equal(result.total, 0);
 });
 
 test('the renderer builds one localized people button and applies the style switch to saved items', () => {

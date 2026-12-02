@@ -1022,9 +1022,9 @@ function wallhavenRatingAllowed(item) {
   return (S.settings.wallhavenPurity || '100')[rating] === '1' && (item.purity !== 'nsfw' || S.credentials.wallhaven);
 }
 
-function matchesFilters(item, defaultTone) {
+function matchesFilters(item, defaultTone, saved = false) {
   if (item.source === 'wallhaven' && !wallhavenRatingAllowed(item)) return false;
-  if (!wallpaperSearch.matchesAnimeStyle(item, S.animeOnly, S.genre)) return false;
+  if (!wallpaperSearch.matchesAnimeStyle(item, S.animeOnly, S.genre, saved)) return false;
   if (!wallpaperSearch.matchesGenre(item, S.genre)) return false;
   if (S.tone !== 'any' && (item.tone || defaultTone) !== S.tone) return false;
   if (S.ratio !== 'any') {
@@ -1040,14 +1040,17 @@ function scopedItems() {
   const browseItems = wallhavenBrowseFeeds.get(wallhavenBrowseKey(true))?.items;
   const loaded = !onlineItems.size ? browseItems : !browseItems?.size || browseItems === onlineItems
     ? onlineItems : new Map([...browseItems, ...onlineItems]);
-  const items = archive ? archive.map(item => item.genres?.some(genre => wallpaperSearch.normalizeGenre(genre) === S.genre)
-    ? item : indexedItems.get(item.id) || item)
+  const items = archive ? archive.map(item => {
+    const current = indexedItems.get(item.id);
+    if (!current || item.genres?.some(genre => wallpaperSearch.normalizeGenre(genre) === S.genre)) return item;
+    return wallpaperSearch.index(current).style === 'unknown' ? item : current;
+  })
     : loaded?.size
       ? S.items.map(item => loaded.get(item.id) || item).concat([...loaded.values()].filter(item => !indexedItems.has(item.id)))
       : S.items;
   const named = !archive && S.query.trim() ? S.favorites.filter(item => item.customName &&
     !indexedItems.has(item.id) && !loaded?.has(item.id)) : [];
-  return items.concat(named).filter(item => matchesFilters(item, 'neutral'));
+  return items.concat(named).filter(item => matchesFilters(item, 'neutral', S.scope === 'saved' || favoriteById.get(item.id) === item));
 }
 
 function applyFilters() {

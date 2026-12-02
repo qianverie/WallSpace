@@ -8,7 +8,9 @@ const wallpaperSearch = (() => {
   const animeSubject = /\b(anime|manga|waifu|chibi|vtuber|vocaloid|hatsune miku|miku hatsune|genshin impact)\b|动漫|動漫|动画|動畫|漫画|漫畫|二次元|アニメ|初音(?:未来|未來|ミク)/u;
   const drawnSubject = /\b(illustrations?|fan ?art|concept art|game art|artworks?|digital (?:art|paintings?)|paintings?|cartoons?|drawings?|wlop)\b|厚涂|厚塗|板绘|板繪|数字绘画|數字繪畫|数码绘画|數碼繪畫|插画|插畫|同人图|同人圖|手绘|手繪|イラスト/u;
   const renderSubject = /\b(cgi|3d(?:cg)?|cg|renders?|rendered|rendering|computer generated imagery)\b|虚拟渲染|虛擬渲染|三维渲染|三維渲染|ゲームcg/u;
-  const photoSubject = /\b(photograph(?:s|y|ic)?|photos?|live action|cosplayers?|cosplay|astrophotography|dslr|long exposure)\b|摄影|攝影|实拍|實拍|照片|写真|寫真|真人|実写/u;
+  const photoSubject = /\b(photograph(?:s|y|ic)?|photos?|photoshoots?|live action|cosplayers?|cosplay|astrophotography|dslr|long exposure)\b|摄影|攝影|实拍|實拍|照片|写真|寫真|真人|実写/u;
+  const portrait = /\bportraits?\b|人像|肖像|ポートレート/u;
+  const animeMedium = /\b(?:anime|manga) (?:style|styled|art)\b|アニメ風|动漫画风|動漫畫風/u;
   const realPerson = /\b(celebrit(?:y|ies)|actors?|actress(?:es)?|singers?|cosplayers?)\b|明星|艺人|藝人|演员|演員|歌手|模特|有名人/u;
   const humanSubject = /\b(people|persons?|portraits?|females?|males?|women|woman|men|man|children|girls?|boys?|models?)\b|女性|男性|女孩|男孩|人物|人像|肖像|少女|少年|ポートレート/u;
   const photoSources = new Set(['unsplash', 'pexels', 'bing', 'commons']);
@@ -17,7 +19,7 @@ const wallpaperSearch = (() => {
     animals: /\b(animals?|wildlife|cats?|kittens?|felines?|dogs?|pupp(?:y|ies)|shiba|birds?|owls?|eagles?|fox(?:es)?|wolves|wolf|dolphins?|whales?|lions?|tigers?|pandas?|bears?|deer|rabbits?|bunn(?:y|ies)|butterfl(?:y|ies))\b|动物|動物|野生动物|猛兽|海豚|鲸|猫|猫咪|小猫|狗|小狗|柴犬|鸟|鳥|狐狸|狼|虎|狮|熊猫|鹿|兔/u,
     architecture: /\b(architecture|cityscapes?|cities|city|buildings?|skyscrapers?|bridges?|castles?)\b|建筑|建築|城市|都市|楼宇|桥梁|天际线|街景/u,
     space: /\b(astronomy|galax(?:y|ies)|nebulae?|planets?|stars?|milky way|space)\b|太空|宇宙|星系|星云|行星|星空|銀河/u,
-    abstract: /\b(abstract|minimal(?:ism|ist)?|geometric|monochrome|gradients?|fractal)\b|抽象|极简|極簡|几何|幾何|渐变|漸變|ミニマル/u
+    abstract: /\b(abstract|minimal(?:ism|ist)?|geometr(?:ic|ical|y)|monochrome|gradients?|fractals?|textures?|light and shadow)\b|抽象|极简|極簡|几何|幾何|渐变|漸變|纹理|紋理|光影|ミニマル/u
   };
 
   const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase()
@@ -92,17 +94,20 @@ const wallpaperSearch = (() => {
     }
     const curatedAnime = item.source === 'anime' || item.source === 'nekos' || declared.has('anime');
     const medium = normalize(item.medium);
-    const photo = photoSources.has(item.source) || photoSubject.test(medium) || photoSubject.test(themeText);
+    const photoContext = photoSources.has(item.source) || photoSubject.test(themeText);
+    const photo = photoContext || photoSubject.test(medium) || portrait.test(themeText);
     // These describe physical subjects or photographic techniques.
     const artText = themeText.replace(/\b(?:light painting|3d glasses)\b/g, '');
-    const liveAction = /\b(cosplay(?:ers?)?|live action)\b|真人版|実写/u.test(themeText);
     const drawn = drawnSubject.test(artText) || drawnSubject.test(medium) || normalize(item.author) === 'wlop';
     const rendered = renderSubject.test(artText) || renderSubject.test(medium);
+    // A standalone style tag carries more weight than an anime mention in a title.
+    // A photograph of a convention or cosplay can legitimately have both.
+    const styleTag = tags.some(tag => tag === 'anime' || tag === 'manga');
+    const taggedStyle = styleTag && !(photo && animeSubject.test(normalize(item.title)));
+    const explicitAnime = animeMedium.test(themeText) || animeSubject.test(medium) ||
+      ((curatedAnime || taggedStyle) && !photoContext);
     const series = !photo && seriesNames.some(names => names.some(alias => hasName(themeText, normalize(alias))));
-    const livePhoto = liveAction && (photoSubject.test(medium) || photoSources.has(item.source) ||
-      /\b(photographs?|photography|photos?|photoshoot)\b|实拍|實拍|摄影|攝影|写真/u.test(themeText));
-    const illustrated = drawn || (!livePhoto && curatedAnime) ||
-      (!liveAction && (animeSubject.test(themeText) || animeSubject.test(medium) || series));
+    const illustrated = drawn || explicitAnime || (!photo && animeSubject.test(themeText)) || series;
     if (illustrated) scores.set('anime', curatedAnime ? 3 : 2);
 
     if (declared.has('people') || declared.has('characters') || item.source === 'nekos') scores.set('people', 3);
@@ -113,7 +118,7 @@ const wallpaperSearch = (() => {
     if (illustrated) style = 'illustration';
     else if (rendered) style = 'render';
     else if (photo) style = 'photo';
-    return { genres: scores, style };
+    return { genres: scores, style, abstractEvidence: genres.abstract.test(themeText) };
   }
 
   function index(item) {
@@ -135,7 +140,9 @@ const wallpaperSearch = (() => {
       for (const part of segmenter.segment(item.title || '')) if (part.isWordLike) add(part.segment, 2);
     }
     if (normalize(item.author) !== `${item.source} community`) add(item.author, 1);
-    const themeText = normalize([item.title, ...tags, item.source === 'local' ? '' : item.description].join(' '));
+    const filename = typeof item.localPath === 'string' ? item.localPath.split(/[\\/]/).pop() : '';
+    const themeText = normalize([generatedTitle ? '' : item.title, filename, ...tags,
+      item.source === 'local' ? '' : item.description].join(' '));
     const entry = { text: normalize([item.title, item.author, item.description, item.source, item.sourceLabel, ...tags].join(' ')),
       words, ...classify(item, tags.map(normalize), themeText), date: String(item.date || '').replace(/\D/g, '') };
     cache.set(item, entry);
@@ -208,13 +215,15 @@ const wallpaperSearch = (() => {
     const priority = (rightEntry.genres.get(genre) || 0) - (leftEntry.genres.get(genre) || 0);
     return priority || (newestFirst ? rightEntry.date.localeCompare(leftEntry.date) : 0);
   }
-  function matchesAnimeStyle(item, animeOnly, genre = 'all') {
+  function matchesAnimeStyle(item, animeOnly, genre = 'all', saved = false) {
     if (typeof animeOnly !== 'boolean') return true;
-    const { style, genres } = index(item);
+    const { style, genres, abstractEvidence } = index(item);
     if (animeOnly) return style === 'illustration';
+    if (genre === 'abstract' && !abstractEvidence) return false;
     if (style === 'photo') return true;
-    return style === 'unknown' && (genre === 'all' || genre === 'abstract') &&
-      genres.has('abstract') && !genres.has('people');
+    if (style !== 'unknown') return false;
+    if (genre === 'all' && (item.source === 'local' || saved)) return true;
+    return (genre === 'all' || genre === 'abstract') && abstractEvidence && !genres.has('people');
   }
   const compareDate = (left, right) => index(right).date.localeCompare(index(left).date);
   const comparePopularity = (left, right) => (right.stats?.favorites ?? -1) - (left.stats?.favorites ?? -1) ||
