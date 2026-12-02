@@ -1,7 +1,7 @@
 'use strict';
 
 const { resolutionTier, normalize, index } = require('../renderer/search');
-const { sourceCooldown } = require('./fetch');
+const { sourceCooldown, within } = require('./fetch');
 
 const { ratioOf } = require('./providers');
 
@@ -13,7 +13,8 @@ async function fingerprint(item, fetch, signal, scope) {
   if (signal.aborted) return undefined;
   const key = scope + '/' + url;
   if (fingerprints.has(key)) return fingerprints.get(key);
-  try {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(2200)]);
+  async function read() {
     let img;
     if (item.source === 'local' && item.localPath) {
       const { nativeImage } = require('electron');
@@ -22,7 +23,6 @@ async function fingerprint(item, fetch, signal, scope) {
       if (!url.startsWith('https://')) return undefined;
       const origin = new URL(url).origin;
       sourceCooldown.check(origin);
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(2200)]);
       const response = await fetch(url, { signal: deadline, credentials: 'omit', referrerPolicy: 'no-referrer' });
       if (deadline.aborted) {
         await response.body?.cancel();
@@ -56,13 +56,16 @@ async function fingerprint(item, fetch, signal, scope) {
       deadline.throwIfAborted();
       img = require('electron').nativeImage.createFromBuffer(Buffer.concat(chunks, length));
     }
-    if (signal.aborted || img.isEmpty()) return undefined;
+    if (deadline.aborted || img.isEmpty()) return undefined;
     const pixels = img.resize({ width: 8, height: 8, quality: 'best' }).toBitmap();
     if (pixels.length !== 256) return undefined;
     if (fingerprints.size >= 384) fingerprints.delete(fingerprints.keys().next().value);
     const signature = describePixels(pixels);
     fingerprints.set(key, signature);
     return signature;
+  }
+  try {
+    return await within(read(), deadline);
   } catch { return undefined; }
 }
 
@@ -386,7 +389,7 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
   finalists.sort((a,b) => b.result.score - a.result.score);
   const referenceThumb = finalists.length ? await fingerprint(reference, fetch, signal, scope) : null;
   const thumbnails = new Map();
-  if (!referenceThumb?.lowTexture) {
+  if (referenceThumb !== undefined && !referenceThumb?.lowTexture) {
     const pending = [];
     for (const { row: { item } } of finalists) {
       const url = item.thumbUrl;

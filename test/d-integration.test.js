@@ -1507,6 +1507,45 @@ test('a similar reply already returned by IPC cannot repaint after hiding and re
   assert.deepEqual(grid.children.map(button => button.children[1].textContent), ['New']);
 });
 
+for (const outcome of ['503', 'timeout', '404', 'shared deadline']) {
+  test('reference thumbnail policy honors the shared IPC deadline for ' + outcome, async t => {
+    const fetchStarted = Promise.withResolvers(), slow = Promise.withResolvers();
+    const deadlines = new Map(), urls = [];
+    t.mock.method(AbortSignal, 'timeout', ms => {
+      const timer = new AbortController();
+      deadlines.set(ms, timer);
+      return timer.signal;
+    });
+    const api = openApp(tempDir(t), {}, null, { modules: {
+      './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
+      './core/similar': require('../core/similar')
+    }, fetch: async url => {
+      urls.push(url);
+      if (url.endsWith('/candidate')) return slow.promise;
+      fetchStarted.resolve();
+      if (outcome === 'timeout' || outcome === 'shared deadline') return new Promise(() => {});
+      return new Response(null, { status: Number(outcome) });
+    } });
+    const item = id => ({ id, tags: ['Hatsune Miku'], thumbUrl: 'https://source-status.test/' + id });
+    const finding = api.findSimilar(item('seed'), [item('candidate')], {});
+    await fetchStarted.promise;
+    if (outcome === 'shared deadline') {
+      deadlines.get(8000).abort();
+      assert.deepEqual(await finding, []);
+      assert.deepEqual(urls, [item('seed').thumbUrl]);
+      return;
+    }
+    if (outcome === 'timeout') deadlines.get(2200).abort();
+    await new Promise(setImmediate);
+    assert.deepEqual(urls, (outcome === '404' ? ['seed', 'candidate'] : ['seed']).map(id => item(id).thumbUrl));
+    if (outcome === '404') slow.resolve(new Response(null, { status: 404 }));
+    const [row] = await finding;
+    assert.equal(row.item.id, 'candidate');
+    assert.equal(row.dimensions.V, 0);
+    assert.equal(deadlines.get(8000).signal.aborted, false);
+  });
+}
+
 test('changing the key during a thumbnail fetch leaves the shared origin available for the new IPC job', async t => {
   const started = Promise.withResolvers(), late = Promise.withResolvers(), released = Promise.withResolvers();
   const signals = [];
