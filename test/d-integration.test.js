@@ -161,6 +161,31 @@ test('native display removal locks the old single-screen target across a reconne
   assert.deepEqual(engine.batches[0].map(change => change.id), ['left']);
 });
 
+test('unplugging during writer identification cancels the undispatched apply without leaving pending recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const removeAt of [1, 2]) {
+    const dir = tempDir(t), screen = new EventEmitter();
+    const monitors = screens('left', 'main');
+    const engine = fakeDesktop(monitors);
+    let identified = 0;
+    engine.writerIdentity = async () => {
+      if (++identified === removeAt) {
+        monitors.shift();
+        screen.emit('display-removed', {}, { id: 5 });
+      }
+      return { writerPid: 23, writerCreated: '134000000000000000' };
+    };
+    const api = openApp(dir, engine, null, { screen });
+    const source = path.join(dir, 'fixture.png');
+    fs.writeFileSync(source, png);
+    const result = await api.apply({ item: { localPath: source }, monitorId: 'left', style: 'fill',
+      topology: structuredClone(monitors), removalRevision: 0 });
+    assert.equal(result.code, 'DESKTOP_CHANGED');
+    assert.equal(result.pendingRecovery, false);
+    assert.equal(engine.batches.length, 0);
+  }
+});
+
 test('ordinary character search shares cancellation, deadlines and cooldowns with the web results', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const providers = require('../core/providers');

@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { createHash, randomUUID } = require('node:crypto');
 const { openTransactions, atomicWrite, privateFrame } = require('./desktop-transactions');
 const { DEFAULT_FRAMING, imagePlacement, monitorBounds, framingViewport } = require('../renderer/framing');
@@ -97,9 +98,10 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
   function currentWriter() {
     return engine.writerIdentity ? engine.writerIdentity() : { writerPid: engine.writerPid?.() };
   }
-  async function begin(kind, receipt) {
+  async function begin(kind, receipt, targetCurrent) {
     const { undo } = transactions.read();
     const writer = await currentWriter();
+    if (targetCurrent && !targetCurrent()) throw displayError();
     transactions.write({ undo, pending: { kind, receipt, remaining: receipt.ids, ...writer } });
   }
 
@@ -165,8 +167,10 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     const { undo, pending } = transactions.read();
     const writer = await currentWriter();
     if (targetCurrent && !targetCurrent()) {
-      const error = displayError();
-      return { ok: false, code: error.code, error: error.message };
+      // This apply has not dispatched a batch. Retire only its own unchanged receipt.
+      const current = transactions.read();
+      if (isDeepStrictEqual(current.pending, pending)) transactions.write({ ...current, pending: null });
+      throw displayError();
     }
     if (writer.writerPid && (writer.writerPid !== pending.writerPid || writer.writerCreated !== pending.writerCreated)) {
       transactions.write({ undo, pending: { ...pending, writerPid: writer.writerPid, writerCreated: writer.writerCreated } });
@@ -316,7 +320,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     }) };
     const ids = changes.map(m => m.id);
     const receipt = { before: backup(before, new Set(ids)), after, ids, privateOutputs: owned };
-    await begin(owned ? 'apply' : 'profile', receipt);
+    await begin(owned ? 'apply' : 'profile', receipt, targetCurrent);
     const result = await batch(before, position, changes, targetCurrent);
     if (result.ok) {
       try { transactions.write({ undo: receipt, pending: null }); }
