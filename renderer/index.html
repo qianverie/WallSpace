@@ -49,6 +49,7 @@
 
     <nav id="filters" aria-label="筛选">
       <div class="filter-block" id="scope-block"></div>
+      <div class="filter-block" id="anime-block"></div>
       <div class="filter-block" id="genre-block" role="group" aria-label="题材"></div>
       <div class="filter-block" id="tone-block"></div>
       <div class="filter-block" id="ratio-block"></div>
@@ -119,6 +120,7 @@
         <span id="btn-fav" data-i18n="save">收藏</span>
         <button id="btn-rename-favorite" type="button" data-i18n="renameFavorite" hidden>重命名</button>
         <span id="btn-save" data-i18n="saveImageAs">导出原图</span>
+        <button type="button" id="btn-similar" data-i18n="similar">找相似壁纸</button>
         <span id="btn-source" data-i18n="sourceLink">来源 ↗</span>
         <span class="side-sep" aria-hidden="true"></span>
         <button id="btn-monitor" type="button">显示器 / 全部</button>
@@ -132,6 +134,11 @@
     </div>
   </section>
 
+  <dialog id="similar-dialog" aria-labelledby="similar-title">
+    <header><h2 id="similar-title" data-i18n="similar">找相似壁纸</h2><button type="button" id="similar-close" data-i18n="close">关闭</button></header>
+    <p id="similar-status" role="status"></p>
+    <div id="similar-grid"></div>
+  </dialog>
   <section id="settings" aria-hidden="true">
     <div class="settings-inner">
       <div class="settings-head">
@@ -163,6 +170,19 @@
         </div>
 
         <div class="settings-section">
+          <h3 id="rating-label" data-i18n="ratingTitle">Wallhaven 内容分级</h3>
+          <div class="language-row" id="rating-row" role="group" aria-labelledby="rating-label">
+            <button type="button" class="rating-word" aria-pressed="true" data-i18n="ratingSfw">全年龄</button>
+            <button type="button" class="rating-word" aria-pressed="false" data-i18n="ratingSketchy">敏感</button>
+            <button type="button" class="rating-word" aria-pressed="false" data-i18n="ratingNsfw">成人</button>
+          </div>
+          <p class="settings-note" data-i18n="ratingHint">可多选。成人内容需要 Wallhaven API Key。其他图源沿用各自的分级规则。</p>
+          <input class="cred" id="cred-wallhaven" type="password" aria-label="Wallhaven API Key" autocomplete="off" placeholder="WALLHAVEN API KEY">
+          <button type="button" class="settings-action" id="btn-save-rating" data-i18n="ratingSave">保存分级与 Key</button>
+          <div class="settings-info" id="rating-status" role="status"></div>
+        </div>
+
+        <div class="settings-section">
           <h3 data-i18n="aiSearchTitle">AI 全网搜索</h3>
           <p class="settings-note" data-i18n="aiSearchNote">配置任意 OpenAI 兼容接口（DeepSeek / 硅基流动 / OpenRouter / 中转站）或 Google Gemini API，用自然语言即可全网搜高清壁纸。凭据仅保存在本机。</p>
           <div class="language-row" id="ai-provider-row">
@@ -181,7 +201,7 @@
 
         <div class="settings-section">
           <h3 data-i18n="credentialsTitle">凭据</h3>
-          <p class="settings-note" data-i18n="credNote">留空即为关闭。填入后刷新即启用对应图源，凭据只保存在本机。</p>
+          <p class="settings-note" data-i18n="credNote">填入新 Key 可启用或更新对应图源。留空保留已保存的 Key。</p>
           <input class="cred" id="cred-unsplash" type="password" data-i18n-ph="unsplashKey" placeholder="UNSPLASH ACCESS KEY">
           <input class="cred" id="cred-pexels" type="password" data-i18n-ph="pexelsKey" placeholder="PEXELS API KEY">
           <div class="settings-action" id="btn-save-cred" data-i18n="saveCredentials">保存凭据</div>

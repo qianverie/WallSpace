@@ -6,14 +6,16 @@
 // Stage 3: Filter watermarks/tiny images, deduplicate, and rank for desktop framing.
 
 const crypto = require('node:crypto');
+const { characterQuery, matchesCharacter, matchesAnimeStyle, normalize } = require('../renderer/search');
 const { get, json } = require('./fetch');
+const { wallhavenAccess, wallhavenRequest } = require('./providers');
 
 const BLOCKED_HOSTS = [
   'shutterstock.com', 'gettyimages.com', 'istockphoto.com', 'alamy.com',
   'depositphotos.com', 'dreamstime.com', '123rf.com', 'vecteezy.com',
   'stock.adobe.com', 'vcg.com', 'nipic.com', '58pic.com', 'ibaotu.com',
   'veer.com', 'quanjing.com', 'hellorf.com', 'tukuppt.com', 'pinterest.com',
-  'pinimg.com', 'freepik.com', 'pikbest.com', 'lovepik.com', 'pngtree.com'
+  'pinimg.com', 'freepik.com', 'pikbest.com', 'lovepik.com', 'pngtree.com', 'cdn.donmai.us'
 ];
 
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -68,6 +70,7 @@ async function httpJson(url, options = {}, fetchFn = null) {
       method: options.method || 'GET',
       headers: Object.assign({ Accept: 'application/json' }, options.headers || {}),
       body: options.body,
+      ...(options.followRedirects === 0 ? { redirect: 'error' } : {}),
       signal,
       bypassCustomProtocolHandlers: true
     });
@@ -228,6 +231,7 @@ const CN_EN_LEXICON = [
 ];
 
 const GENRE_HINTS = {
+  characters: { en: 'character illustration', zh: '角色' },
   anime: { en: 'anime', zh: '动漫' },
   people: { en: 'portrait photography', zh: '人像摄影' },
   landscape: { en: 'landscape scenery', zh: '风景' },
@@ -250,8 +254,8 @@ function translateZhToEn(raw) {
       text = text.split(cn).join(' ');
     }
   }
-  const ascii = text.replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (ascii) translated.push(ascii);
+  // Keep untranslated names in the outbound query, including names next to a known style.
+  if (text.trim()) translated.push(text.trim());
   return [...new Set(translated.join(' ').split(/\s+/).filter(Boolean))].join(' ');
 }
 
@@ -259,9 +263,10 @@ function fallbackPlan(prompt, context = {}) {
   const clean = String(prompt || '').trim();
   const ratio = context.ratio && context.ratio !== 'any' ? context.ratio : 'any';
   const genre = context.genre && context.genre !== 'all' ? context.genre : 'all';
-  const genreHint = GENRE_HINTS[genre] || null;
+  const genreHint = GENRE_HINTS[genre] || (context.animeOnly ? GENRE_HINTS.anime : null);
   const ratioHint = ratio === '16:10' ? '16:10' : ratio === 'ultrawide' ? 'ultrawide' : ratio === 'portrait' ? 'vertical' : '4k';
-  const enBase = hasCjk(clean) ? translateZhToEn(clean) : clean;
+  const subject = characterQuery(clean, context.animeOnly ? 'anime' : genre);
+  const enBase = subject?.wallhavenTag ? subject.name : hasCjk(clean) ? translateZhToEn(clean) : clean;
   const enWithGenre = enBase
     ? (genreHint && !enBase.toLowerCase().includes(genreHint.en.split(' ')[0]) ? `${enBase} ${genreHint.en}` : enBase)
     : (genreHint ? genreHint.en : '');
@@ -302,12 +307,13 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     '- zhQueries: array of 1-2 concise Chinese wallpaper queries ending with "4K壁纸" (great for anime, games, movies, and Chinese scenes)',
     '- wallhavenQueries: array of 2 short English tag queries (1-3 words each, broad + specific, no punctuation) suitable for Wallhaven',
     '- tags: array of 3-6 concise lowercase English keywords',
+    '- character and series: only for a named character from a specific work, copy both names verbatim from the user query; otherwise return empty strings',
     '- genre: one of ["all","anime","people","landscape","animals","architecture","space","abstract"]',
     '- tone: one of ["any","warm","cool","green","mono","neutral"]',
     '- ratio: one of ["any","16:9","16:10","4:3","1:1","ultrawide","portrait"] (use "any" unless the user explicitly specifies an orientation/ratio)'
   ].join('\n');
 
-  const userPrompt = `User query: ${prompt}\nCurrent screen ratio: ${screenRatio}\nActive ratio filter: ${context.ratio || 'any'}`;
+  const userPrompt = `User query: ${prompt}\nAnime illustrations only: ${Boolean(context.animeOnly)}\nCurrent screen ratio: ${screenRatio}\nActive ratio filter: ${context.ratio || 'any'}`;
   try {
     const res = await callLLM({ credentials, systemPrompt, userPrompt, maxTokens: 380, jsonMode: true, fetchFn });
     const parsed = extractJsonObject(res.text);
@@ -321,7 +327,11 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     const validTones = ['any', 'warm', 'cool', 'green', 'mono', 'neutral'];
     const validRatios = ['any', '16:9', '16:10', '4:3', '1:1', 'ultrawide', 'portrait'];
     const fb = fallbackPlan(prompt, context);
+    const character = normalize(parsed.character), series = normalize(parsed.series);
+    const original = normalize(prompt);
     const plan = {
+      ...(character && series && character !== series && original.includes(character) && original.includes(series)
+        ? { characterIntent: { name: character, series, aliases: [series] } } : {}),
       summary: String(parsed.summary || prompt).trim().slice(0, 40),
       webQueries: webQueries.length ? webQueries : fb.webQueries,
       zhQueries: zhQueries.length ? zhQueries : fb.zhQueries,
@@ -388,7 +398,7 @@ async function searchBingWeb(query, ratio, fetchFn) {
       id: urlId('web', fullUrl),
       source: 'aiweb',
       sourceLabel: 'WEB · BING',
-      title: decodeHtmlEntities(meta.t).replace(/\s*[-|·]\s*[^-|·]{2,30}$/, '').trim() || '—',
+      title: decodeHtmlEntities(meta.t).trim() || '—',
       author: domain,
       description: decodeHtmlEntities(meta.desc || ''),
       tags: [],
@@ -407,6 +417,93 @@ async function searchBingWeb(query, ratio, fetchFn) {
     });
   }
   return items;
+}
+
+const rosterCache = new Map();
+// Desktop and mobile originals from the publisher's wallpaper announcement.
+const publisherWallpapers = [
+  ['HX92EghawAAJcCO', 3840, 2160], ['HX92FziakAAASJ4', 2160, 3840]
+].map(([media, width, height]) => ({
+  id: 'wuwa:' + media, source: 'official', sourceLabel: 'WUTHERING WAVES · OFFICIAL', aiWeb: true,
+  title: '莉莉 · Lily · Wuthering Waves', tags: ['莉莉', 'Lily', 'リリー', '鸣潮', '鳴潮', 'Wuthering Waves'],
+  author: 'Wuthering Waves', genres: ['anime'], width, height, ratio: ratioOf(width, height),
+  fullUrl: `https://pbs.twimg.com/media/${media}?format=jpg&name=orig`,
+  thumbUrl: `https://pbs.twimg.com/media/${media}?format=jpg&name=small`,
+  pageUrl: 'https://x.com/WW_JP_Official/status/2125801722152911090', license: 'Official wallpaper / see source'
+}));
+async function rosterFor(language, fetchFn, pending) {
+  const cached = rosterCache.get(language);
+  if (cached && cached.expires > Date.now()) return cached.roster;
+  if (pending.has(language)) return pending.get(language);
+  const prefix = language === 'en' ? '' : '/' + language;
+  const request = httpText(`https://wuthering.gg${prefix}/characters`, { timeout: 4500 }, fetchFn).then(html => {
+    const roster = new Map();
+    for (const card of html.matchAll(/<a\b[^>]*href="(?:\/[\w-]+)?\/characters\/([\w-]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
+      const name = card[2].match(/<div\b[^>]*class="name"[^>]*>([^<]+)<\/div>/i)?.[1];
+      if (name) roster.set(card[1], decodeHtmlEntities(name).trim());
+    }
+    if (!roster.size) throw new Error('Character directory unavailable');
+    rosterCache.set(language, { roster, expires: Date.now() + 86400000 });
+    return roster;
+  });
+  pending.set(language, request);
+  return request;
+}
+
+async function resolveCharacter(intent, language, fetchFn, pending) {
+  const inputLanguage = /[\u3040-\u30ff]/u.test(intent.name) ? 'ja' : hasCjk(intent.name) ? 'zh-Hans' : 'en';
+  const [source, target] = await Promise.all([rosterFor(inputLanguage, fetchFn, pending), rosterFor(language, fetchFn, pending)]);
+  const ids = [...source].filter(([, name]) => normalize(name) === intent.name);
+  if (ids.length !== 1) return null;
+  const id = ids[0][0], name = target.get(id);
+  return name ? { name, others: [...target].filter(([key]) => key !== id).map(([, other]) => normalize(other)) } : null;
+}
+
+async function localizedCharacterSearch(intent, ratio, language, resolved, fetchFn, signal) {
+  const identity = await resolved;
+  if (!identity) return [];
+  signal?.throwIfAborted();
+  const { name, others } = identity;
+  const query = language === 'ja' ? `${name} 鳴潮 壁紙` : `${name} Wuthering Waves wallpaper`;
+  const results = await searchBingWeb(query, ratio, fetchFn);
+  // Attach the original name only after the source independently identifies this character and game.
+  const localized = { ...intent, name: normalize(name) };
+  return results.filter(item => matchesCharacter(item, localized) &&
+    !others.some(other => matchesCharacter(item, { ...localized, name: other })))
+    .map(item => ({ ...item, tags: [...new Set([...item.tags, name, intent.name])] }));
+}
+
+const characterTagCache = new Map();
+async function findCharacterTag(label, fetchFn, signal, access) {
+  const key = normalize(label);
+  if (characterTagCache.has(key)) return characterTagCache.get(key);
+  const params = new URLSearchParams({ q: '"' + label + '"', purity: access.mask });
+  const options = { timeout: 6500, signal, ...wallhavenRequest(access) };
+  const candidates = await httpJson('https://wallhaven.cc/api/v1/search?' + params, options, fetchFn);
+  // Search responses omit tags. Resolve the character's tag ID before trusting a whole page.
+  for (const entry of (candidates.data || []).slice(0, 2)) {
+    if (!/^[a-z0-9]+$/.test(entry.id)) continue;
+    signal?.throwIfAborted();
+    const { data } = await httpJson('https://wallhaven.cc/api/v1/w/' + entry.id, options, fetchFn);
+    const tag = data?.tags?.find(t => normalize(t.name) === key && Number.isSafeInteger(t.id));
+    if (!tag) continue;
+    characterTagCache.set(key, tag);
+    return tag;
+  }
+  return null;
+}
+
+async function searchTaggedCharacter(intent, resolved, series, ratio, resolution, animeOnly, fetchFn, signal, wallhavenPage, access) {
+  if (access.mask === '000') return [];
+  const identity = await resolved;
+  if (!identity) return [];
+  signal?.throwIfAborted();
+  const tag = await findCharacterTag(identity.name + ' (' + series + ')', fetchFn, signal, access);
+  if (!tag) return [];
+  signal?.throwIfAborted();
+  const page = await wallhavenPage({ query: 'id:' + tag.id, ratio, resolution, animeOnly, sort: 'relevance', signal, access });
+  return page.items.map(item => ({ ...item, title: tag.name + ' · ' + item.id.split(':').pop(),
+    tags: [...new Set([...item.tags, tag.name, intent.name, series])] }));
 }
 
 async function searchBaiduWeb(query, ratio, fetchFn) {
@@ -645,13 +742,14 @@ function scoreItem(item, plan, preferredRatio) {
   for (const tag of plan.tags || []) {
     if (tag && hay.includes(tag)) score += 7;
   }
-  if (item.sourceLabel === 'WEB · GOOGLE') score += 12;
+  if (item.source === 'official') score += 25;
+  else if (item.sourceLabel === 'WEB · GOOGLE') score += 12;
   else if (item.sourceLabel === 'WEB · BRAVE') score += 10;
   else if (item.source === 'wallhaven') score += 8;
   return score;
 }
 
-async function search({ prompt, credentials = {}, context = {}, providers = null, fetchFn = null, signal, onProgress }) {
+async function search({ prompt, credentials = {}, context = {}, providers = null, access = wallhavenAccess(), fetchFn = null, signal, onProgress }) {
   const cleanPrompt = String(prompt || '').trim().slice(0, 200);
   if (!cleanPrompt) return { ok: false, error: 'Empty search prompt', items: [] };
 
@@ -659,19 +757,44 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
   const planned = await planIntent(cleanPrompt, credentials, context, fetchFn);
   signal?.throwIfAborted();
   const { plan } = planned;
-  const primaryWebQuery = plan.webQueries[0] || `${cleanPrompt} wallpaper 4k`;
-  const secondaryWebQuery = plan.webQueries[1] || '';
-  const zhQuery = (plan.zhQueries && plan.zhQueries[0]) || `${cleanPrompt} 4K壁纸`;
-  const zhQuery2 = (plan.zhQueries && plan.zhQueries[1]) || '';
-  const whQuery = (plan.wallhavenQueries && plan.wallhavenQueries[0]) || '';
+  const intent = characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre) || plan.characterIntent;
+  const preciseQuery = intent && [intent.name, intent.series].filter(Boolean).map(word => '"' + word + '"').join(' ') + ' 壁纸';
+  const literal = normalize(cleanPrompt.replace(/(?:高清)?壁[纸紙]$/u, ''));
+  const requireLiteral = !intent && !planned.aiUsed && hasCjk(literal) &&
+    /^[\p{L}\p{M}]{2,16}$/u.test(literal) && translateZhToEn(literal) === literal;
+  const primaryWebQuery = preciseQuery || plan.webQueries[0] || `${cleanPrompt} wallpaper 4k`;
+  const secondaryWebQuery = intent ? '' : plan.webQueries[1] || '';
+  const zhQuery = (intent?.chineseName && intent.chineseName + ' 壁纸') || preciseQuery || (plan.zhQueries && plan.zhQueries[0]) || `${cleanPrompt} 4K壁纸`;
+  const zhQuery2 = intent ? '' : (plan.zhQueries && plan.zhQueries[1]) || '';
+  const whQuery = (intent?.wallhavenTag && intent.name) || (plan.wallhavenQueries && plan.wallhavenQueries[0]) || '';
   const whQuery2 = (plan.wallhavenQueries && plan.wallhavenQueries[1]) || '';
   const enReady = Boolean(whQuery && !hasCjk(whQuery));
-  const activeGenre = context.genre && context.genre !== 'all' ? context.genre : (plan.genre || 'all');
+  const plannedGenre = context.animeOnly === false && plan.genre === 'anime' ? 'all' : plan.genre;
+  const activeGenre = context.genre && context.genre !== 'all' ? context.genre : (plannedGenre || 'all');
   const targetRatio = plan.ratio !== 'any' ? plan.ratio : 'any';
   const preferredRatio = context.displayRatioBucket || 'any';
 
   const tasks = [];
   const addTask = (label, run) => tasks.push({ label, run });
+  const taggedSearch = (resolved, series) => searchTaggedCharacter(intent, resolved, series, targetRatio, context.resolution, context.animeOnly,
+    fetchFn, signal, providers?.wallhavenPage || require('./providers').wallhavenPage, access);
+
+  if (intent?.aliases.includes('wuthering waves')) {
+    const official = publisherWallpapers.filter(item => matchesCharacter(item, intent) &&
+      (targetRatio === 'any' || item.ratio === targetRatio));
+    if (official.length) addTask('Wuthering Waves', () => official);
+    const pending = new Map();
+    for (const language of ['en', 'ja']) {
+      const resolved = resolveCharacter(intent, language, fetchFn, pending);
+      if (language === 'en') {
+        addTask('Wallhaven', () => taggedSearch(resolved, 'Wuthering Waves'));
+      }
+      addTask('Bing', () => localizedCharacterSearch(intent, targetRatio, language, resolved, fetchFn, signal));
+    }
+  } else if (intent && !hasCjk(intent.name)) {
+    const series = intent.aliases.find(alias => /^[a-z\d ]+$/i.test(alias));
+    if (series) addTask('Wallhaven', () => taggedSearch({ name: intent.name }, series));
+  }
 
   if (credentials.serperKey) {
     addTask('Google', () => searchSerper(primaryWebQuery, credentials.serperKey, targetRatio, fetchFn));
@@ -693,13 +816,13 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
   }
 
   if (enReady && providers && typeof providers.wallhavenPage === 'function') {
-    const options = { page: 1, genre: activeGenre, useQueryGenre: false, resolution: 'any', sort: 'relevance', signal };
+    const options = { access, page: 1, genre: activeGenre, animeOnly: context.animeOnly, useQueryGenre: Boolean(context.genre && context.genre !== 'all'), resolution: context.resolution, sort: 'relevance', signal };
     const first = providers.wallhavenPage({ ...options, query: whQuery, ratio: targetRatio }).then(r => r.items || []);
     addTask('Wallhaven', () => first);
     addTask('Wallhaven', async () => {
       const list = await first.catch(() => []);
       signal?.throwIfAborted();
-      if (list.length >= 12) return [];
+      if (list.length >= 12 || intent?.wallhavenTag) return [];
       const query = whQuery2 && !hasCjk(whQuery2) ? whQuery2 : whQuery;
       const result = await providers.wallhavenPage({ ...options, query, ratio: 'any' });
       return result.items || [];
@@ -723,7 +846,11 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
     const merged = [];
     const countByLabel = new Map();
     for (const bucket of settled) {
-      for (const item of bucket.items) {
+      for (const entry of bucket.items) {
+        if (!matchesAnimeStyle(entry, context.animeOnly)) continue;
+        if (intent && !matchesCharacter(entry, intent)) continue;
+        const item = intent && (intent.series || intent.wallhavenTag) ? { ...entry, genres: [...new Set([...(entry.genres || []), 'characters'])] } : entry;
+        if (requireLiteral && !matchesCharacter(item, { name: literal })) continue;
         const key = String(item.fullUrl || item.id).split('?')[0].toLowerCase();
         if (!key || seen.has(key)) continue;
         seen.add(key);

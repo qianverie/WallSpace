@@ -102,6 +102,13 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
   content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-48%);
   width: 1px; height: calc(16px * var(--s)); background: currentColor; opacity: .26;
 }
+.resolution-label { font-size: calc(12px * var(--s)); font-weight: 700; white-space: nowrap; opacity: .7; }
+#anime-block button::before {
+  content: ''; display: inline-block; width: 1.05em; height: .54em; margin-right: .35em;
+  border: 1px solid currentColor; border-radius: 1em; vertical-align: .08em;
+  background: radial-gradient(circle closest-side, currentColor 75%, transparent 80%) left center / .5em .5em no-repeat;
+}
+#anime-block button[aria-checked="true"]::before { background-position: right center; }
 #genre-block { flex-wrap: wrap; max-width: 100%; }
 .filter-word {
   font-size: calc(20px * var(--s)); font-weight: 800; letter-spacing: -.035em;
@@ -572,6 +579,24 @@ body.lang-zh #empty-state, body.lang-ja #empty-state { letter-spacing: -.015em; 
 body.lang-zh .card-title, body.lang-ja .card-title { text-transform: none; }
 .card-title.has-custom-name { text-transform: none; }
 
+#similar-dialog {
+  width: min(82vw, 960px); max-height: 77vh; box-sizing: border-box; overflow: auto;
+  margin: auto; padding: clamp(18px, 2.2vw, 34px); color: #fff; background: #171716;
+  border: 1px solid #555; user-select: none;
+}
+#similar-dialog::backdrop { background: rgba(0,0,0,.68); }
+#similar-dialog header { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 1px solid #777; padding-bottom: .7em; }
+#similar-dialog h2 { margin: 0; font-size: clamp(22px, 2.6vw, 40px); }
+#similar-dialog button { color: inherit; font: inherit; cursor: pointer; }
+#similar-status { margin: 1em 0; }
+#similar-status:empty { display: none; }
+#similar-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px,100%),1fr)); gap: 12px; margin-top: 14px; }
+#similar-grid button { overflow: hidden; text-align: left; min-width: 0; font-weight: 700; }
+#similar-grid img { display: block; width: 100%; aspect-ratio: 16/10; object-fit: cover; margin-bottom: .35em; }
+#similar-grid small { display: block; margin-top: .2em; font-size: .82em; font-weight: 500; opacity: .8; overflow-wrap: anywhere; }
+#similar-grid span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#similar-dialog button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
 #favorite-name-dialog {
   position: fixed; inset: 0; margin: auto; height: fit-content;
   width: min(480px, calc(100vw - 40px)); padding: 26px;
@@ -628,14 +653,14 @@ body.lang-zh .card-title, body.lang-ja .card-title { text-transform: none; }
 }
 
 /* WINDOW / FULLSCREEN selector in settings (same typographic weight) */
-.mode-word, .ai-provider-word {
+.mode-word, .ai-provider-word, .rating-word {
   font-size: calc(34px * var(--s)); font-weight: 800; letter-spacing: -.02em;
   cursor: pointer; opacity: .34; position: relative;
   padding-bottom: calc(5px * var(--s)); transition: opacity 260ms var(--ease-out);
 }
-.mode-word:hover, .ai-provider-word:hover { opacity: .75; }
-.mode-word.is-active, .ai-provider-word.is-active { opacity: 1; }
-.mode-word.is-active::after, .ai-provider-word.is-active::after {
+.mode-word:hover, .ai-provider-word:hover, .rating-word:hover { opacity: .75; }
+.mode-word.is-active, .ai-provider-word.is-active, .rating-word[aria-pressed="true"] { opacity: 1; }
+.mode-word.is-active::after, .ai-provider-word.is-active::after, .rating-word[aria-pressed="true"]::after {
   content: ''; position: absolute; left: 0; right: 0; bottom: 0;
   height: calc(4px * var(--s)); background: #fff;
   animation: rule-in 380ms var(--ease-out) both; transform-origin: left;
@@ -643,7 +668,7 @@ body.lang-zh .card-title, body.lang-ja .card-title { text-transform: none; }
 body.lang-zh .mode-word, body.lang-ja .mode-word,
 body.lang-zh .ai-provider-word, body.lang-ja .ai-provider-word { letter-spacing: 0; }
 #ai-provider-row { margin-bottom: calc(10px * var(--s)); }
-#ai-provider-row .ai-provider-word { font-size: calc(24px * var(--s)); }
+#ai-provider-row .ai-provider-word, .rating-word { font-size: calc(24px * var(--s)); }
 
 /* ---------- frameless drag handle (outside the transformed stage) ---------- */
 #frame-drag-top {

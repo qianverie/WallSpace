@@ -14,6 +14,7 @@ const { createDesktop } = require('./core/desktop');
 const { createBackup } = require('./core/backup');
 const { createMotion } = require('./core/motion');
 const aiSearch = require('./core/ai-search');
+const { characterQuery, matchesGenre, matchesAnimeStyle } = require('./renderer/search');
 const { download } = require('./core/fetch');
 
 const ROOT = __dirname;
@@ -55,6 +56,7 @@ const wallhavenFirstPages = new Map();
 const wallhavenFirstRequests = new Map();
 let wallhavenRetryAt = 0;
 let sourcesRevision = 0;
+let wallhavenRevision = 0;
 let lastAppliedId = null;
 let applying = false;
 let displayTimer;
@@ -559,14 +561,20 @@ async function favoriteCurrent() {
 }
 
 /* ---------- data ---------- */
-async function loadSources() {
-  const revision = ++sourcesRevision;
+function currentWallhavenAccess() {
+  return providers.wallhavenAccess(store.state.settings.wallhavenPurity, store.state.credentials.wallhaven);
+}
+
+async function loadSources(onlyWallhaven = false) {
+  const revision = onlyWallhaven ? sourcesRevision : ++sourcesRevision;
+  const ratingRevision = ++wallhavenRevision;
   const r = await providers.loadAll({
-    cacheDir: DATA,
+    cacheDir: DATA, onlyWallhaven,
+    access: currentWallhavenAccess(),
     credentials: store.state.credentials,
     folders: store.state.customFolders,
     onWallhaven: ({ items: fresh, status }) => {
-      if (revision !== sourcesRevision) return;
+      if (ratingRevision !== wallhavenRevision) return;
       items = withWallhavenItems(items, fresh);
       sourcesState = sourcesState.some(source => source.id === 'wallhaven')
         ? sourcesState.map(source => source.id === 'wallhaven' ? status : source)
@@ -574,7 +582,7 @@ async function loadSources() {
       if (win && !win.isDestroyed()) win.webContents.send('wallhaven:updated', { added: fresh, status, replace: true });
     }
   });
-  if (revision !== sourcesRevision) return { items, sources: sourcesState };
+  if (onlyWallhaven || revision !== sourcesRevision) return { items, sources: sourcesState };
   const current = wallhavenSource();
   items = withWallhavenItems(r.items, items.filter(item => item.source === 'wallhaven'));
   sourcesState = r.sources.map(source => source.id === 'wallhaven' ? current : source);
@@ -592,7 +600,7 @@ function wallhavenSource() {
 
 async function requestWallhaven(options) {
   if (Date.now() < wallhavenRetryAt) throw new Error('HTTP 429 from wallhaven.cc');
-  try { return await providers.wallhavenPage(options); }
+  try { return await providers.wallhavenPage({ ...options, access: currentWallhavenAccess() }); }
   catch (error) {
     if (/HTTP 429\b/.test(error.message)) wallhavenRetryAt = Date.now() + 60000;
     throw error;
@@ -601,7 +609,7 @@ async function requestWallhaven(options) {
 
 function appendWallhavenPage(source) {
   if (wallhavenPending?.source === source) return wallhavenPending.promise;
-  const promise = requestWallhaven({ page: source.nextPage }).then(result => {
+  const promise = requestWallhaven({ page: source.nextPage, animeOnly: false }).then(result => {
     if (!sourcesState.includes(source)) return null;
     const ids = new Set(items.map(item => item.id));
     const added = result.items.filter(item => !ids.has(item.id) && ids.add(item.id));
@@ -609,7 +617,7 @@ function appendWallhavenPage(source) {
     const status = { ...source, nextPage: result.nextPage, total: result.total || source.total,
       count: source.count + added.length, ok: true, error: null, stale: false };
     sourcesState = sourcesState.map(entry => entry === source ? status : entry);
-    providers.saveWallhavenIndex(DATA, items.filter(item => item.source === 'wallhaven'), status);
+    providers.saveWallhavenIndex(DATA, items.filter(item => item.source === 'wallhaven'), status, currentWallhavenAccess());
     return { added, status };
   }).finally(() => { if (wallhavenPending?.promise === promise) wallhavenPending = null; });
   wallhavenPending = { source, promise };
@@ -618,7 +626,7 @@ function appendWallhavenPage(source) {
 
 function browseWallhaven(options, reuseFirstPage = true) {
   if (options.page !== 1 || options.query) return requestWallhaven(options);
-  const key = JSON.stringify([options.genre || 'all', options.ratio || 'any', options.resolution || 'any',
+  const key = JSON.stringify([currentWallhavenAccess().mask, options.animeOnly, options.genre || 'all', options.ratio || 'any', options.resolution || 'any',
     options.sort === 'popular' ? 'popular' : 'newest']);
   const cached = wallhavenFirstPages.get(key);
   if (reuseFirstPage && cached && Date.now() - cached.at < 5 * 60 * 1000) return Promise.resolve(cached.result);
@@ -635,9 +643,9 @@ function browseWallhaven(options, reuseFirstPage = true) {
 function seedWallhavenGenres() {
   if (wallhavenSeedsStarted) return;
   wallhavenSeedsStarted = true;
-  const { genre, ratio, resolution, sort } = store.state.settings;
+  const { genre, animeOnly, ratio, resolution, sort } = store.state.settings;
   const genres = [...providers.wallhavenGenres].sort((a, b) => Number(b === genre) - Number(a === genre));
-  const filters = { ratio, resolution: resolution === 'unknown' ? 'any' : resolution, sort };
+  const filters = { animeOnly, ratio, resolution: resolution === 'unknown' ? 'any' : resolution, sort };
   const schedule = (delay) => {
     if (app.isQuitting || !genres.length) return;
     wallhavenSeedTimer = setTimeout(async () => {
@@ -645,7 +653,8 @@ function seedWallhavenGenres() {
       if (app.isQuitting) return;
       const next = genres.shift();
       let interval = 1300;
-      try { await browseWallhaven({ ...filters, genre: next, page: 1 }); }
+      try { await browseWallhaven({ ...filters, genre: next === 'anime' ? 'all' : next,
+        animeOnly: next === 'anime' || Boolean(animeOnly), page: 1 }); }
       catch (error) {
         if (/HTTP 429\b/.test(error.message)) {
           genres.unshift(next);
@@ -702,15 +711,15 @@ function bootstrapPayload() {
 ipcMain.handle('app:bootstrap', async () => {
   // Instant first paint from the local index. Network work is pushed later,
   // so a slow or offline source can no longer leave the window blank.
-  const cached = providers.loadCached(DATA, store.state.credentials, store.state.customFolders);
+  const cached = providers.loadCached(DATA, store.state.credentials, store.state.customFolders, currentWallhavenAccess());
   items = cached.items;
   sourcesState = cached.sources;
   return { ...bootstrapPayload(), status: displayStatus, loading: true };
 });
 
-ipcMain.on('sources:start', ({ sender }) => {
+ipcMain.on('sources:start', ({ sender }, onlyWallhaven) => {
   seedWallhavenGenres();
-  loadSources().catch(error => {
+  loadSources(onlyWallhaven === true).catch(error => {
     console.log('[bootstrap] online refresh failed: ' + (error.message || error));
   }).finally(() => {
     if (!sender.isDestroyed()) sender.send('bootstrap:ready', bootstrapPayload());
@@ -718,13 +727,55 @@ ipcMain.on('sources:start', ({ sender }) => {
 });
 ipcMain.handle('wallpaper:startupPaper', () => loadStartupPaper());
 
+const similarJobs = new Map();
+ipcMain.on('similar:cancel', ({ sender }) => similarJobs.get(sender.id)?.abort());
+ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filters = {} }) => {
+  similarJobs.get(sender.id)?.abort();
+  const job = new AbortController();
+  const id = sender.id;
+  similarJobs.set(id, job);
+  const cancel = () => job.abort();
+  sender.once('destroyed', cancel);
+  const signal = AbortSignal.any([job.signal, AbortSignal.timeout(8000)]);
+  try {
+    const access = currentWallhavenAccess();
+    const allowed = item => item.source !== 'wallhaven' ||
+      access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw')] === '1';
+    if (!allowed(reference)) return [];
+    const allowedCandidate = item => allowed(item) && matchesAnimeStyle(item, filters.animeOnly) &&
+      matchesGenre(item, filters.genre || 'all');
+    const wh = reference.source === 'wallhaven' && /^wallhaven:([a-z0-9]+)$/.exec(reference.id);
+    let related = [];
+    if (wh && access.mask !== '000') {
+      const result = await providers.wallhavenPage({ query: 'like:' + wh[1], access,
+        ratio: filters.ratio, resolution: filters.resolution, genre: filters.genre, animeOnly: filters.animeOnly,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3200)]) }).catch(() => null);
+      related = result?.items || [];
+    }
+    if (job.signal.aborted) return [];
+    return await require('./core/similar').findSimilar({ reference, related, filters, allowed: allowedCandidate, signal,
+      fetch: (url, options) => sender.session.fetch(url, options),
+      readTags: item => providers.wallhavenTags(item, access, signal).catch(() => []),
+      catalog: [...extra.slice(0, 80), ...store.state.favorites, ...items, ...store.state.history] });
+  } finally {
+    sender.removeListener('destroyed', cancel);
+    if (similarJobs.get(id) === job) similarJobs.delete(id);
+  }
+});
+
 ipcMain.handle('sources:refresh', () => loadSources());
-ipcMain.handle('sources:search', (_e, { query, genre, filters } = {}) =>
-  providers.searchOnline(store.state.credentials, query, 'all', genre, filters));
+ipcMain.handle('sources:search', async (_e, { query, genre, filters } = {}) => {
+  const access = currentWallhavenAccess();
+  const localSources = providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access });
+  if (!characterQuery(query, filters?.animeOnly ? 'anime' : genre)) return localSources;
+  const [catalog, web] = await Promise.all([localSources,
+    aiSearch.search({ prompt: query, access, context: { ...filters, genre } })]);
+  return { ...catalog, items: catalog.items.concat(web.items), failed: [...new Set([...catalog.failed, ...web.failed])] };
+});
 
 ipcMain.handle('sources:wallhavenMore', async (_e, { query, page, genre, filters, refresh } = {}) => {
   const term = typeof query === 'string' ? query.trim().slice(0, 120) : '';
-  if (term || (genre && genre !== 'all') || (filters?.ratio && filters.ratio !== 'any') ||
+  if (term || filters?.animeOnly || (genre && genre !== 'all') || (filters?.ratio && filters.ratio !== 'any') ||
       (filters?.resolution && filters.resolution !== 'any')) {
     return browseWallhaven({ ...filters, query: term, page, genre }, refresh !== true);
   }
@@ -801,6 +852,22 @@ ipcMain.handle('motion:stop', (_e, monitorId) => {
   if (!monitorId || applying) return motion.active();
   return motion.stop(monitorId);
 });
+ipcMain.handle('settings:wallhaven', async (_event, { mask, key } = {}) => {
+  if (typeof mask !== 'string' || !/^[01]{3}$/.test(mask)) throw new Error('Invalid content rating');
+  const newKey = typeof key === 'string' ? key.trim() : '';
+  try {
+    store.setWallhaven(mask, newKey);
+  } catch {
+    return { error: 'ratingWriteFailed' };
+  }
+  wallhavenRevision++;
+  const cached = providers.loadCached(DATA, store.state.credentials, [], currentWallhavenAccess(), true);
+  items = withWallhavenItems(items, cached.items.filter(item => item.source === 'wallhaven'));
+  const status = cached.sources.find(source => source.id === 'wallhaven');
+  sourcesState = sourcesState.map(source => source.id === 'wallhaven' ? status : source);
+  return { items, sources: sourcesState, mask, credentials: publicCredentials() };
+});
+
 ipcMain.handle('settings:set', (_e, patch) => store.setSettings(patch));
 ipcMain.handle('window:setMode', (_e, { mode } = {}) => setWindowMode(mode));
 ipcMain.handle('window:toggleMode', () => setWindowMode(windowMode === 'window' ? 'immersive' : 'window'));
@@ -856,7 +923,7 @@ ipcMain.handle('ai:search', async ({ sender }, { id, prompt, context } = {}) => 
   sender.once('destroyed', abort);
   try {
     return await aiSearch.search({
-      prompt, credentials: store.state.credentials, context: context || {}, providers, signal,
+      prompt, credentials: store.state.credentials, access: currentWallhavenAccess(), context: context || {}, providers, signal,
       fetchFn: (input, options) => sender.session.fetch(input, {
         ...options, signal: options?.signal ? AbortSignal.any([options.signal, signal]) : signal
       }),

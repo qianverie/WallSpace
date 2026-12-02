@@ -9,7 +9,9 @@ const DEFAULTS = {
   history: [],
   settings: {
     style: 'fill',
+    wallhavenPurity: '100',
     genre: 'all',
+    animeOnly: false,
     sort: 'relevance',
     tone: 'any',
     ratio: 'any',
@@ -38,6 +40,9 @@ class Store {
   _load() {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      if (parsed.settings?.genre === 'anime') {
+        parsed.settings = { ...parsed.settings, genre: 'all', animeOnly: true };
+      }
       return Object.assign({}, structuredClone(DEFAULTS), parsed, {
         settings: Object.assign({}, DEFAULTS.settings, parsed.settings || {}),
         credentials: Object.assign({}, DEFAULTS.credentials, parsed.credentials || {}),
@@ -66,6 +71,17 @@ class Store {
     Object.assign(this.state.credentials, patch || {});
     this.save();
     return { ok: true };
+  }
+
+  setWallhaven(mask, key) {
+    const previous = this.state;
+    this.state = {
+      ...previous,
+      settings: { ...previous.settings, wallhavenPurity: mask },
+      credentials: { ...previous.credentials, wallhaven: key || previous.credentials.wallhaven }
+    };
+    try { this.save(); }
+    catch (error) { this.state = previous; throw error; }
   }
 
   setFolders(list) {
@@ -147,7 +163,7 @@ class Store {
 
 function pick(i) {
   return {
-    id: i.id, source: i.source, title: i.title, author: i.author,
+    id: i.id, source: i.source, purity: i.purity, title: i.title, author: i.author,
     sourceLabel: i.sourceLabel, description: i.description, license: i.license, tone: i.tone,
     tags: i.tags, tagsCn: i.tagsCn, genres: i.genres, medium: i.medium, date: i.date, stats: i.stats,
     thumbUrl: i.thumbUrl, fullUrl: i.fullUrl, localPath: i.localPath,
