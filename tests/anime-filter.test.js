@@ -134,7 +134,22 @@ test('portrait identifies the subject; anime and photography require independent
     assert.ok(!matchesAnimeStyle({ title }, false, 'people'));
     assert.ok(!matchesAnimeStyle({ title }, true, 'people'));
   }
-  for (const title of ['Anime convention portrait photograph', 'Camera portrait of an anime fan', '漫展人像实拍']) {
+  for (const title of ['Anime convention portrait photograph', 'Portrait of an anime fan shot with a camera', '漫展人像实拍']) {
+    const item = { title };
+    assert.ok(matchesGenre(item, 'people') && matchesAnimeStyle(item, false, 'people'), title);
+    assert.ok(!matchesAnimeStyle(item, true, 'people'), title);
+  }
+});
+
+test('a camera prop does not turn an anime character into a photograph', () => {
+  for (const title of ['Anime girl holding a camera', '拿着相机的动漫少女', '拿著相機的動漫少女']) {
+    const item = { title };
+    assert.ok(matchesGenre(item, 'people'), title);
+    assert.ok(matchesAnimeStyle(item, true, 'people'), title);
+    assert.ok(!matchesAnimeStyle(item, false, 'people'), title);
+  }
+  for (const title of ['Anime fan portrait shot on film', 'DSLR portrait at an anime convention',
+    '使用相机拍摄的漫展人像', '使用相機拍攝的漫展人像']) {
     const item = { title };
     assert.ok(matchesGenre(item, 'people') && matchesAnimeStyle(item, false, 'people'), title);
     assert.ok(!matchesAnimeStyle(item, true, 'people'), title);

@@ -8,7 +8,7 @@ const wallpaperSearch = (() => {
   const animeSubject = /\b(anime|manga|waifu|chibi|vtuber|vocaloid|hatsune miku|miku hatsune|genshin impact)\b|动漫|動漫|动画|動畫|漫画|漫畫|二次元|アニメ|初音(?:未来|未來|ミク)/u;
   const drawnSubject = /\b(illustrations?|fan ?art|concept art|game art|artworks?|digital (?:art|paintings?)|paintings?|cartoons?|drawings?|wlop)\b|厚涂|厚塗|板绘|板繪|数字绘画|數字繪畫|数码绘画|數碼繪畫|插画|插畫|同人图|同人圖|手绘|手繪|イラスト/u;
   const renderSubject = /\b(cgi|3d(?:cg)?|cg|renders?|rendered|rendering|computer generated imagery)\b|虚拟渲染|虛擬渲染|三维渲染|三維渲染|ゲームcg/u;
-  const photoSubject = /\b(photograph(?:s|y|ic)?|photos?|photoshoots?|cameras?|convention portraits?|live action|cosplayers?|cosplay|astrophotography|dslr|long exposure)\b|摄影|攝影|实拍|實拍|相机|相機|漫展现场人像|漫展現場人像|照片|写真|寫真|真人|実写/u;
+  const photoSubject = /\b(photograph(?:s|y|ic)?|photos?|photoshoots?|shot on|(?:shot|taken|captured) with (?:an? |the )?camera|convention portraits?|live action|cosplayers?|cosplay|astrophotography|dslr|long exposure)\b|摄影|攝影|实拍|實拍|相[机機]拍[摄攝]|漫展现场人像|漫展現場人像|照片|写真|寫真|真人|実写/u;
   const animeMedium = /\b(?:anime|manga) (?:style|styled|art)\b|アニメ風|动漫画风|動漫畫風/u;
   const realPerson = /\b(celebrit(?:y|ies)|actors?|actress(?:es)?|singers?|cosplayers?)\b|明星|艺人|藝人|演员|演員|歌手|模特|有名人/u;
   const humanSubject = /\b(people|persons?|portraits?|females?|males?|women|woman|men|man|children|girls?|boys?|models?)\b|女性|男性|女孩|男孩|人物|人像|肖像|少女|少年|ポートレート/u;

@@ -539,7 +539,7 @@ for (const planning of ['no key', 'rejected request', 'timeout', 'off-style mode
       wallhavenQueries: ['Alice digital_art', 'Alice CGI'] };
     let plannerCalls = 0;
     const pending = require('../core/ai-search').search({
-      prompt: 'Alice character illustration digital.art anime/style CGI 厚涂', context: { genre: 'people', animeOnly: false },
+      prompt: 'Alice character illustration digital.art anime/style CGI 厚涂 8K wallpaper', context: { genre: 'people', animeOnly: false },
       credentials: { aiApiKey: planning === 'no key' ? '' : 'fixture', serperKey: 'fixture', braveKey: 'fixture',
         pexels: 'fixture', unsplash: 'fixture' }, providers: isolatedProviders(capture), timeoutMs: 200,
       fetchFn: async (url, options) => {
@@ -561,6 +561,7 @@ for (const planning of ['no key', 'rejected request', 'timeout', 'off-style mode
       'wallhaven.cc', 'api.unsplash.com', 'api.pexels.com']));
     for (const { hostname, query } of requests) {
       assert.match(query, /Alice/, hostname);
+      assert.match(query, /8K/i, hostname);
       const positive = hostname === 'wallhaven.cc' ? query.split(' ').filter(q => !q.startsWith('-')).join(' ') : query;
       assert.doesNotMatch(positive, /character|illustration|digital|anime|\bstyle\b|cgi|厚涂/i, hostname);
     }
@@ -580,7 +581,12 @@ test('a media-only photo query sends no planner or image requests', async () => 
 
 for (const planning of ['rule fallback', 'model']) {
   test('media-only phrases generate no image requests via ' + planning, async () => {
-    for (const phrase of ['digital.art', 'digital/art', 'digital／art', 'anime style', 'anime-style', 'in the style of anime', 'anime/style 4K wallpaper']) {
+    const formats = ['4K', '8K', '5K', '6K', '2K', '1080p', '1440p', '2160p', '720p', '1080i',
+      'UHD', 'QHD', 'FHD', 'HD', 'WQHD', 'Full HD', 'Ultra HD', '1920x1080', '3840×2160',
+      'high-resolution desktop', 'vertical', 'horizontal ultrawide', 'full high definition', '超高清', '高畫質'];
+    const phrases = ['digital.art', 'digital/art', 'digital／art', 'anime style', 'anime-style', 'in the style of anime',
+      ...formats.map(format => 'anime/style ' + format + ' wallpaper')];
+    for (const phrase of phrases) {
       const model = planning === 'model';
       const images = [];
       let plannerCalls = 0;

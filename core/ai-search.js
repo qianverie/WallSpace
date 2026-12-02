@@ -274,6 +274,11 @@ const mediaExpression = new RegExp(
   `(?<![a-z0-9])${stylePrefix}(?:character${querySeparator})?(?:${mediaPhrases})` +
   `(?:${querySeparator}(?:styles?|styled))?(?![a-z0-9])`, 'giu');
 
+// These modifiers can refine a subject but cannot supply one on their own.
+const resolutionModifiers = /\b(?:\d{2,5}\s*[x×]\s*\d{2,5}(?:\s*(?:px|pixels?))?|\d+(?:\.\d+)?\s*k|\d{3,5}\s*[pi]|(?:full|quad|ultra|super)\s*hd|uwqhd|wqhd|[ufq]?hd|sd|hq|hdr(?:10)?)\b/gi;
+const qualityModifiers = /\b(?:(?:(?:ultra|full)\s+)?(?:high|hi)\s+(?:quality|def(?:inition)?|res(?:olution)?)|resolution)\b|(?:超高|高|超)清|高(?:分辨率|解析度|[画畫][质質]|[质質]量)/gi;
+const wallpaperModifiers = /\b(?:(?:(?:desktop|mobile|phone|vertical|horizontal|ultrawide|widescreen)\s+)*(?:wallpapers?|backgrounds?)(?:\s+for\s+(?:desktop|mobile|phones?))?|characters?|styles?|styled)\b|(?:桌面|手[机機]|[电電][脑腦])?(?:壁[纸紙]|背景[图圖]?)|角色/gi;
+
 // Strip conflicting media before adding genre and resolution hints. The same
 // check at dispatch covers planner expansions and timeout fallbacks.
 function searchQuery(value, animeOnly) {
@@ -283,8 +288,9 @@ function searchQuery(value, animeOnly) {
     .replace(mediaExpression, ' ')
     .replace(/(?:(?:游戏|遊戲|角色)?(?:插[画畫]|原[画畫])|(?:数字|數字|数码|數碼)(?:艺术|藝術|[绘繪][画畫])|[动動]漫|[动動][画畫]|漫[画畫]|二次元|厚[涂塗]|手[绘繪]|板[绘繪]|(?:三[维維]|虚拟|虛擬)?渲染|アニメ|イラスト|レンダリング)(?:画风|畫風|风格|風格|風)?/gu, ' ')
     .replace(/[_-]*\s+[_-]*/g, ' ').trim();
-  if (!/[\p{L}\p{N}]/u.test(cleaned.replace(/\b(?:wallpapers?|4k|hd|uhd|characters?|styles?|styled)\b|高清|壁[纸紙]|角色/gi, ''))) return '';
-  return cleaned;
+  const subject = cleaned.replace(/[_-]/g, ' ').replace(resolutionModifiers, ' ')
+    .replace(qualityModifiers, ' ').replace(wallpaperModifiers, ' ');
+  return /[\p{L}\p{N}]/u.test(subject) ? cleaned : '';
 }
 
 function fallbackPlan(prompt, context = {}) {
