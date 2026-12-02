@@ -157,15 +157,25 @@ function createWindow() {
     }
   };
   const window = new BrowserWindow(opts);
+  const state = similarState(window.webContents);
   win = window;
   const controller = new WindowMode(window, screen, {
     initialMode: windowMode, saved,
     remember: windowBounds => saveWindowSettings({ windowBounds }),
     getAspect: () => primaryDisplayMetrics().aspect,
+    canRestoreNormal: (atTarget = true) => win === window && !app.isQuitting && !state.pendingClear &&
+      (!state.hidden || (state.showTarget === 'window' && atTarget)),
     onMode(mode) {
       windowMode = mode;
       saveWindowSettings({ windowMode: mode, pendingFeedback: '' });
-      if (!window.webContents.isDestroyed()) window.webContents.send('window:resized', { mode });
+    },
+    onSettled(ok, mode) {
+      if (win !== window || window.isDestroyed() || app.isQuitting) return;
+      if (mode && !window.webContents.isDestroyed()) window.webContents.send('window:resized', { mode });
+      // A queued mode request owns the next reveal, independently of this result.
+      if (!state.showTarget || state.pendingMode) return;
+      if (!ok || state.showTarget !== controller.toggleBase) state.showTarget = null;
+      else if (!state.pendingClear) presentWindow(window, state);
     }
   });
   modeController = controller;
@@ -178,15 +188,18 @@ function createWindow() {
     }, null, 2));
   }
   window.once('ready-to-show', () => {
-    window.show();
+    revealWindow(window);
     controller.start();
-    window.focus();
+  });
+  window.on('hide', () => {
+    if (!window.isVisible()) revokeSimilarWindow(window);
   });
   window.on('close', e => {
     controller.saveNormal();
-    if (!app.isQuitting) { e.preventDefault(); window.hide(); }
+    if (!app.isQuitting) { e.preventDefault(); hideWindow(window); }
   });
   window.once('closed', () => {
+    finishDeferredMode(state);
     if (win === window) { win = null; modeController = null; }
   });
   window.on('moved', () => controller.saveNormal());
@@ -203,16 +216,61 @@ function setWindowMode(mode) {
   if (app.isQuitting) return { ok: false, mode: windowMode };
   if (!win || win.isDestroyed()) createWindow();
   const next = mode === 'window' ? 'window' : 'immersive';
-  if (next !== modeController.toggleBase) {
-    dragOrigin = null;
-    if (modeController.ready && (win.isMinimized() || !win.isVisible())) showWindow();
+  const state = similarState(win.webContents);
+  const changed = next !== (state.pendingMode?.target ?? modeController.toggleBase);
+  // Restoring normal placement can reveal the window through maximize().
+  // Hold the native transition itself until this renderer acknowledges cleanup.
+  let pending;
+  if (state.pendingClear) {
+    state.pendingMode ??= Promise.withResolvers();
+    pending = state.pendingMode;
+    pending.target = next;
   }
-  return modeController.request(next);
+  if (changed) {
+    dragOrigin = null;
+    if (modeController.ready && (win.isMinimized() || !win.isVisible())) {
+      state.showTarget = next;
+      if (pending) win.webContents.send('similar:before-show', state.pendingClear);
+    }
+  }
+  return pending ? pending.promise : modeController.request(next);
 }
 
 function toggleWindowMode() {
-  const current = modeController?.toggleBase ?? windowMode;
+  const current = win && !win.isDestroyed()
+    ? similarState(win.webContents).pendingMode?.target ?? modeController.toggleBase : windowMode;
   return setWindowMode(current === 'window' ? 'immersive' : 'window');
+}
+
+function finishDeferredMode(state, controller) {
+  const pending = state.pendingMode;
+  if (!pending) return;
+  state.pendingMode = null;
+  pending.resolve(controller ? controller.request(pending.target) : { ok: false, mode: windowMode });
+}
+
+function revokeSimilarWindow(window) {
+  const sender = window.webContents;
+  const state = similarState(sender);
+  if (state.hidden) return;
+  state.showTarget = null;
+  state.hidden = true;
+  const revoked = state.ticket;
+  state.generation++;
+  state.ticket = null;
+  similarJobs.get(sender.id)?.abort();
+  if (revoked) {
+    state.pendingClear = revoked;
+    sender.send('similar:hidden', revoked);
+  }
+}
+
+function hideWindow(window) {
+  const state = similarState(window.webContents);
+  state.showTarget = null;
+  finishDeferredMode(state);
+  revokeSimilarWindow(window);
+  window.hide();
 }
 
 function showWindow() {
@@ -220,10 +278,26 @@ function showWindow() {
     createWindow();
     return;
   }
-  if (win.isMinimized()) win.restore();
-  if (!win.isVisible()) win.show();
-  try { win.moveTop(); } catch (e) { /* ignore */ }
-  win.focus();
+  revealWindow(win);
+}
+
+function revealWindow(window) {
+  const state = similarState(window.webContents);
+  state.showTarget = state.pendingMode?.target ?? modeController.toggleBase;
+  if (state.pendingClear) {
+    window.webContents.send('similar:before-show', state.pendingClear);
+    return;
+  }
+  modeController.prepareShow();
+}
+
+function presentWindow(window, state) {
+  state.showTarget = null;
+  state.hidden = false;
+  if (window.isMinimized()) window.restore();
+  if (!window.isVisible()) window.show();
+  try { window.moveTop(); } catch (e) { /* ignore */ }
+  window.focus();
 }
 
 /* ---------- tray + shortcuts ---------- */
@@ -231,7 +305,7 @@ function buildTray() {
   tray = new Tray(APP_ICON);
   tray.setToolTip('WALL／SCAPE — 双击显示');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '显示 / 隐藏', click: () => win && (win.isVisible() ? win.hide() : showWindow()) },
+    { label: '显示 / 隐藏', click: () => win && (win.isVisible() ? hideWindow(win) : showWindow()) },
     { label: '窗口模式 / 沉浸模式', click: toggleWindowMode },
     { type: 'separator' },
     { label: '下一张', click: () => step(1) },
@@ -245,7 +319,7 @@ function buildTray() {
 
 function registerShortcuts() {
   const pairs = [
-    ['CommandOrControl+Alt+W', () => win && (win.isVisible() ? win.hide() : showWindow())],
+    ['CommandOrControl+Alt+W', () => win && (win.isVisible() ? hideWindow(win) : showWindow())],
     ['CommandOrControl+Alt+M', toggleWindowMode],
     ['CommandOrControl+Alt+Right', () => step(1)],
     ['CommandOrControl+Alt+Left', () => step(-1)],
@@ -735,8 +809,37 @@ ipcMain.on('sources:start', ({ sender }, onlyWallhaven) => {
 ipcMain.handle('wallpaper:startupPaper', () => loadStartupPaper());
 
 const similarJobs = new Map();
-ipcMain.on('similar:cancel', ({ sender }) => similarJobs.get(sender.id)?.abort());
-ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filters = {} }) => {
+const similarWindows = new WeakMap();
+function similarState(sender) {
+  if (!similarWindows.has(sender)) similarWindows.set(sender, { generation: 0, sequence: 0, ticket: null, hidden: false });
+  return similarWindows.get(sender);
+}
+function similarVisible(sender) {
+  return Boolean(BrowserWindow.fromWebContents(sender)?.isVisible());
+}
+function currentTicket(sender, ticket) {
+  const active = similarState(sender).ticket;
+  return Boolean(active && ticket && active.generation === ticket.generation &&
+    active.requestId === ticket.requestId && active.revision === wallhavenAccessRevision);
+}
+ipcMain.on('similar:begin', event => {
+  const state = similarState(event.sender);
+  if (!similarVisible(event.sender)) { event.returnValue = null; return; }
+  state.hidden = false;
+  similarJobs.get(event.sender.id)?.abort();
+  state.ticket = { generation: state.generation, requestId: ++state.sequence, revision: wallhavenAccessRevision };
+  event.returnValue = state.ticket;
+});
+ipcMain.on('similar:current', (event, ticket) => {
+  event.returnValue = currentTicket(event.sender, ticket) && similarVisible(event.sender);
+});
+ipcMain.on('similar:cancel', ({ sender }, ticket) => {
+  if (!currentTicket(sender, ticket)) return;
+  similarState(sender).ticket = null;
+  similarJobs.get(sender.id)?.abort();
+});
+ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filters = {}, ticket }) => {
+  if (!currentTicket(sender, ticket) || !similarVisible(sender)) return [];
   similarJobs.get(sender.id)?.abort();
   const job = new AbortController();
   const id = sender.id;
@@ -747,27 +850,45 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
   const revision = wallhavenAccessRevision;
   try {
     const access = currentWallhavenAccess();
-    const allowed = item => item.source !== 'wallhaven' ||
-      access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity || 'sfw')] === '1';
-    if (!allowed(reference)) return [];
+    const scope = providers.wallhavenScope(access);
+    const current = () => !signal.aborted && currentTicket(sender, ticket) && similarVisible(sender) &&
+      similarJobs.get(id) === job && revision === wallhavenAccessRevision &&
+      scope === providers.wallhavenScope(currentWallhavenAccess());
+    const allowed = item => current() && (item.source !== 'wallhaven' ||
+      item.evidence?.scope === scope && access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity)] === '1');
+    const saved = [...store.state.favorites, ...store.state.history];
+    const legacyIds = new Set(saved.filter(item => item.source === 'wallhaven' && !item.evidence?.scope &&
+      /^wallhaven:[a-z0-9]+$/.test(item.id)).map(item => item.id));
+    const recover = async id => {
+      if (!current() || access.mask === '000') return null;
+      const item = await providers.recoverWallhavenItem(id, access, signal).catch(() => null);
+      return item && item.id === id && allowed(item) ? item : null;
+    };
+    let recoveredReference = false;
+    if (!allowed(reference)) {
+      if (reference.source !== 'wallhaven' || reference.evidence?.scope || !legacyIds.has(reference.id)) return [];
+      const indexed = items.find(item => item.id === reference.id && item.source === 'wallhaven' && allowed(item));
+      reference = indexed || await within(recover(reference.id), signal);
+      if (!reference || !current()) return [];
+      recoveredReference = !indexed;
+    }
     const allowedCandidate = item => allowed(item) && matchesAnimeStyle(item, filters.animeOnly, filters.genre) &&
       matchesGenre(item, filters.genre || 'all');
     const wh = reference.source === 'wallhaven' && /^wallhaven:([a-z0-9]+)$/.exec(reference.id);
-    let related = [];
-    if (wh && access.mask !== '000') {
-      const relatedSignal = AbortSignal.any([signal, AbortSignal.timeout(3200)]);
-      const result = await within(providers.wallhavenPage({ query: 'like:' + wh[1], access,
-        ratio: filters.ratio, resolution: filters.resolution, genre: filters.genre, animeOnly: filters.animeOnly,
-        signal: relatedSignal }), relatedSignal).catch(() => null);
-      related = result?.items || [];
-    }
-    if (signal.aborted) return [];
-    const found = await within(require('./core/similar').findSimilar({ reference, related, filters, allowed: allowedCandidate, signal,
+    const searchPage = async query => {
+      const page = await providers.wallhavenPage({ query, recall: true, access, signal,
+        ratio: filters.ratio, resolution: filters.resolution, genre: filters.genre, animeOnly: filters.animeOnly });
+      return page.items;
+    };
+    const { findSimilar, evidenceProfile } = require('./core/similar');
+    const found = await within(findSimilar({ reference, filters, allowed: allowedCandidate, signal,
+      canRead: allowed, scope, legacyIds, recover, recoveredReference,
+      nativeQuery: wh && 'like:' + wh[1], searchPage: access.mask !== '000' ? searchPage : null,
       fetch: (url, options) => sender.session.fetch(url, options),
-      readTags: item => providers.wallhavenTags(item, access, signal).catch(() => []),
-      catalog: [...extra.slice(0, 80), ...store.state.favorites, ...items, ...store.state.history] }), signal);
-    if (signal.aborted || revision !== wallhavenAccessRevision || similarJobs.get(id) !== job) return [];
-    return found.filter(row => allowedCandidate(row.item));
+      readTags: item => providers.wallhavenTags(item, access, signal, undefined, true),
+      catalog: [...extra, ...store.state.favorites, ...items, ...store.state.history] }), signal);
+    if (!current()) return [];
+    return found.filter(row => allowedCandidate(evidenceProfile(row.item).clean));
   } catch (error) {
     if (signal.aborted) return [];
     throw error;
@@ -1056,7 +1177,26 @@ ipcMain.on('window:dragMove', () => {
 });
 ipcMain.on('window:dragEnd', () => { dragOrigin = null; });
 
-ipcMain.handle('window:hide', () => { if (win) win.hide(); return true; });
+ipcMain.on('similar:cleared', ({ sender }, ticket) => {
+  const state = similarState(sender);
+  if (!state.pendingClear || state.pendingClear.generation !== ticket?.generation ||
+      state.pendingClear.requestId !== ticket.requestId) return;
+  state.pendingClear = null;
+  const window = BrowserWindow.fromWebContents(sender);
+  if (window && window === win && !window.isDestroyed() && !app.isQuitting) {
+    if (state.pendingMode) finishDeferredMode(state, modeController);
+    else if (state.showTarget) modeController.prepareShow();
+  }
+});
+ipcMain.on('window:generation', event => {
+  event.returnValue = similarVisible(event.sender) ? similarState(event.sender).generation : null;
+});
+ipcMain.handle('window:hide', ({ sender }, generation) => {
+  const window = BrowserWindow.fromWebContents(sender);
+  if (!window || generation !== similarState(sender).generation) return false;
+  hideWindow(window);
+  return true;
+});
 ipcMain.handle('window:fullscreen', toggleWindowMode);
 ipcMain.handle('window:quit', () => { app.isQuitting = true; app.quit(); return true; });
 
@@ -1116,7 +1256,7 @@ if (!gotLock) {
         if (process.env.WS_DRAG === '1') {
           setTimeout(() => {
             // The probe must actually receive the OS mouse events.
-            win.show(); win.focus(); win.moveTop();
+            showWindow();
             try { win.setAlwaysOnTop(true); } catch (e) { /* ignore */ }
             const before = win.getBounds();
             const nh = win.getNativeWindowHandle();
@@ -1248,6 +1388,7 @@ if (!gotLock) {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  if (win && !win.isDestroyed()) finishDeferredMode(similarState(win.webContents));
   modeController?.saveNormal();
   modeController?.stop();
   clearTimeout(wallhavenSeedTimer);

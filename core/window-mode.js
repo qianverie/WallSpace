@@ -60,12 +60,14 @@ function normalPlacement(screen, saved, aspect) {
 // Serialize native transitions on one window. A toggle during an animation
 // reverses the last request, even if the first native event hasn't fired.
 class WindowMode {
-  constructor(win, screen, { initialMode, saved, remember, getAspect, onMode }) {
+  constructor(win, screen, { initialMode, saved, remember, getAspect, onMode, canRestoreNormal = () => true, onSettled }) {
     this.win = win;
     this.screen = screen;
     this.remember = remember;
     this.getAspect = getAspect;
     this.onMode = onMode;
+    this.canRestoreNormal = canRestoreNormal;
+    this.onSettled = onSettled;
     this.saved = saved;
     this.mode = initialMode;
     this.desired = initialMode;
@@ -89,15 +91,18 @@ class WindowMode {
     this.mode = this.nativeMode();
     this.observed = this.mode;
     if (this.mode === 'window' && expected === 'window' && this.saved?.maximized) {
-      this.win.maximize();
+      if (this.canRestoreNormal()) this.win.maximize();
+      else this.needsNormalRestore = true;
     }
     // If Windows ignored fullscreen:true, the constructor's bounds cover
     // the primary display. They must never become the saved normal bounds.
     const missedFullscreen = expected === 'immersive' && this.mode === 'window';
     this.startupMismatch = expected !== this.mode && this.mode !== this.desired;
-    if (missedFullscreen && this.desired === 'window') this.restoreNormal();
-    if (expected !== this.mode && this.mode === this.desired) this.onMode(this.mode);
     this.ready = true;
+    if (expected !== this.mode && this.mode === this.desired) {
+      this.settle(this.mode, true);
+      return;
+    }
     this.advance(missedFullscreen);
   }
 
@@ -113,7 +118,7 @@ class WindowMode {
   }
 
   get normal() {
-    return this.ready && !this.win.isDestroyed() && !this.pending &&
+    return this.ready && !this.win.isDestroyed() && !this.pending && !this.needsNormalRestore &&
       this.mode === 'window' && !this.win.isFullScreen() && !this.win.isMinimized();
   }
 
@@ -137,8 +142,14 @@ class WindowMode {
     this.win.setMinimumSize(minWidth, minHeight);
     this.win.setBounds(bounds);
     this.win.setAspectRatio(aspect);
-    if (this.saved?.maximized) this.win.maximize();
     if (this.saved?.resizable === false) this.win.setResizable(false);
+    if (this.saved?.maximized) this.win.maximize();
+  }
+
+  prepareShow() {
+    if (this.pending) return; // finish() will deliver the outstanding reveal.
+    if (this.needsNormalRestore) this.advance(true);
+    else this.onSettled?.(true);
   }
 
   request(mode) {
@@ -152,7 +163,8 @@ class WindowMode {
   advance(skipSnapshot = false) {
     if (!this.ready || this.pending) return;
     if (this.nativeMode() === this.desired) {
-      if (this.mode !== this.desired || this.observed !== this.desired) this.settle(this.desired, true);
+      const changed = this.mode !== this.desired || this.observed !== this.desired;
+      if (changed || (this.needsNormalRestore && this.canRestoreNormal())) this.settle(this.desired, true, changed);
       else this.finish(true);
       return;
     }
@@ -204,7 +216,7 @@ class WindowMode {
     this.settle(mode, true);
   }
 
-  settle(mode, ok) {
+  settle(mode, ok, reportMode = true) {
     clearTimeout(this.timer);
     this.observed = mode;
     if (ok && mode !== this.desired) {
@@ -215,21 +227,25 @@ class WindowMode {
       return;
     }
     this.pending = mode;
-    try {
-      if (mode === 'window') this.restoreNormal();
-      else this.win.setResizable(false);
-    } catch (error) {
-      console.warn('[window] Unable to restore window properties:', error.message);
-      ok = false;
-    }
-    this.pending = null;
-    if (mode === this.desired || this.startupMismatch) {
+    const publish = reportMode && (mode === this.desired || this.startupMismatch);
+    if (publish) {
       this.correctingLate = null;
       this.startupMismatch = false;
       this.mode = mode;
       this.onMode(mode);
     }
-    this.finish(ok);
+    try {
+      // A submitted native exit or its timeout can complete after hide.
+      // Hold geometry until this hide is cleared and a reveal is wanted.
+      this.needsNormalRestore = mode === 'window' && !this.canRestoreNormal(mode === this.desired);
+      if (mode === 'immersive') this.win.setResizable(false);
+      else if (!this.needsNormalRestore) this.restoreNormal();
+    } catch (error) {
+      console.warn('[window] Unable to restore window properties:', error.message);
+      ok = false;
+    }
+    this.pending = null;
+    this.finish(ok, publish ? mode : undefined);
   }
 
   stop() {
@@ -240,8 +256,9 @@ class WindowMode {
     this.finish(false);
   }
 
-  finish(ok) {
+  finish(ok, publishedMode) {
     for (const resolve of this.waiters.splice(0)) resolve({ ok, mode: this.mode });
+    this.onSettled?.(ok, publishedMode);
   }
 }
 

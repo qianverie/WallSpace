@@ -460,7 +460,7 @@ async function searchBingWeb(query, ratio, fetchFn) {
       ratio: width && height ? ratioOf(width, height) : null,
       tone: null,
       thumbUrl: isSafeHttpsUrl(thumbUrl) ? thumbUrl : fullUrl,
-      fullUrl,
+      fullUrl, originalUrl: fullUrl,
       pageUrl: isSafeHttpsUrl(meta.purl) ? meta.purl : fullUrl,
       license: domain + ' / 全网来源',
       date: '',

@@ -30,7 +30,7 @@ const I18N = {
     searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', allFailed: '全部图源均失败',
     plannerFallback: 'AI 规划失败，已使用关键词搜索', pauseAuto: '暂停自动加载', resumeAuto: '继续自动加载',
     previewLoading: '正在载入预览…', searchTimeout: '搜索超时', searchCooldown: '图源限流',
-    shortEdge: '短边 px', similar: '找相似壁纸', similarVisual: '配色与明暗布局相近', similarTags: '共同标签', similarLoading: '正在查找相似壁纸…', similarEmpty: '没有找到相似壁纸',
+    shortEdge: '短边 px', similar: '找相似壁纸', similarVisual: '配色与明暗布局相近', similarTags: '共同标签', similarLoading: '正在查找相似壁纸…', similarEmpty: '暂无强相关推荐', similarCharacter: '同为{0}', similarArtist: '同一作者 · {0}', similarSeries: '同一作品系列 · {0}', similarTopic: '同为{0}',
     scopeAll: '全部', scopeSaved: '收藏', scopeHistory: '历史',
     animeOnHint: '已开启 · 显示动漫、二次元与插画', animeOffHint: '已关闭 · 真实摄影 / 实拍，排除动漫与 CG 插画', genreAll: '全部题材', genreAnime: '动漫 / 二次元', genreLandscape: '风景', genrePeople: '人物', genreAnimals: '动物',
     genreArchitecture: '城市建筑', genreSpace: '太空', genreAbstract: '抽象极简', genreLabel: '题材',
@@ -124,7 +124,7 @@ const I18N = {
     searchLoading: 'Searching…', searchEmpty: 'No matching results', allFailed: 'All sources failed',
     plannerFallback: 'AI planning failed. Using keyword search.', pauseAuto: 'Pause auto-load', resumeAuto: 'Resume auto-load',
     previewLoading: 'Loading preview…', searchTimeout: 'Search timed out', searchCooldown: 'Source rate limit',
-    shortEdge: 'Short edge · px', similar: 'Find similar wallpapers', similarVisual: 'Similar palette and light pattern', similarTags: 'Shared tags', similarLoading: 'Finding similar wallpapers…', similarEmpty: 'No similar wallpapers found',
+    shortEdge: 'Short edge · px', similar: 'Find similar wallpapers', similarVisual: 'Similar palette and light pattern', similarTags: 'Shared tags', similarLoading: 'Finding similar wallpapers…', similarEmpty: 'No strong matches found', similarCharacter: 'Same character · {0}', similarArtist: 'Same creator · {0}', similarSeries: 'Same series · {0}', similarTopic: 'Shared subject · {0}',
     scopeAll: 'ALL', scopeSaved: 'SAVED', scopeHistory: 'HISTORY',
     animeOnHint: 'On · Anime, manga and illustration', animeOffHint: 'Off · Real photography, excluding anime, illustrations and CGI', genreAll: 'ALL THEMES', genreAnime: 'ANIME', genreLandscape: 'LANDSCAPE', genrePeople: 'PEOPLE', genreAnimals: 'ANIMALS',
     genreArchitecture: 'ARCHITECTURE', genreSpace: 'SPACE', genreAbstract: 'ABSTRACT', genreLabel: 'Themes',
@@ -218,7 +218,7 @@ const I18N = {
     searchLoading: '検索中…', searchEmpty: '一致する結果はありません', allFailed: 'すべての画像ソースで検索に失敗しました',
     plannerFallback: 'AI の計画に失敗したためキーワードで検索しました', pauseAuto: '自動読み込みを一時停止', resumeAuto: '自動読み込みを再開',
     previewLoading: 'プレビューを読み込み中…', searchTimeout: '検索タイムアウト', searchCooldown: '画像ソースのレート制限',
-    shortEdge: '短辺 px', similar: '似た壁紙を探す', similarVisual: '配色・明暗の配置が近い', similarTags: '共通タグ', similarLoading: '似た壁紙を検索中…', similarEmpty: '似た壁紙が見つかりません',
+    shortEdge: '短辺 px', similar: '似た壁紙を探す', similarVisual: '配色・明暗の配置が近い', similarTags: '共通タグ', similarLoading: '似た壁紙を検索中…', similarEmpty: '関連性の高い壁紙が見つかりません', similarCharacter: '同じキャラクター · {0}', similarArtist: '同じ作者 · {0}', similarSeries: '同じシリーズ · {0}', similarTopic: '共通の題材 · {0}',
     scopeAll: 'すべて', scopeSaved: 'お気に入り', scopeHistory: '履歴',
     animeOnHint: 'オン · アニメ・二次元・イラスト', animeOffHint: 'オフ · 写真・実写（アニメ・イラスト・CG を除く）', genreAll: 'すべてのテーマ', genreAnime: 'アニメ', genreLandscape: '風景', genrePeople: '人物', genreAnimals: '動物',
     genreArchitecture: '街・建築', genreSpace: '宇宙', genreAbstract: '抽象・ミニマル', genreLabel: 'テーマ',
@@ -1836,12 +1836,13 @@ function detailMetadata(item) {
 
 let previewSequence = null;
 let similarRequest = 0;
+let similarTicket = null;
 let wallhavenAccessRevision = 0;
 
 function openSimilar() {
   const dialog = $('#similar-dialog');
-  if (!S.current || dialog.open) return;
-  dialog.showModal();
+  if (!S.current || dialog.open && api.similarCurrent(similarTicket)) return;
+  if (!dialog.open) dialog.showModal();
   return refreshSimilar();
 }
 
@@ -1851,14 +1852,17 @@ async function refreshSimilar(extra = previewSequence || S.filtered) {
   const grid = $('#similar-grid');
   const status = $('#similar-status');
   const request = ++similarRequest;
+  const ticket = similarTicket = api.beginSimilar();
   grid.replaceChildren();
+  if (!ticket) { dialog.close(); return; }
+  const current = () => request === similarRequest && dialog.open && api.similarCurrent(ticket);
   status.textContent = t('similarLoading');
   try {
-    const found = await api.findSimilar(reference, extra.slice(0, 80), onlineFilters());
-    if (request !== similarRequest || !dialog.open) return;
+    const found = await api.findSimilar(reference, extra, onlineFilters(), ticket);
+    if (!current()) return;
     status.textContent = found.length ? '' : t('similarEmpty');
     const sequence = found.map(row => row.item);
-    for (const {item, shared, visual} of found) {
+    for (const {item, shared = [], entity, themes = []} of found) {
       const button = document.createElement('button');
       button.type = 'button';
       const img = new Image();
@@ -1866,19 +1870,23 @@ async function refreshSimilar(extra = previewSequence || S.filtered) {
       const title = document.createElement('span');
       title.textContent = customName(item) || item.title;
       const reason = document.createElement('small');
-      reason.textContent = [shared.length && t('similarTags') + ' · ' + shared.join(' / '),
-        visual && t('similarVisual')].filter(Boolean).join(' · ');
+      const label = evidence => evidence.labels?.[lang] || evidence.name;
+      const reasonKey = { character: 'similarCharacter', artist: 'similarArtist', series: 'similarSeries' };
+      const topics = themes.length === 1 ? t('similarTopic').replace('{0}', () => label(themes[0])) :
+        themes.map(label).join(lang === 'en' ? ' + ' : '＋');
+      reason.textContent = [entity && t(reasonKey[entity.kind]).replace('{0}', () => label(entity)), topics]
+        .filter(Boolean).join(' · ') || shared.join(' / ');
       button.title = reason.textContent;
       button.append(img, title, reason);
       button.addEventListener('click', () => {
-        if (request !== similarRequest || !dialog.open) return;
+        if (!current()) return;
         dialog.close();
         openDetail(item, cardsById.get(item.id), 0, sequence);
       });
       grid.appendChild(button);
     }
   } catch {
-    if (request === similarRequest && dialog.open) status.textContent = t('searchUnavailable');
+    if (current()) status.textContent = t('searchUnavailable');
   }
 }
 
@@ -2879,7 +2887,8 @@ function bind() {
   $('#similar-dialog').addEventListener('close', () => {
     if ($('#similar-dialog').open) return;
     similarRequest++;
-    api.cancelSimilar();
+    api.cancelSimilar(similarTicket);
+    similarTicket = null;
     $('#similar-grid').replaceChildren();
   });
   $('#sort-control').addEventListener('click', event => {
@@ -3218,6 +3227,14 @@ function bindApiEvents() {
     if (applyingPreview && applyingPreview === S.previewImage && key) $('#receipt').textContent = t(key);
   });
   api.on('wallhaven:updated', updateWallhavenIndex);
+  api.on('similar:hidden', revoked => {
+    if (!similarTicket || similarTicket.generation > revoked.generation) return;
+    similarTicket = null;
+    similarRequest++;
+    $('#similar-grid').replaceChildren();
+    const dialog = $('#similar-dialog');
+    if (dialog.open) dialog.close();
+  });
   api.on('wallhaven:access-changed', receiveWallhavenAccess);
   api.on('bootstrap:ready', d => {
     updateRecovery(d);
