@@ -2605,6 +2605,10 @@ function onlineFilters() {
 }
 
 function mergeOnlinePage(result, preserveOrder = true, refreshFirst = false) {
+  if (result.status === 'retryable') {
+    wallhavenNextSearchPage = result.nextPage;
+    throw new Error(result.code); // Both refresh and load-more back off and retry this cursor.
+  }
   if (!refreshFirst || wallhavenNextSearchPage === undefined) wallhavenNextSearchPage = result.nextPage;
   for (const item of result.items) onlineItems.set(item.id, item);
   const key = wallhavenBrowseKey();
@@ -2793,7 +2797,7 @@ async function submitSearch(userSubmitted = true, force = false) {
   if (onlineStatus === 'searchEmpty' && S.filtered.length) onlineStatus = '';
   if (force) mergeOnlinePage({
     items: result.items,
-    nextPage: result.failed.includes('wallhaven') ? wallhavenNextSearchPage : result.wallhavenNextPage
+    nextPage: result.failed.includes('wallhaven') ? wallhavenNextSearchPage ?? result.wallhavenNextPage : result.wallhavenNextPage
   }, true, true);
   else {
     onlineItems = new Map(result.items.map(item => [item.id, item]));

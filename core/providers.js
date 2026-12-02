@@ -412,15 +412,26 @@ function wallhavenRequest(access) {
   return access.key ? { headers: { 'X-API-Key': access.key }, followRedirects: 0 } : {};
 }
 
+function transientDetail(error) {
+  return error.name === 'TimeoutError' || ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(error.code) ||
+    error.status === 408 || (error.status >= 500 && error.status < 600);
+}
+
 const wallhavenTagCache = new Map();
 async function wallhavenTags(item, access, signal, expectedCategory) {
   const id = /^wallhaven:([a-z0-9]+)$/.exec(item.id)?.[1];
-  if (!id || item.source !== 'wallhaven' || signal?.aborted) return [];
+  signal?.throwIfAborted();
+  if (!id || item.source !== 'wallhaven') return [];
   const key = wallhavenScope(access) + '/' + id;
   let detail = wallhavenTagCache.get(key);
   if (!detail) {
-    const { data } = await json('https://wallhaven.cc/api/v1/w/' + id,
+    const request = () => json('https://wallhaven.cc/api/v1/w/' + id,
       { ...wallhavenRequest(access), signal, timeout: expectedCategory === 'anime' ? 4000 : 2200 });
+    const { data } = await request().catch(error => {
+      signal?.throwIfAborted();
+      if (!expectedCategory || !transientDetail(error)) throw error;
+      return request();
+    });
     if (data?.id !== id || access.mask[ratings.indexOf(data.purity)] !== '1') return [];
     detail = { category: data.category, purity: data.purity,
       tags: (data.tags || []).filter(t => typeof t?.name === 'string' && t.name.trim()) };
@@ -464,7 +475,8 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, u
   // A public list has 24 rows but usually no tags. Keep its order across smaller
   // verified pages so browsing does not skip unchecked rows or burst 24 detail calls.
   const listKey = verifyScene && wallhavenScope(access) + '/' + params;
-  const cached = offset && animeListPages.get(listKey);
+  const stored = verifyScene && animeListPages.get(listKey);
+  const cached = (offset || stored?.retryFirstWindow) && stored;
   signal?.throwIfAborted();
   const response = cached && Date.now() - cached.at < WALLHAVEN_TTL ? cached.response : await request().catch(async error => {
     if (signal?.aborted || error.code !== 'ECONNRESET') throw error;
@@ -517,27 +529,40 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, u
     && (!verifyScene || matchesGenre(item, genre));
   let items = candidates.filter(eligible);
   if (verifyScene || (verifyAbstract && !items.length)) {
-    const missing = candidates.filter(item => item.tags.length === 1 &&
-      (verifyScene || (!item.description && item.title === 'Wallhaven · ' + item.id.slice('wallhaven:'.length))));
+    const missing = candidates.filter(item => {
+      if (verifyScene) {
+        const evidence = { tags: item.tags };
+        return !matchesGenre(evidence, genre) && !matchesGenre(evidence, 'people');
+      }
+      return item.tags.length === 1 && !item.description && item.title === 'Wallhaven · ' + item.id.slice('wallhaven:'.length);
+    });
     const sample = new Set(verifyScene ? missing : missing.slice(0, 3));
+    let retryCode;
     const verified = await Promise.all(candidates.map(async item => {
       if (!sample.has(item)) return item;
       try {
         const tags = await wallhavenTags(item, access, signal, verifyScene ? 'anime' : 'general');
         if (tags.length) {
           const names = tags.map(tag => tag.name);
+          if (verifyScene && !matchesGenre({ tags: ['anime', ...names] }, genre)) return null;
           const title = item.title === 'Wallhaven · ' + item.id.slice('wallhaven:'.length)
             ? names.slice(0, 3).join(' / ') : item.title;
           return { ...item, title, tags: [...item.tags, ...names] };
         }
       } catch (error) {
         signal?.throwIfAborted();
-        if (error.name === 'AbortError' || error.code === 'ABORT_ERR' ||
-            error.code === 'COOLDOWN' || error.status === 429) throw error;
+        if (error.status === 404 || error.status === 410) return null;
+        if (!transientDetail(error)) throw error;
+        retryCode = error.name === 'TimeoutError' || error.code === 'ETIMEDOUT' ? 'TIMEOUT' : 'DETAIL_UNAVAILABLE';
       }
       return null; // A failed or reclassified detail cannot supply subject evidence.
     }));
     signal?.throwIfAborted();
+    const entry = verifyScene && animeListPages.get(listKey);
+    if (!offset && entry?.response === response) entry.retryFirstWindow = Boolean(retryCode);
+    if (retryCode) {
+      return { status: 'retryable', code: retryCode, items: [], nextPage: page, total: Number(response.meta?.total) || 0 };
+    }
     items = verified.filter(item => item && eligible(item));
   }
   const moreOnList = verifyScene && offset + DETAIL_PAGE_SIZE < response.data.length;
@@ -684,16 +709,19 @@ async function searchOnline(credentials, query, selectedSource = 'all', genre = 
       Promise.resolve().then(() => source.search(credentials, term, genre, { ...filters, signal: limit.signal })), limit.signal)));
     filters?.signal?.throwIfAborted();
   } finally { limit.close(); }
-  const issues = results.flatMap((r, index) => r.status === 'rejected'
-    ? [{ channel: sources[index].id, code: r.reason?.name === 'TimeoutError' ? 'TIMEOUT' : r.reason?.code || 'FAILED',
-      retryAt: r.reason?.retryAt }] : []);
+  const issues = results.flatMap((result, index) => {
+    if (result.status === 'fulfilled' && result.value.status !== 'retryable') return [];
+    const error = result.status === 'rejected' ? result.reason : result.value;
+    return [{ channel: sources[index].id, code: error?.name === 'TimeoutError' ? 'TIMEOUT' : error?.code || 'FAILED',
+      retryAt: error?.retryAt }];
+  });
   const items = results.flatMap(result => result.status === 'fulfilled' ? result.value.items || result.value : [])
     .filter(item => matchesAnimeStyle(item, filters.animeOnly, genre) && matchesGenre(item, genre));
   const paged = results[sources.findIndex(source => source.paged)]?.value;
   return {
     items, issues, total: sources.length, status: searchStatus(items, issues, sources.length),
     wallhavenNextPage: paged?.nextPage || null,
-    failed: sources.filter((_source, index) => results[index].status === 'rejected').map(source => source.id)
+    failed: issues.map(issue => issue.channel)
   };
 }
 

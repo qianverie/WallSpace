@@ -17,7 +17,7 @@ const wallpaperSearch = (() => {
   const photoSources = new Set(['unsplash', 'pexels', 'bing', 'commons']);
   const genres = {
     landscape: /\b(landscapes?|scenery|mountains?|forests?|lakes?|oceans?|rivers?|beaches|waterfalls?|deserts?|sunsets?|sunrises?)\b|风景|風景|山脉|山脈|森林|树林|海洋|山水|瀑布|日落|日出|湖泊/u,
-    animals: /\b(animals?|wildlife|cats?|kittens?|felines?|dogs?|pupp(?:y|ies)|shiba|dragons?|wyverns?|dinosaurs?|horses?|roosters?|chickens?|sharks?|snakes?|creatures?|crows?|ravens?|doves?|pigeons?|birds?|owls?|eagles?|fox(?:es)?|wolves|wolf|dolphins?|whales?|lions?|tigers?|pandas?|bears?|deer|rabbits?|bunn(?:y|ies)|butterfl(?:y|ies))\b|动物|動物|野生动物|[神猛]兽|神獸|[龍龙]|海豚|鲸|鯨|蝴蝶|乌鸦|烏鴉|鸽|鴿|貓|猫|猫咪|小猫|狗|小狗|柴犬|鸟|鳥|狐狸|狼|虎|狮|熊猫|鹿|兔/u,
+    animals: /\b(animals?|wildlife|cats?|kittens?|felines?|dogs?|pupp(?:y|ies)|shiba|dragons?|wyverns?|dinosaurs?|horses?|roosters?|chickens?|sharks?|snakes?|creatures?|crows?|ravens?|doves?|pigeons?|birds?|owls?|eagles?|fox(?:es)?|wolves|wolf|dolphins?|whales?|lions?|tigers?|pandas?|bears?|deer|totoros?|chinchillas?|rabbits?|bunn(?:y|ies)|butterfl(?:y|ies))\b|动物|動物|野生动物|栗鼠|毛丝鼠|毛絲鼠|トトロ|[神猛]兽|神獸|[龍龙]|海豚|鲸|鯨|蝴蝶|乌鸦|烏鴉|鸽|鴿|貓|猫|猫咪|小猫|狗|小狗|柴犬|鸟|鳥|狐狸|狼|虎|狮|熊猫|鹿|兔/u,
     architecture: /\b(architecture|cityscapes?|cities|city|buildings?|skyscrapers?|bridges?|castles?)\b|建筑|建築|城市|都市|楼宇|桥梁|天际线|街景/u,
     space: /\b(astronomy|galax(?:y|ies)|nebulae?|planets?|stars?|milky way|space)\b|太空|宇宙|星系|星云|行星|星空|銀河/u,
     abstract: /\b(abstract|minimal(?:ism|ist)?|geometr(?:ic|ical|y)|monochrome|gradients?|fractals?|textures?|light and shadow)\b|抽象|极简|極簡|几何|幾何|渐变|漸變|纹理|紋理|光影|ミニマル/u
@@ -25,6 +25,8 @@ const wallpaperSearch = (() => {
 
   const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  const subjectText = value => normalize(value)
+    .replace(/\b(?:portrait|landscape) (?:display|orientation|layout|mode|aspect ratio)\b|\b(?:orientation|layout) (?:portrait|landscape)\b/g, '').trim();
   const terms = value => normalize(value).split(' ').filter(Boolean);
   const matches = (entry, words) => words.every(word => entry.text.includes(word));
 
@@ -86,7 +88,8 @@ const wallpaperSearch = (() => {
   const isNonPeopleGenre = genre => Object.hasOwn(genres, genre);
   const characterLabel = /\b(characters?|protagonists?|waifu|hatsune miku|miku hatsune|sunraku)\b|角色|主人公|キャラクター|初音(?:未来|未來|ミク)/u;
 
-  function classify(item, tags, themeText) {
+  function classify(item, tags, fields) {
+    const themeText = fields.join(' ');
     const scores = new Map();
     const declared = new Set(item.genres || []);
     // Older Wallhaven snapshots may declare the requested genre without any item evidence.
@@ -116,17 +119,21 @@ const wallpaperSearch = (() => {
     const illustrated = item.source === 'nekos' || drawn || explicitAnime || (!photo && (animeSubject.test(themeText) || animalCostume || animeFigure)) || series;
     if (illustrated) scores.set('anime', curatedAnime ? 3 : 2);
 
-    // Wallhaven uses "portrait display" for image orientation, including animal wallpapers.
-    // An explicitly animal portrait likewise supplies no human subject on its own.
-    const animalSubjectPhrase = (phrase, subject) => genres.animals.test(subject) ? subject : phrase;
-    const figureText = themeText.replace(/\b(?:no|without) (?:people|characters?|humans?)\b/g, '')
-      .replace(/\bportrait (?:display|orientation|aspect ratio)\b/g, '')
-      .replace(/\bportrait of (?:an? |the )?(\w+)\b/g, animalSubjectPhrase)
-      .replace(/\b(\w+) (?:portrait|character)\b/g, animalSubjectPhrase);
+    // Look for the portrait subject in the same field, before descriptions of companions.
+    const animalSubjectPhrase = (phrase, description) => {
+      const [subject] = description.split(/\b(?:and|with|beside|near|holding|carrying|riding|petting|feeding|in|on|under|by|behind|of|at)\b/, 1);
+      return genres.animals.test(subject) ? description : phrase;
+    };
+    const figureText = fields.map(field => field
+      .replace(/\bportrait of (.+)/g, animalSubjectPhrase)
+      .replace(/\b(\w+) (?:portrait|character)\b/g, animalSubjectPhrase)
+    ).join(' ').replace(/\b(?:no|without) (?:people|characters?|humans?)\b/g, '');
     const characterRole = illustrated && /\b(?:horse(?:back)? riding|horseback riders?|pirates?|witch(?:es)?)\b/.test(
       figureText.replace(/\b(?:witch|pirate)(?: s)? (?:hats?|costumes?)\b/g, ''));
-    const characterPose = illustrated && !scores.has('animals') && /\blooking at viewer\b/.test(figureText) &&
-      /\b(?:open mouth|hair between eyes|twintails|princess)\b/.test(figureText);
+    const characterPose = illustrated && (
+      (/\blooking at viewer\b/.test(figureText) && /\b(?:hair between eyes|twintails|princess)\b/.test(figureText)) ||
+      (/\b(?:dress|skirt|school uniform)\b/.test(figureText) && /\b(?:long hair|hair between eyes|eyes|twintails)\b/.test(figureText))
+    );
     if (declared.has('people') || declared.has('characters') || item.source === 'nekos') scores.set('people', 3);
     else if (animalCostume || animeFigure || characterRole || characterPose || characterLabel.test(figureText) || realPerson.test(figureText) || humanSubject.test(figureText) ||
         /\bcosplay\b/u.test(themeText)) scores.set('people', 2);
@@ -165,10 +172,11 @@ const wallpaperSearch = (() => {
     }
     if (normalize(item.author) !== `${item.source} community`) add(item.author, 1);
     const filename = typeof item.localPath === 'string' ? item.localPath.split(/[\\/]/).pop() : '';
-    const themeText = normalize([generatedTitle ? '' : item.title, filename, ...tags,
-      item.source === 'local' ? '' : item.description].join(' '));
+    const subjectTags = tags.map(subjectText).filter(Boolean);
+    const fields = [generatedTitle ? '' : subjectText(item.title), subjectText(filename), ...subjectTags,
+      item.source === 'local' ? '' : subjectText(item.description)].filter(Boolean);
     const entry = { text: normalize([item.title, item.author, item.description, item.source, item.sourceLabel, ...tags].join(' ')),
-      words, ...classify(item, tags.map(normalize), themeText), date: String(item.date || '').replace(/\D/g, '') };
+      words, ...classify(item, subjectTags, fields), date: String(item.date || '').replace(/\D/g, '') };
     cache.set(item, entry);
     return entry;
   }

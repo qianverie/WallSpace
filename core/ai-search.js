@@ -923,19 +923,31 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   }
 
   if (enReady && providers && typeof providers.wallhavenPage === 'function') {
-    const options = { access, page: 1, genre: activeGenre, animeOnly: context.animeOnly, useQueryGenre: Boolean(context.genre && context.genre !== 'all'), resolution: context.resolution, sort: 'relevance', signal };
+    const options = { access, genre: activeGenre, animeOnly: context.animeOnly, useQueryGenre: Boolean(context.genre && context.genre !== 'all'),
+      resolution: context.resolution, sort: 'relevance', signal };
+    const secondQuery = whQuery2 && !hasCjk(whQuery2) ? whQuery2 : whQuery;
+    const distinctFallback = secondQuery !== whQuery || targetRatio !== 'any';
+    async function readQuery(query, ratio, followEmpty) {
+      let page = 1;
+      for (;;) {
+        signal.throwIfAborted();
+        const result = await providers.wallhavenPage({ ...options, query, ratio, page });
+        signal.throwIfAborted();
+        if (result.status === 'retryable') throw Object.assign(new Error('Wallhaven detail unavailable'), { code: result.code });
+        if (!followEmpty || result.items?.some(eligibleItem) || !Number.isSafeInteger(result.nextPage) || result.nextPage <= page) {
+          return result.items || [];
+        }
+        page = result.nextPage;
+        await new Promise(resolve => setImmediate(resolve)); // Let the shared deadline fire between cached pages.
+      }
+    }
+    const followEmpty = context.animeOnly && isNonPeopleGenre(activeGenre);
     let pendingFirst;
-    const first = () => pendingFirst ||= providers.wallhavenPage({ ...options, query: whQuery, ratio: targetRatio }).then(r => r.items || []);
+    const first = () => pendingFirst ||= readQuery(whQuery, targetRatio, followEmpty && !distinctFallback);
     addTask('Wallhaven', first);
-    addTask('Wallhaven', async () => {
-      const list = await first();
-      signal?.throwIfAborted();
-      if (list.length >= 12 || intent?.wallhavenTag) return [];
-      const query = whQuery2 && !hasCjk(whQuery2) ? whQuery2 : whQuery;
-      if (query === whQuery && targetRatio === 'any') return [];
-      const result = await providers.wallhavenPage({ ...options, query, ratio: 'any' });
-      return result.items || [];
-    });
+    if (distinctFallback && !intent?.wallhavenTag) {
+      addTask('Wallhaven', async () => (await first()).length >= 12 ? [] : readQuery(secondQuery, 'any', followEmpty));
+    }
   }
   if (enReady && providers && typeof providers.searchOnline === 'function') {
     for (const [source, label] of [['unsplash', 'Unsplash'], ['pexels', 'Pexels']]) {
@@ -948,6 +960,15 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     }
   }
 
+  function eligibleItem(entry) {
+    if (intent && !matchesCharacter(entry, intent)) return null;
+    const item = intent && (intent.series || intent.wallhavenTag) ? { ...entry, genres: [...new Set([...(entry.genres || []), 'people'])] } : entry;
+    if (!matchesAnimeStyle(item, context.animeOnly, context.genre)) return null;
+    if (context.genre !== 'anime' && !matchesGenre(item, context.genre)) return null;
+    if (requireLiteral && !matchesCharacter(item, { name: literal })) return null;
+    return item;
+  }
+
   const buckets = new Array(tasks.length);
   function snapshot() {
     const settled = buckets.filter(Boolean);
@@ -956,11 +977,8 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     const countByLabel = new Map();
     for (const bucket of settled) {
       for (const entry of bucket.items) {
-        if (intent && !matchesCharacter(entry, intent)) continue;
-        const item = intent && (intent.series || intent.wallhavenTag) ? { ...entry, genres: [...new Set([...(entry.genres || []), 'people'])] } : entry;
-        if (!matchesAnimeStyle(item, context.animeOnly, context.genre)) continue;
-        if (context.genre !== 'anime' && !matchesGenre(item, context.genre)) continue;
-        if (requireLiteral && !matchesCharacter(item, { name: literal })) continue;
+        const item = eligibleItem(entry);
+        if (!item) continue;
         const key = resourceKey(item);
         if (!key || seen.has(key)) continue;
         seen.add(key);

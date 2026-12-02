@@ -512,7 +512,7 @@ test('abstract detail cancellation and rate limits propagate alongside missing o
     Object.assign(new Error('HTTP 429'), { code: 'COOLDOWN', status: 429, retryAt: 1234 })]) {
     const providers = isolatedProviders(async url => {
       const { pathname } = new URL(url);
-      if (pathname.endsWith('/gone')) throw new Error('HTTP 404 from wallhaven.cc');
+      if (pathname.endsWith('/gone')) throw Object.assign(new Error('HTTP 404 from wallhaven.cc'), { status: 404 });
       if (pathname.endsWith('/stopped')) throw fatal;
       if (pathname.endsWith('/good')) return { data: { id: 'good', category: 'general', purity: 'sfw',
         tags: [{ name: 'geometry' }] } };
@@ -1218,7 +1218,7 @@ test('anime animal pages verify every list slot across cursors before it can rea
     if (pathname.includes('/w/')) {
       const id = pathname.split('/').pop();
       details.push(id);
-      if (id === 'a0') throw Error('HTTP 404');
+      if (id === 'a0') throw Object.assign(Error('HTTP 404'), { status: 404 });
       const tags = { a1: ['anime girls', 'cats'], a2: ['1girl', 'raven'], a3: ['fox girl', 'fox'],
         a4: ['Tingyun', 'animals'], a6: ['cats'], a8: ['dragon'], b0: ['whale'] }[id] || [];
       return { data: { id, purity: 'sfw', category: id === 'a6' ? 'general' : 'anime', tags: tags.map(name => ({ name })) } };
@@ -1248,4 +1248,194 @@ test('anime animal pages verify every list slot across cursors before it can rea
   h.state.genre = 'people';
   h.run('renderSearch()');
   assert.ok(Array.from(h.state.filtered, i => i.id).includes('neko'));
+});
+
+function animePageRows(ids, lastPage = 1) {
+  const row = { ...wallhavenResponse('sample', 1, lastPage).data[0], category: 'anime' };
+  return { data: ids.map(id => ({ ...row, id })), meta: { total: ids.length, last_page: lastPage } };
+}
+
+function animeDetail(id, tags) {
+  return { data: { id, purity: 'sfw', category: 'anime', tags: tags.map(name => ({ name })) } };
+}
+
+test('Wallhaven verifies orientation-only labels even when the listing claims an anime cat', async () => {
+  const reads = [];
+  const provider = isolatedProviders(async url => {
+    const { pathname } = new URL(url);
+    if (pathname.includes('/w/')) {
+      const id = pathname.split('/').pop();
+      reads.push(id);
+      return animeDetail(id, { girl: ['1girl', 'cat'], blank: ['portrait display'], good: ['chinchilla'] }[id]);
+    }
+    const list = animePageRows(['girl', 'blank', 'good', 'tagged']);
+    for (const row of list.data) {
+      row.title = 'Anime cat';
+      row.tags = row.id === 'tagged' ? ['cat'] : ['portrait display', '4K'];
+    }
+    return list;
+  });
+  const result = await provider.wallhavenPage({ genre: 'animals', animeOnly: true });
+  assert.deepEqual(reads.sort(), ['blank', 'girl', 'good']);
+  assert.deepEqual(result.items.map(i => i.id), ['wallhaven:good', 'wallhaven:tagged']);
+});
+
+for (const failure of ['HTTP 503', 'timeout']) {
+  test('anime detail ' + failure + ' retries once and keeps the grid cursor until recovery', async t => {
+    let unavailable = true, listReads = 0, detailReads = 0, cachedReads = 0;
+    const server = require('node:http').createServer((_req, res) => {
+      if (unavailable) res.writeHead(503).end();
+      else res.end(JSON.stringify(animeDetail('whale', ['blue whale'])));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const app = wallhavenApp(tempDir(t), async (url, options) => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/confirmed')) {
+        cachedReads++;
+        return animeDetail('confirmed', ['cat']);
+      }
+      if (pathname.endsWith('/whale')) {
+        detailReads++;
+        if (failure === 'timeout' && unavailable) throw new DOMException('detail timed out', 'TimeoutError');
+        return require('../core/fetch').json('http://127.0.0.1:' + server.address().port + pathname, options);
+      }
+      listReads++;
+      return animePageRows(['confirmed', 'whale'], 2);
+    });
+    const replies = [];
+    const h = harness({ wallhavenMore: async (...args) => {
+      const reply = await app.wallhavenMore(...args);
+      replies.push(reply);
+      return reply;
+    } });
+    h.state.animeOnly = true;
+    h.state.genre = 'animals';
+    h.state.sources = [{ id: 'wallhaven', configured: true }];
+    await h.run('loadMoreWallhaven()');
+    assert.equal(replies[0].status, 'retryable');
+    assert.equal(replies[0].code, failure === 'timeout' ? 'TIMEOUT' : 'DETAIL_UNAVAILABLE');
+    assert.equal(replies[0].nextPage, 1);
+    assert.equal(h.run('wallhavenMorePage()'), 1);
+    assert.equal(h.run('autoLoadFailures'), 1);
+    assert.equal(detailReads, 2);
+    assert.equal(h.state.filtered.length, 0);
+    unavailable = false;
+    await h.run('loadMoreWallhaven()');
+    assert.deepEqual(Array.from(h.state.filtered, i => i.id).sort(), ['wallhaven:confirmed', 'wallhaven:whale']);
+    assert.equal(h.run('wallhavenMorePage()'), 4);
+    assert.equal(h.run('autoLoadFailures'), 0);
+    assert.equal(detailReads, 3);
+    assert.equal(cachedReads, 1);
+    assert.equal(listReads, 1);
+  });
+}
+
+test('anime detail cancellation and 429 propagate without retry while 404 skips only its own row', async () => {
+  for (const fault of ['cancel', 'cooldown', 'gone', 'recover']) {
+    const controller = new AbortController();
+    const fatal = fault === 'cancel' ? new DOMException('canceled', 'AbortError')
+      : Object.assign(Error('limited'), { status: 429, code: 'COOLDOWN', retryAt: 9234 });
+    let attempts = 0;
+    const provider = isolatedProviders(async url => {
+      if (url.endsWith('/fault')) {
+        attempts++;
+        if (fault === 'cancel') controller.abort(fatal);
+        if (fault === 'gone') throw Object.assign(Error('gone'), { status: 404 });
+        if (fault === 'recover') {
+          if (attempts === 1) throw Object.assign(Error('gateway'), { status: 502 });
+          return animeDetail('fault', ['whale']);
+        }
+        throw fatal;
+      }
+      if (url.endsWith('/good')) return animeDetail('good', ['chinchilla']);
+      return animePageRows(['fault', 'good'], 2);
+    });
+    const page = provider.wallhavenPage({ genre: 'animals', animeOnly: true, signal: controller.signal });
+    if (fault === 'cancel' || fault === 'cooldown') await assert.rejects(page, err => err === fatal);
+    else {
+      const result = await page;
+      assert.deepEqual(result.items.map(i => i.id), fault === 'gone' ? ['wallhaven:good'] : ['wallhaven:fault', 'wallhaven:good']);
+      assert.equal(result.nextPage, 4);
+    }
+    assert.equal(attempts, fault === 'recover' ? 2 : 1);
+  }
+});
+
+test('AI keeps a single Wallhaven query and finds the ninth anime animal after an empty batch', async () => {
+  const cursors = [], reads = [];
+  let listReads = 0;
+  const provider = isolatedProviders(async url => {
+    const { pathname } = new URL(url);
+    if (pathname.includes('/w/')) {
+      const id = pathname.split('/').pop();
+      reads.push(id);
+      return animeDetail(id, id === 'slot9' ? ['blue whale'] : ['cat', '1girl']);
+    }
+    listReads++;
+    return animePageRows(Array.from({ length: 17 }, (_, i) => 'slot' + (i + 1)));
+  });
+  const result = await require('../core/ai-search').search({ prompt: 'whale', context: { genre: 'animals', animeOnly: true },
+    fetchFn: async () => Response.json({}), providers: { wallhavenPage: options => {
+      cursors.push([options.query, options.ratio, options.page]);
+      return provider.wallhavenPage(options);
+    } } });
+  assert.deepEqual(cursors, [['whale', 'any', 1], ['whale', 'any', 2]]);
+  assert.deepEqual(result.items.map(i => i.id), ['wallhaven:slot9']);
+  assert.equal(listReads, 1);
+  assert.equal(reads.length, 16);
+});
+
+test('landscape layout metadata alone cannot replace verified landscape tags', async () => {
+  const reads = [];
+  const provider = isolatedProviders(async url => {
+    if (url.includes('/w/')) {
+      const id = url.split('/').pop();
+      reads.push(id);
+      return animeDetail(id, id === 'real' ? ['mountain landscape'] : ['landscape orientation']);
+    }
+    const list = animePageRows(['layout', 'real']);
+    for (const item of list.data) Object.assign(item, { title: 'Anime landscape', tags: ['landscape display'] });
+    return list;
+  });
+  const result = await provider.wallhavenPage({ genre: 'landscape', animeOnly: true });
+  assert.deepEqual(reads, ['layout', 'real']);
+  assert.deepEqual(result.items.map(item => item.id), ['wallhaven:real']);
+});
+
+test('AI uses its original deadline when an empty anime batch leads to a slow next page', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pages = [], started = Promise.withResolvers();
+  const pending = require('../core/ai-search').search({ prompt: 'whale', context: { genre: 'animals', animeOnly: true },
+    timeoutMs: 1000, fetchFn: async () => Response.json({}), providers: { wallhavenPage: ({ page, signal }) => {
+      pages.push(page);
+      if (page === 1) return Promise.resolve({ items: [], nextPage: 2 });
+      started.resolve();
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    } } });
+  await started.promise;
+  t.mock.timers.tick(1000);
+  const result = await pending;
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(result.status, 'timeout');
+  assert.ok(result.issues.some(issue => issue.channel === 'Wallhaven' && issue.code === 'TIMEOUT'));
+});
+
+test('ordinary and AI search expose a retryable detail failure without consuming the cursor again', async () => {
+  const pages = [];
+  const retry = async ({ page }) => {
+    pages.push(page);
+    return { items: [], total: 48, nextPage: page, status: 'retryable', code: 'DETAIL_UNAVAILABLE' };
+  };
+  const context = { genre: 'animals', animeOnly: true };
+  const ordinary = await require('../core/providers').searchOnline({}, 'whale', 'all', 'animals', context, { sources: [
+    { id: 'wallhaven', paged: true, search: () => retry({ page: 1 }) }
+  ] });
+  assert.deepEqual(ordinary.failed, ['wallhaven']);
+  assert.equal(ordinary.issues[0].code, 'DETAIL_UNAVAILABLE');
+  assert.equal(ordinary.wallhavenNextPage, 1);
+  const ai = await require('../core/ai-search').search({ prompt: 'whale', context,
+    fetchFn: async () => Response.json({}), providers: { wallhavenPage: retry } });
+  assert.ok(ai.issues.some(issue => issue.channel === 'Wallhaven' && issue.code === 'DETAIL_UNAVAILABLE'));
+  assert.deepEqual(pages, [1, 1]);
 });

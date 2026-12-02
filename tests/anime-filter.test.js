@@ -206,3 +206,28 @@ test('illustrated animals retain their own subject, including animal portraits a
     'open mouth', 'Cosmic Princess Kaguya!', 'ahoge'] };
   assert.ok(matchesGenre(kaguya, 'people') && !matchesGenre(kaguya, 'space'));
 });
+
+test('human appearance outranks a companion cat while a gaze or open mouth alone does not', () => {
+  for (const tags of [['cat', 'looking at viewer', 'hair between eyes'], ['cat', 'long hair', 'dress', 'blue eyes'],
+    ['cat', 'dress', 'eyes']]) {
+    const item = { tags, medium: 'anime' };
+    assert.ok(matchesGenre(item, 'people') && !matchesGenre(item, 'animals'), tags.join(', '));
+  }
+  for (const tags of [['cat', 'looking at viewer', 'open mouth'], ['whale', 'blue eyes', 'looking at viewer'],
+    ['cat', 'long hair', 'open mouth']]) {
+    const item = { tags, medium: 'anime' };
+    assert.ok(matchesGenre(item, 'animals') && !matchesGenre(item, 'people'), tags.join(', '));
+  }
+});
+
+test('multiword animal portraits and chinchilla aliases keep their animal subject', () => {
+  for (const title of ['Anime portrait of a blue whale', 'Portrait of an Arctic fox', 'Portrait of a great horned owl',
+    'Totoro', 'Chinchilla', '栗鼠', '龍貓', '龙猫']) {
+    const item = { title, medium: 'anime' };
+    assert.ok(matchesGenre(item, 'animals') && !matchesGenre(item, 'people'), title);
+  }
+  for (const title of ['Portrait of Alice with a blue whale', 'Portrait of Alice']) {
+    const item = { title, tags: ['blue whale'], medium: 'anime' };
+    assert.ok(matchesGenre(item, 'people') && !matchesGenre(item, 'animals'), title);
+  }
+});

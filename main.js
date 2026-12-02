@@ -631,6 +631,10 @@ function browseWallhaven(options, reuseFirstPage = true) {
   if (wallhavenFirstRequests.has(key)) return wallhavenFirstRequests.get(key);
   const pending = requestWallhaven(options).then(result => {
     if (wallhavenFirstRequests.get(key) !== pending) return result;
+    if (result.status === 'retryable') {
+      wallhavenFirstPages.delete(key);
+      return result;
+    }
     if (wallhavenFirstPages.size >= 48) wallhavenFirstPages.clear();
     wallhavenFirstPages.set(key, { at: Date.now(), result });
     return result;

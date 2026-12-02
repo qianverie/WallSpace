@@ -113,7 +113,7 @@ function get(url, options = {}) {
 
 async function json(url, options = {}) {
   const r = await get(url, Object.assign({ accept: 'application/json' }, options));
-  if (r.status >= 400) throw new Error(`HTTP ${r.status} from ${new URL(url).host}`);
+  if (r.status >= 400) throw Object.assign(new Error(`HTTP ${r.status} from ${new URL(url).host}`), { status: r.status });
   const text = r.body.toString('utf8').replace(/^\uFEFF/, '');
   return JSON.parse(text);
 }
