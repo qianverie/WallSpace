@@ -153,3 +153,49 @@ test('rate limits, forbidden responses and deadlines remain distinct from a reac
     assert.equal(result.issues.length, code ? 2 : 0);
   }
 });
+
+
+test('unlisted model identities require whole names and matching character qualifiers in every frame', async () => {
+  for (const [prompt, candidate] of [['Malice from Wonderland', 'alice'], ['Alice from Wonderland', 'alice_(other_work)']]) {
+    const frames = [], posts = [];
+    const fetchFn = async url => {
+      const u = new URL(url);
+      if (u.hostname === 'api.openai.com') return Response.json({ choices: [{ message: { content: JSON.stringify({
+        character: 'Alice', series: 'Wonderland', characterTag: candidate, workTag: 'wonderland'
+      }) } }] });
+      if (u.pathname === '/autocomplete.php') return Response.json([{ value: candidate }]);
+      if (u.searchParams.get('s') === 'tag') {
+        const name = u.searchParams.get('name');
+        return new Response('<tag type="' + (name === 'wonderland' ? 3 : 4) + '" name="' + name + '"/>');
+      }
+      posts.push(url);
+      return Response.json([row(candidate + ' wonderland other_work', 33, 'general', u.hostname)]);
+    };
+    const result = await search({ prompt, context: ctx, credentials: { aiApiKey: 'fixture' },
+      fetchFn, onProgress: f => frames.push(f) });
+    assert.ok(frames.length > 0);
+    for (const f of [...frames, result]) assert.deepEqual(f.items, [], prompt);
+    assert.deepEqual(posts, []);
+  }
+});
+
+test('verified Wallhaven detail is published before the second detail times out and survives the deadline', async () => {
+  const frames = [], started = Promise.withResolvers();
+  const timer = new Map();
+  const clock = { setTimeout(fn, ms) { timer.set(ms, fn); return ms; }, clearTimeout(ms) { timer.delete(ms); } };
+  const searchJob = search({ prompt: 'Hatsune Miku', context: ctx, timeoutMs: 1000, clock,
+    onProgress: f => frames.push(f), fetchFn: async url => {
+      const u = new URL(url);
+      if (u.hostname !== 'wallhaven.cc') return Response.json([]);
+      if (u.pathname.endsWith('/search')) return Response.json({ data: ['a', 'b'].map(id => ({ id, category: 'anime', purity: 'sfw' })) });
+      if (u.pathname.endsWith('/b')) { started.resolve(); return new Promise(() => {}); }
+      return Response.json({ data: { id: 'a', category: 'anime', purity: 'sfw', tags: [{ id: 3 }],
+        dimension_x: 3840, dimension_y: 2160, path: 'https://w.wallhaven.cc/a.png' } });
+    } });
+  await started.promise;
+  assert.ok(frames.some(f => f.completed < f.total && f.items.some(i => i.id === 'wallhaven:a')));
+  timer.get(1000)();
+  const final = await searchJob;
+  assert.equal(final.status, 'timeout');
+  assert.deepEqual(final.items.map(i => i.id), ['wallhaven:a']);
+});

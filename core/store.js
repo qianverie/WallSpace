@@ -144,7 +144,7 @@ class Store {
       }
       return JSON.stringify([item.source, item.sourceId || item.id]);
     }
-    const byKey = new Map(), ids = new Map(), remap = new Map();
+    const byKey = new Map(), ids = new Map();
     for (const item of [...current.favorites, ...current.history]) {
       const key = identity(item);
       if (!byKey.has(key)) byKey.set(key, item.id);
@@ -152,7 +152,7 @@ class Store {
     }
     function resolve(item) {
       const key = identity(item);
-      let id = byKey.get(key);
+      let id = ids.get(item.id) === key ? item.id : byKey.get(key);
       if (!id) {
         id = item.id;
         if (ids.has(id) && ids.get(id) !== key) {
@@ -163,14 +163,22 @@ class Store {
         ids.set(id, key);
         byKey.set(key, id);
       }
-      if (!remap.has(item.id)) remap.set(item.id, id);
       return id !== item.id && item.source !== 'local'
         ? { ...item, id, sourceId: item.sourceId || item.id } : { ...item, id };
     }
-    function merge(existing, incoming, history) {
-      const rows = new Map(existing.map(i => [identity(i), i]));
+    function merge(existing, incoming, history, mappings) {
+      const rows = existing.slice();
+      const first = new Map(), byId = new Map();
+      for (const [index, row] of rows.entries()) {
+        const key = identity(row);
+        if (!first.has(key)) first.set(key, index);
+        byId.set(row.id, index);
+      }
       for (const original of incoming) {
-        const item = resolve(original), key = identity(original), local = rows.get(key);
+        const item = resolve(original), key = identity(original);
+        const index = byId.get(item.id) ?? first.get(key);
+        const local = rows[index];
+        mappings.push([original.id, local?.id ?? item.id]);
         if (local) {
           summary.duplicate++;
           if (item.customName && local.customName && item.customName !== local.customName) summary.conflict++;
@@ -181,32 +189,72 @@ class Store {
           if (history && (!Number.isSafeInteger(local.at) || local.at < 0 || local.at > 8640000000000000 || item.at > local.at)) {
             kept = { ...kept, at: item.at };
           }
-          rows.set(key, kept);
+          rows[index] = kept;
         } else {
-          rows.set(key, item);
-          summary.added++;
+          first.set(key, rows.length);
+          byId.set(item.id, rows.length);
+          rows.push(item);
         }
       }
-      return [...rows.values()];
+      return rows;
     }
-    const allFavorites = merge(current.favorites, plan.favorites, false);
+    const favoriteMappings = [], historyMappings = [];
+    const allFavorites = merge(current.favorites, plan.favorites, false, favoriteMappings);
     const favorites = allFavorites.slice(0, Math.max(10000, current.favorites.length));
     summary.overLimit += allFavorites.length - favorites.length;
-    const history = merge(current.history, plan.history, true).sort((a, b) => (b.at || 0) - (a.at || 0));
+    const history = merge(current.history, plan.history, true, historyMappings).sort((a, b) => (b.at || 0) - (a.at || 0));
     const historyLimit = Math.max(60, current.history.length);
     summary.overLimit += Math.max(0, history.length - historyLimit);
+    const retainedHistory = history.slice(0, historyLimit);
+    const remap = new Map();
+    function recordRetained(rows, mappings, previous) {
+      const retainedIds = new Set(rows.map(item => item.id));
+      const existingIds = new Set(previous.map(item => item.id));
+      for (const id of retainedIds) if (!existingIds.has(id)) summary.added++;
+      for (const [sourceId, id] of mappings) if (retainedIds.has(id)) {
+        // A frame contains only a source ID. Ambiguous source IDs cannot be assigned.
+        remap.set(sourceId, remap.has(sourceId) && remap.get(sourceId) !== id ? null : id);
+      }
+    }
+    recordRetained(favorites, favoriteMappings, current.favorites);
+    recordRetained(retainedHistory, historyMappings, current.history);
+    const savedFavorites = new Set(current.favorites);
+    const savedHistory = new Set(current.history);
+    const count = { favorites: favorites.filter(i => !savedFavorites.has(i)).length,
+      history: retainedHistory.filter(i => !savedHistory.has(i)).length, framings: 0, profiles: 0 };
     const frames = new Map(current.libraryFramings || []);
     const localFrames = new Map(plan.localFramings);
     for (const [sourceId, frame] of plan.framings) {
-      const id = remap.get(sourceId) || sourceId;
+      const id = remap.get(sourceId);
+      if (!id) continue;
       const local = localFrames.get(id) || frames.get(id);
-      if (!local) frames.set(id, frame);
+      if (!local) { frames.set(id, frame); count.framings++; }
       else if (['x', 'y', 'zoom'].some(k => frame[k] !== local[k])) summary.conflict++;
     }
     const libraryFramings = [...frames];
-    if (commit) this.update({ favorites, history: history.slice(0, historyLimit), libraryFramings,
-      desktop: { ...current.desktop, profiles: { ...plan.profiles, ...current.desktop.profiles } } });
-    return { favorites, history: history.slice(0, historyLimit), framings: libraryFramings, summary };
+    const profiles = { ...current.desktop.profiles };
+    let unmatched = 0;
+    function wallpaperIdentity(m) {
+      return (m.backup && path.parse(m.backup).name.match(/^backup-([0-9a-f]{64})$/)?.[1]) ||
+        hashes.get(m.wallpaper) || m.wallpaper || '';
+    }
+    for (const entry of plan.profiles) {
+      const { key, profile } = entry, local = profiles[key];
+      if (local) {
+        const same = local.color === profile.color && local.position === profile.position &&
+          profile.monitors.every(m => local.monitors.some(n => n.id.toLowerCase() === m.id.toLowerCase() &&
+            wallpaperIdentity(m) === wallpaperIdentity(n)));
+        summary[same ? 'duplicate' : 'conflict']++;
+      } else {
+        profiles[key] = profile;
+        count.profiles++;
+        summary.added++;
+        if (entry.unmatched) unmatched++;
+      }
+    }
+    if (commit) this.update({ favorites, history: retainedHistory, libraryFramings,
+      desktop: { ...current.desktop, profiles } });
+    return { favorites, history: retainedHistory, framings: libraryFramings, summary, count, unmatched };
   }
 
   setMotionLibrary(files) {

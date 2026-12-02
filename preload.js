@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('wsp', {
   refreshSources: () => ipcRenderer.invoke('sources:refresh'),
   findSimilar: (reference, extra, filters) => ipcRenderer.invoke('similar:find', { reference, extra, filters }),
   cancelSimilar: () => ipcRenderer.send('similar:cancel'),
+  cancelSources: () => ipcRenderer.send('sources:cancel'),
   searchSources: (query, genre, filters) => ipcRenderer.invoke('sources:search', { query, genre, filters }),
   aiSearch: (id, prompt, context) => ipcRenderer.invoke('ai:search', { id, prompt, context }),
   aiCancel: id => ipcRenderer.send('ai:cancel', id),

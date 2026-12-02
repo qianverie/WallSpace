@@ -133,3 +133,157 @@ test('preview counts history outside the limit before saving the newest 60 valid
   const r = await backup.confirm(p.token);
   assert.deepEqual(r.history.map(i => i.at), Array.from({ length: 60 }, (_, i) => 64 - i));
 });
+
+
+test('real Chromium file-origin framings migrate read-only through a colliding favorite ID', async t => {
+  const { root, old, file, store, backup } = fixture(t);
+  const edge = path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe');
+  if (!fs.existsSync(edge)) return t.skip('Headless Edge required');
+  const profile = path.join(root, 'fixture-profile');
+  const page = path.join(root, 'old-renderer.html');
+  const id = 'local:same';
+  const { execFileSync } = require('node:child_process');
+  function writeStorage(script) {
+    fs.writeFileSync(page, '<meta charset="utf-8"><body><script>' + script + '</script>');
+    execFileSync(edge, ['--headless=new', '--disable-gpu', '--disable-extensions', '--disable-background-networking',
+      '--no-first-run', '--no-default-browser-check', '--user-data-dir=' + profile,
+      '--dump-dom', require('node:url').pathToFileURL(page).href], { windowsHide: true, timeout: 30000, stdio: 'ignore' });
+  }
+  const updated = { x: 0, y: 0.5, zoom: 2 };
+  const retained = remote('updated'), deleted = remote('deleted');
+  retained.id += String.fromCodePoint(0x96ea);
+  const put = (key, value) => 'localStorage.setItem(' + JSON.stringify('wallscape.framing:' + key) +
+    ',' + JSON.stringify(JSON.stringify(value)) + ');';
+  writeStorage(put(id, frame) + put(retained.id, frame) + put(deleted.id, frame) +
+    'localStorage.setItem("padding","a".repeat(2500000));');
+  // Recover the first log to a compressed SST, then place an update and a
+  // tombstone in the active log just as the older renderer would.
+  writeStorage('localStorage.removeItem("padding");' + put(retained.id, updated) +
+    'localStorage.removeItem("wallscape.framing:wallhaven:deleted");');
+  const db = path.join(old, 'userData', 'Local Storage', 'leveldb');
+  fs.cpSync(path.join(profile, 'Default', 'Local Storage', 'leveldb'), db, { recursive: true });
+  const snapshot = () => Object.fromEntries(fs.readdirSync(db).map(f => [f, fs.readFileSync(path.join(db, f))]));
+  const before = snapshot();
+  assert.ok(Object.keys(before).some(name => name.endsWith('.ldb')));
+  const localPath = path.join(store.dir, 'same.png');
+  fs.writeFileSync(localPath, png);
+  store.toggleFavorite({ id, title: 'local', source: 'local', localPath });
+  fs.writeFileSync(path.join(old, 'old.png'), Buffer.concat([png, png]));
+  fs.writeFileSync(file, JSON.stringify({ favorites: [{ id, title: 'old', source: 'local', localPath: 'old.png' }, retained, deleted] }));
+  const result = await backup.confirm((await backup.preview(old, 'legacy')).token);
+  const imported = result.favorites.find(f => f.title === 'old');
+  assert.notEqual(imported.id, id);
+  assert.deepEqual(new Map(new Store(store.dir).state.libraryFramings), new Map([[imported.id, frame], [retained.id, updated]]));
+  assert.deepEqual(snapshot(), before);
+  const appProfile = path.join(root, 'wallscape-user-data');
+  fs.renameSync(path.join(old, 'userData'), appProfile);
+  store.update({ libraryFramings: [] });
+  const viaProfile = createBackup({ store, imageDirectory: path.join(store.dir, 'desktop', 'images'),
+    desktop: { read: async () => null }, appProfile });
+  const again = await viaProfile.confirm((await viaProfile.preview(old, 'legacy')).token);
+  assert.deepEqual(again.framings, result.framings);
+  assert.equal(again.count.framings, 2);
+});
+
+test('missing assets and over-limit history cannot attach frames to a local collision', async t => {
+  const { backup, store, old, file } = fixture(t);
+  store.toggleFavorite(remote('mine'));
+  const history = Array.from({ length: 61 }, (_, i) => ({ ...remote(String(i)), at: i }));
+  const oversized = remote('oversized');
+  store.toggleFavorite(oversized);
+  const tooBig = path.join(old, 'large.png');
+  fs.writeFileSync(tooBig, png);
+  fs.truncateSync(tooBig, 90 * 1024 * 1024 + 1);
+  fs.writeFileSync(file, JSON.stringify({ favorites: [{ ...remote('mine'), localPath: 'absent.png' },
+    { ...oversized, localPath: 'large.png' }], history, framings: [
+      [remote('mine').id, frame], [oversized.id, frame], [history[0].id, frame], [history[1].id, frame]] }));
+  const preview = await backup.preview(old, 'legacy');
+  assert.equal(preview.summary.missing, 1);
+  assert.equal(preview.summary.overLimit, 2);
+  const result = await backup.confirm(preview.token);
+  assert.deepEqual(result.framings, [[history[1].id, frame]]);
+  fs.writeFileSync(file, JSON.stringify({ format: 'wallspace-library', version: 2, assets: {}, profiles: [], history: [],
+    favorites: [{ ...remote('mine'), asset: 'a'.repeat(64) }], framings: [[remote('mine').id, frame]] }));
+  const missing = await backup.confirm((await backup.preview(file)).token);
+  assert.equal(missing.summary.missing, 1);
+  assert.deepEqual(missing.framings, result.framings);
+});
+
+test('same-byte existing favorites retain both paths, IDs and names across import and restart', async t => {
+  const { store, old, file, backup } = fixture(t);
+  for (const title of ['one', 'two']) {
+    const localPath = path.join(store.dir, title + '.png');
+    fs.writeFileSync(localPath, png);
+    store.toggleFavorite({ id: title, title, localPath, source: 'local' });
+    store.renameFavorite(title, title + ' name');
+  }
+  const original = store.snapshot().favorites;
+  fs.writeFileSync(path.join(old, 'other.png'), Buffer.concat([png, png]));
+  fs.writeFileSync(file, JSON.stringify({ favorites: [{ id: 'three', title: 'three', source: 'local', localPath: 'other.png' }] }));
+  await backup.confirm((await backup.preview(old, 'legacy')).token);
+  const rows = new Store(store.dir).state.favorites;
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.slice(0, 2), JSON.parse(JSON.stringify(original)));
+});
+
+test('colliding import filename survives state write failure with memory and disk intact', async t => {
+  const { store, imageDirectory, old, file, backup } = fixture(t);
+  const digest = require('node:crypto').createHash('sha256').update(png).digest('hex');
+  const original = Buffer.concat([png, png]);
+  fs.mkdirSync(imageDirectory, { recursive: true });
+  const collision = path.join(imageDirectory, 'import-' + digest + '.png');
+  fs.writeFileSync(collision, original);
+  store.toggleFavorite({ id: 'existing', title: 'existing', source: 'local', localPath: collision });
+  const before = store.snapshot(), disk = fs.readFileSync(store.file);
+  fs.writeFileSync(path.join(old, 'incoming.png'), png);
+  fs.writeFileSync(file, JSON.stringify({ favorites: [{ id: 'new', title: 'new', source: 'local', localPath: 'incoming.png' }] }));
+  const p = await backup.preview(old, 'legacy');
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('state disk full'); });
+  await assert.rejects(backup.confirm(p.token), /state disk full/);
+  rename.mock.restore();
+  assert.deepEqual(store.snapshot(), before);
+  assert.deepEqual(fs.readFileSync(store.file), disk);
+  assert.deepEqual(fs.readFileSync(collision), original);
+  assert.deepEqual(fs.readdirSync(imageDirectory), [path.basename(collision)]);
+  const r = await backup.confirm((await backup.preview(old, 'legacy')).token);
+  assert.deepEqual(fs.readFileSync(r.favorites.find(f => f.id === 'new').localPath), png);
+  assert.deepEqual(fs.readFileSync(collision), original);
+});
+
+test('legacy monitor uses verified relocated backup and rejects two mismatching files', async t => {
+  const { backup, file, old, store } = fixture(t);
+  const digest = require('node:crypto').createHash('sha256').update(png).digest('hex');
+  const copy = path.join('data', 'backup-' + digest + '.png');
+  fs.writeFileSync(path.join(old, 'replaced.png'), Buffer.concat([png, png]));
+  fs.writeFileSync(path.join(old, copy), png);
+  const monitor = { id: 'old', x: 0, y: 0, width: 32, height: 32, wallpaper: 'replaced.png', backup: copy };
+  fs.writeFileSync(file, JSON.stringify({ favorites: [], desktop: { profiles: { layout: {
+    position: 0, color: 0, monitors: [monitor] } } } }));
+  const r = await backup.confirm((await backup.preview(old, 'legacy')).token);
+  assert.equal(r.count.profiles, 1);
+  assert.deepEqual(fs.readFileSync(Object.values(store.state.desktop.profiles)[0].monitors[0].wallpaper), png);
+  fs.writeFileSync(path.join(old, copy), Buffer.concat([png, png]));
+  const bad = await backup.confirm((await backup.preview(old, 'legacy')).token);
+  assert.equal(bad.summary.missing, 1);
+  assert.equal(bad.count.profiles, 0);
+});
+
+test('matched profile topology counts additions duplicates and conflicts in preview and commit', async t => {
+  const { store, imageDirectory, file } = fixture(t);
+  const m = { id: 'connected', x: 0, y: 0, width: 20, height: 10 };
+  const backup = createBackup({ store, imageDirectory, desktop: { read: async () => ({ monitors: [m] }) } });
+  const profile = { position: 1, color: 0, monitors: [{ ...m, id: 'former', asset: null }] };
+  for (const [index, classification] of ['added', 'duplicate', 'conflict'].entries()) {
+    if (index === 2) profile.color = 1234;
+    fs.writeFileSync(file, JSON.stringify({ format: 'wallspace-library', version: 2,
+      favorites: [], history: [], assets: {}, framings: [], profiles: [profile] }));
+    const p = await backup.preview(file), r = await backup.confirm(p.token);
+    assert.deepEqual(p.summary, { added: 0, duplicate: 0, conflict: 0, overLimit: 0, missing: 0, [classification]: 1 });
+    assert.deepEqual(r.summary, p.summary);
+    assert.equal(r.count.profiles, index === 0 ? 1 : 0);
+    const saved = Object.values(new Store(store.dir).state.desktop.profiles);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].color, 0);
+    assert.equal(saved[0].monitors[0].id, 'connected');
+  }
+});

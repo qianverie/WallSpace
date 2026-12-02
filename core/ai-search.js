@@ -395,13 +395,16 @@ async function planIntent(prompt, credentials, context = {}, fetchFn = null) {
     const validRatios = ['any', '16:9', '16:10', '4:3', '1:1', 'ultrawide', 'portrait'];
     const character = normalize(parsed.character), series = normalize(parsed.series);
     const original = normalize(prompt);
+    const mentions = name => (" " + original + " ").includes(" " + name + " ");
     const nameLike = /^[\p{Script=Han}\p{Script=Katakana}]{2,12}$/u.test(original) ||
       /^[A-Z][a-z]+(?:[ -][A-Z][a-z]+)?$/.test(prompt);
     const pendingName = context.animeOnly !== false && !isNonPeopleGenre(context.genre) && nameLike &&
       translateZhToEn(original) === original && genericCharacterPlan(parsed);
+    const claimedIdentity = character && series && !isNonPeopleGenre(context.genre);
+    const matchedIdentity = claimedIdentity && character !== series && mentions(character) && mentions(series);
     const plan = {
-      ...(pendingName ? { characterIntent: { pending: true } } : {}),
-      ...(!isNonPeopleGenre(context.genre) && character && series && character !== series && original.includes(character) && original.includes(series)
+      ...(pendingName || (claimedIdentity && !matchedIdentity) ? { characterIntent: { pending: true } } : {}),
+      ...(matchedIdentity
         ? { characterIntent: { name: character, series, aliases: [series] } } : {}),
       ...(typeof parsed.characterTag === 'string' && typeof parsed.workTag === 'string' ?
         { candidateTags: [parsed.characterTag.slice(0, 80), parsed.workTag.slice(0, 80)] } : {}),

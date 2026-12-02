@@ -1269,3 +1269,42 @@ test('anime animal pages verify every list slot across cursors before it can rea
   h.run('renderSearch()');
   assert.ok(Array.from(h.state.filtered, i => i.id).includes('neko'));
 });
+
+
+test('renderer mode switches abort both character IPC directions before late 429 responses', async t => {
+  const calls = [];
+  const cooldown = require('../core/fetch').createCooldown();
+  const api = openApp(tempDir(t), fakeDesktop(screens('main')), null, {
+    modules: { './core/ai-search': { search: opts => require('../core/ai-search').search({ ...opts, cooldown }) } },
+    fetch: (url, { signal }) => {
+      if (new URL(url).hostname !== 'safebooru.org') return Promise.resolve(Response.json([]));
+      const pending = Promise.withResolvers();
+      calls.push({ signal, pending });
+      return pending.promise;
+    }
+  });
+  const h = harness({ searchSources: api.searchSources, cancelSources: api.cancelSources,
+    aiSearch: api.aiSearch, aiCancel: api.aiCancel, on: api.on });
+  h.state.animeOnly = true;
+  h.$('#search').value = 'Frieren';
+  h.$('#search').fire('input');
+  const first = h.run('submitSearch()');
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 1);
+  h.$('#btn-ai-mode').fire('click');
+  await new Promise(setImmediate);
+  assert.ok(calls[0].signal.aborted);
+  assert.equal(calls.length, 2);
+  calls[0].pending.resolve(new Response('', { status: 429 }));
+  await first;
+  h.$('#btn-ai-mode').fire('click');
+  assert.ok(calls[1].signal.aborted);
+  calls[1].pending.resolve(new Response('', { status: 429 }));
+  await new Promise(setImmediate);
+  const third = h.run('submitSearch()');
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 3);
+  calls[2].pending.resolve(Response.json([]));
+  await third;
+  assert.doesNotThrow(() => cooldown.check('https://safebooru.org'));
+});

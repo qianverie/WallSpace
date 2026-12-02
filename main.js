@@ -377,7 +377,7 @@ const desktop = createDesktop({
   }
 });
 
-const backup = createBackup({ store, desktop, imageDirectory: path.join(desktopDirectory, 'images') });
+const backup = createBackup({ store, desktop, appProfile: app.getPath?.('userData'), imageDirectory: path.join(desktopDirectory, 'images') });
 
 const motion = createMotion({
   BrowserWindow, dialog, root: ROOT, store, readDesktop: desktop.read,
@@ -792,7 +792,9 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
 
 ipcMain.handle('sources:refresh', () => loadSources());
 const sourceJobs = new Map();
+ipcMain.on('sources:cancel', ({ sender }) => sourceJobs.get(sender.id)?.abort());
 ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = {}) => {
+  aiJobs.get(sender.id)?.controller.abort();
   sourceJobs.get(sender.id)?.abort();
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -991,6 +993,7 @@ ipcMain.on('ai:cancel', ({ sender }, id) => {
 
 ipcMain.handle('ai:search', async ({ sender }, { id, prompt, context } = {}) => {
   const senderId = sender.id;
+  sourceJobs.get(senderId)?.abort();
   aiJobs.get(senderId)?.controller.abort();
   const controller = new AbortController();
   const job = { id, controller };

@@ -74,7 +74,7 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
       return result ? [result] : [];
     });
   }
-  async function wallhaven() {
+  async function wallhaven(publish) {
     const id = intent.wallhavenTag.id;
     const options = wallhavenRequest(access);
     const { data } = await read('https://wallhaven.cc/api/v1/search?' +
@@ -98,7 +98,10 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
       const result = item('wallhaven', { id: row.id, width: detail.dimension_x, height: detail.dimension_y },
         ['wallhaven:id:' + id, intent.wallhavenTag.name], imageUrl(detail.path, 'wallhaven.cc'),
         imageUrl(detail.thumbs?.small, 'wallhaven.cc'), 'https://wallhaven.cc/w/' + row.id);
-      if (result) items.push(result);
+      if (result && !signal.aborted) {
+        items.push(result);
+        publish(items);
+      }
     }
     return items;
   }
@@ -116,7 +119,9 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
       const names = [intent.name, ...(intent.names || [])].map(normalize);
       const works = [intent.series, ...(intent.aliases || [])].map(normalize);
       const work = copyright && works.includes(normalize(copyright)) ? copyright : slug(intent.series);
-      const tag = candidate && names.includes(normalize(candidate.split('_(')[0])) ? candidate : slug(intent.name);
+      const qualified = candidate?.match(/^([^()]+)_\(([^()]+)\)$/u);
+      if (qualified && !works.includes(normalize(qualified[2]))) return [];
+      const tag = candidate && names.includes(normalize(qualified?.[1] || candidate)) ? candidate : slug(intent.name);
       if (![tag, work].every(s => /^[\p{L}\p{N}_:!()-]{2,80}$/u.test(s))) return [];
       const suggestions = await read('https://safebooru.org/autocomplete.php?q=' + encodeURIComponent(tag));
       if (!Array.isArray(suggestions) || !suggestions.some(row => row.value === tag || row.value === tag + '_(' + work + ')')) return [];
@@ -131,8 +136,16 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
       return booru('safebooru', [exact, work]);
     }]);
   }
+  if (!tasks.length && !signal.aborted) onProgress?.(snapshot());
   await Promise.all(tasks.map(async ([label, run]) => {
-    try { buckets.push({ label, items: await within(run(), signal) }); }
+    const bucket = { label, items: [] };
+    buckets.push(bucket);
+    const publish = items => {
+      if (signal.aborted) return;
+      bucket.items = items;
+      onProgress?.(snapshot());
+    };
+    try { bucket.items = await within(run(publish), signal); }
     catch (e) { issues.push(issue(label, e)); }
     completed++;
     if (!signal.aborted) onProgress?.(snapshot());

@@ -2781,6 +2781,7 @@ function canPrefetchWallhaven() {
 }
 
 function resetOnlineSearch() {
+  if (onlineStatus === 'searchLoading') api.cancelSources?.();
   clearTimeout(autoLoadTimer);
   autoLoadTimer = 0;
   autoLoadFailures = 0;
@@ -2954,6 +2955,7 @@ function bind() {
     paintAiMode();
     toast(t(S.aiMode ? 'aiModeOn' : 'aiModeOff'));
     if (S.aiMode) {
+      resetOnlineSearch();
       closeSuggestions();
       if ($('#search').value.trim()) submitAiSearch();
       else $('#search').focus();
