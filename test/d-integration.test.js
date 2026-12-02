@@ -1439,3 +1439,104 @@ test('ordinary and AI search expose a retryable detail failure without consuming
   assert.ok(ai.issues.some(issue => issue.channel === 'Wallhaven' && issue.code === 'DETAIL_UNAVAILABLE'));
   assert.deepEqual(pages, [1, 1]);
 });
+
+test('keyword search keeps page one loadable when the outer deadline expires during a Wallhaven detail', async t => {
+  let recovered = false, detailSignal;
+  const requests = [], more = [];
+  const server = require('node:http').createServer((req, res) => {
+    const { pathname } = new URL(req.url, 'http://localhost');
+    requests.push(pathname);
+    if (pathname.endsWith('/search')) {
+      const send = () => res.end(JSON.stringify(animePageRows(['whale'])));
+      if (recovered) send();
+      else setTimeout(send, 200);
+    } else if (recovered) res.end(JSON.stringify(animeDetail('whale', ['blue whale'])));
+    // The first detail stays in flight until the search deadline closes the socket.
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const provider = isolatedProviders((url, options) => {
+    const { pathname, search } = new URL(url);
+    if (!recovered && pathname.includes('/w/')) detailSignal = options.signal;
+    return require('../core/fetch').json('http://127.0.0.1:' + server.address().port + pathname + search, options);
+  });
+  const app = openApp(tempDir(t), fakeDesktop(screens('left', 'main')), null, { modules: {
+    './core/fetch': require('../core/fetch'),
+    './core/providers': { ...provider, searchOnline: (...args) => provider.searchOnline(...args, { timeoutMs: 600 }) }
+  } });
+  const h = harness({ searchSources: app.searchSources, wallhavenMore: (...args) => {
+    more.push(args.slice(0, 2));
+    return app.wallhavenMore(...args);
+  } });
+  h.state.sources = [{ id: 'wallhaven', configured: true, searchable: true }];
+  h.state.animeOnly = true;
+  h.state.genre = 'animals';
+  h.state.query = 'whale';
+  await h.run('submitSearch()');
+  assert.deepEqual(requests, ['/api/v1/search', '/api/v1/w/whale']);
+  assert.equal(detailSignal.reason.name, 'TimeoutError');
+  const receipt = h.run('onlineMeta');
+  assert.equal(receipt.status, 'timeout');
+  assert.equal(receipt.issues[0].code, 'TIMEOUT');
+  assert.equal(receipt.issues[0].retryable, true);
+  assert.equal(receipt.wallhavenNextPage, 1);
+  assert.equal(h.$('#btn-wallhaven-more').hidden, false);
+  recovered = true;
+  await h.run('loadMoreWallhaven()');
+  assert.deepEqual(more, [['whale', 1]]);
+  assert.deepEqual(Array.from(h.state.filtered, row => row.id), ['wallhaven:whale']);
+  assert.equal(h.run('wallhavenMorePage()'), null);
+});
+
+test('a parent abort or another source reaching the deadline does not turn Wallhaven cooldown into a retry page', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const search = require('../core/providers').searchOnline;
+  const stalled = () => new Promise(() => {});
+  const limited = { id: 'wallhaven', paged: true, search: () => {
+    throw Object.assign(new Error('HTTP 429'), { status: 429, code: 'COOLDOWN', retryAt: 12345 });
+  } };
+  const pending = search({}, 'whale', 'all', 'animals', {}, { timeoutMs: 100, sources: [limited, { id: 'slow', search: stalled }] });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(100);
+  const result = await pending;
+  assert.equal(result.wallhavenNextPage, null);
+  assert.deepEqual(result.issues.find(issue => issue.channel === 'wallhaven'), { channel: 'wallhaven', code: 'COOLDOWN', retryAt: 12345 });
+  assert.ok(result.issues.some(issue => issue.channel === 'slow' && issue.code === 'TIMEOUT'));
+  const parent = new AbortController();
+  const canceled = search({}, 'whale', 'all', 'animals', { signal: parent.signal },
+    { sources: [{ ...limited, search: stalled }] });
+  const reason = new DOMException('caller stopped the search', 'AbortError');
+  parent.abort(reason);
+  await assert.rejects(canceled, error => error === reason);
+});
+
+test('a failed first-page browse refresh reports the failure while load-more continues at page four', async () => {
+  const sources = [{ id: 'wallhaven', configured: true }], requests = [];
+  const row = id => ({ id, title: 'Anime whale', tags: ['anime', 'animals'] });
+  const h = harness({ refreshSources: async () => ({ items: [], sources }),
+    wallhavenMore: async (query, page, genre, _filters, refresh = false) => {
+      assert.equal(query, '');
+      assert.equal(genre, 'animals');
+      requests.push([page, refresh]);
+      if (refresh) return { status: 'retryable', code: 'DETAIL_UNAVAILABLE', items: [], nextPage: 1 };
+      return { items: [row('w' + page)], nextPage: page === 1 ? 4 : null };
+    } });
+  h.state.sources = sources;
+  h.state.animeOnly = true;
+  h.state.genre = 'animals';
+  await h.run('loadMoreWallhaven()');
+  assert.equal(h.run('wallhavenMorePage()'), 4);
+  await h.run('refresh()');
+  assert.equal(h.run('wallhavenMorePage()'), 4);
+  assert.equal(h.run('wallhavenBrowseFeeds.get(wallhavenBrowseKey()).nextPage'), 4);
+  assert.equal(h.run('autoLoadFailures'), 0);
+  assert.equal(h.$('#btn-refresh').title, h.run("t('searchUnavailable')"));
+  assert.equal(h.$('#btn-wallhaven-more').hidden, false);
+  await h.run('loadMoreWallhaven()');
+  assert.deepEqual(requests, [[1, false], [1, true], [4, false]]);
+  assert.deepEqual(Array.from(h.state.filtered, item => item.id).sort(), ['w1', 'w4']);
+  assert.equal(h.run('wallhavenMorePage()'), null);
+  await h.run('refresh()');
+  assert.equal(h.run('wallhavenMorePage()'), null);
+  assert.equal(h.$('#btn-wallhaven-more').hidden, true);
+});

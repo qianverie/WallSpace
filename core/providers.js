@@ -705,15 +705,26 @@ async function searchOnline(credentials, query, selectedSource = 'all', genre = 
   let results;
   try {
     limit.signal.throwIfAborted();
-    results = await Promise.allSettled(sources.map(source => within(
-      Promise.resolve().then(() => source.search(credentials, term, genre, { ...filters, signal: limit.signal })), limit.signal)));
+    results = await Promise.allSettled(sources.map(async source => {
+      try {
+        const pending = Promise.resolve().then(() => source.search(credentials, term, genre, { ...filters, signal: limit.signal }));
+        return await within(pending, limit.signal);
+      } catch (error) {
+        // The overall deadline can expire before Wallhaven returns its first page receipt.
+        const searchTimedOut = limit.signal.aborted && error === limit.signal.reason && error.name === 'TimeoutError';
+        if (source.id === 'wallhaven' && searchTimedOut) {
+          return { status: 'retryable', code: 'TIMEOUT', items: [], nextPage: 1 };
+        }
+        throw error;
+      }
+    }));
     filters?.signal?.throwIfAborted();
   } finally { limit.close(); }
   const issues = results.flatMap((result, index) => {
     if (result.status === 'fulfilled' && result.value.status !== 'retryable') return [];
     const error = result.status === 'rejected' ? result.reason : result.value;
     return [{ channel: sources[index].id, code: error?.name === 'TimeoutError' ? 'TIMEOUT' : error?.code || 'FAILED',
-      retryAt: error?.retryAt }];
+      retryAt: error?.retryAt, ...(result.value?.status === 'retryable' ? { retryable: true } : {}) }];
   });
   const items = results.flatMap(result => result.status === 'fulfilled' ? result.value.items || result.value : [])
     .filter(item => matchesAnimeStyle(item, filters.animeOnly, genre) && matchesGenre(item, genre));

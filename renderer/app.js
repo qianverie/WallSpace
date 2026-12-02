@@ -2569,6 +2569,8 @@ async function refresh() {
   wallhavenAutoAfter = 0;
   refreshing = true;
   paintWallhavenMore();
+  const refreshButton = $('#btn-refresh');
+  refreshButton.title = '';
   toast(t('refreshing'));
   const initialRequest = onlineRequest;
   try {
@@ -2584,16 +2586,20 @@ async function refresh() {
           if (request === onlineRequest) mergeOnlinePage(result, true, true);
         } catch (error) {
           if (request !== onlineRequest) return;
-          wallhavenNextSearchPage ??= 1;
-          autoLoadFailures = 1;
-          wallhavenAutoAfter = Date.now() + 6000;
+          if (wallhavenNextSearchPage === undefined) wallhavenNextSearchPage = 1;
+          if (wallhavenNextSearchPage === 1) {
+            autoLoadFailures = 1;
+            wallhavenAutoAfter = Date.now() + 6000;
+          }
           throw error;
         }
       }
     }
     toast(`${pad(S.items.length)} ${t('indexed')}`);
-  } catch { toast(t('searchUnavailable')); }
-  finally { refreshing = false; paintWallhavenMore(); loadGenreFeed(); queueWallhavenAutoLoad(); }
+  } catch {
+    refreshButton.title = t('searchUnavailable');
+    toast(refreshButton.title);
+  } finally { refreshing = false; paintWallhavenMore(); loadGenreFeed(); queueWallhavenAutoLoad(); }
 }
 
 function filteredWallhaven() {
@@ -2605,11 +2611,8 @@ function onlineFilters() {
 }
 
 function mergeOnlinePage(result, preserveOrder = true, refreshFirst = false) {
-  if (result.status === 'retryable') {
-    wallhavenNextSearchPage = result.nextPage;
-    throw new Error(result.code); // Both refresh and load-more back off and retry this cursor.
-  }
   if (!refreshFirst || wallhavenNextSearchPage === undefined) wallhavenNextSearchPage = result.nextPage;
+  if (result.status === 'retryable') throw new Error(result.code);
   for (const item of result.items) onlineItems.set(item.id, item);
   const key = wallhavenBrowseKey();
   if (key) {
