@@ -138,7 +138,7 @@ test('timed-out worker fails all pending calls, excludes replacement until close
 
 test('Windows native batch rechecks before each write with an isolated fake monitor API',
   { skip: process.platform !== 'win32' }, () => {
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
       '-File', path.join(__dirname, 'hardening-a-native.ps1')], { encoding: 'utf8', timeout: 12000, windowsHide: true });
     assert.equal(r.status, 0, r.stderr || r.error?.message);
   });

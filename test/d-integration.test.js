@@ -9,6 +9,7 @@ const { createRequire } = require('node:module');
 const { EventEmitter } = require('node:events');
 const { compileFunction } = require('node:vm');
 const { execFileSync } = require('node:child_process');
+const { fixtureWorker } = require('../test-support/fixture-worker');
 const { harness } = require('../test-support/renderer');
 const { Store } = require('../core/store');
 
@@ -1068,12 +1069,12 @@ function orientedJpeg(jpeg, orientation, littleEndian) {
 test('source measurement, framed pixels and original export agree for EXIF and distinct thumbnails',
   { skip: process.platform !== 'win32' }, async t => {
     const dir = tempDir(t);
-    const fixtures = (action, input) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive',
+    const fixtures = (action, input) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
       '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'test-support', 'orientation-images.ps1'), action, dir],
     { input, encoding: 'utf8', windowsHide: true });
     fixtures('generate');
     const jpeg = fs.readFileSync(path.join(dir, 'quadrants.jpg'));
-    const native = require('../core/wallpaper').createEngine();
+    const native = require('../core/wallpaper').createEngine({ spawnWorker: fixtureWorker(t) });
     t.after(() => native.dispose());
     const monitor = { id: 'fixture', active: true, index: 0, x: 0, y: 0, width: 512, height: 480, wallpaper: '' };
     const fake = fakeDesktop([monitor]);

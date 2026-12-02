@@ -150,7 +150,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
 
   async function read() {
     const result = await engine.run('desktop');
-    if (!result.ok) throw new Error(result.error);
+    if (!result.ok) throw Object.assign(new Error(result.error), { code: 'DESKTOP_UNAVAILABLE' });
     const monitors = result.desktop?.monitors;
     if (!validTopology(monitors) || monitors.some(m => typeof m.wallpaper !== 'string')) throw displayError();
     return result.desktop;
@@ -239,10 +239,11 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     const observations = recoveryRows(pending.receipt, pending.observations);
     const layout = topologyKey(before.monitors);
     let interrupted = false;
+    let snapshotError;
     let remaining = [...pending.remaining];
     const inspect = async () => {
       if (interrupted) return null;
-      const desktop = await read().catch(() => null);
+      const desktop = await read().catch(error => { snapshotError = error; return null; });
       if (!desktop || topologyKey(desktop.monitors) !== layout || (desktop.flags & 6) ||
           before.monitors.some(m => !desktop.monitors.some(n => n.id === m.id))) {
         interrupted = true;
@@ -252,7 +253,7 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
     };
     let current = await inspect();
     if (!current) return { ok: false, rollback: false, observations: recoveryRows(pending.receipt),
-      code: 'DESKTOP_CHANGED', error: displayError().message };
+      code: snapshotError?.code || 'DESKTOP_CHANGED', error: snapshotError?.message || displayError().message };
     // Position is shared by every screen. Restore it only while the whole
     // expected snapshot still matches, before restoring individual wallpapers.
     if (current.position !== before.position && sameDesktop(current, after)) {
@@ -325,7 +326,8 @@ function createDesktop({ directory, store, engine, decode, prepareImage }) {
       catch (error) { return { ok: false, rollback, observations, error: error.message }; }
     }
     return { ok: complete, desktop: current, rollback, observations,
-      error: complete ? undefined : 'Desktop recovery is incomplete' };
+      ...(snapshotError && { code: snapshotError.code }),
+      error: complete ? undefined : snapshotError?.message || 'Desktop recovery is incomplete' };
   }
 
   async function change(before, position, changes, owned = false, targetCurrent) {

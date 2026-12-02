@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { fixtureWorker } = require('../test-support/fixture-worker');
 const { EventEmitter, once } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { createEngine } = require('../core/wallpaper');
@@ -131,7 +131,8 @@ for (const [scenario, observed, allowed] of [
 test('a Windows worker reports the creation time seen by an independent observer',
   { skip: process.platform !== 'win32' }, async t => {
     let child;
-    const owner = createEngine({ spawnWorker(...args) { child = spawn(...args); return child; } });
+    const spawnFixture = fixtureWorker(t);
+    const owner = createEngine({ spawnWorker(...args) { child = spawnFixture(...args); return child; } });
     t.after(() => owner.dispose());
     const observer = createEngine();
     const identity = await owner.writerIdentity();

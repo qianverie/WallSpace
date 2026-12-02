@@ -30,6 +30,61 @@ using System.Runtime.InteropServices;
 public static class WspNative {
   [StructLayout(LayoutKind.Sequential)]
   public struct RECT { public int Left, Top, Right, Bottom; }
+  // QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS) returns explicit Win32 errors,
+  // including insufficient buffer if the topology changes between calls.
+  [StructLayout(LayoutKind.Sequential)]
+  struct Luid { public uint Low; public int High; }
+  [StructLayout(LayoutKind.Explicit, Size=72)]
+  struct DisplayPath {
+    // DISPLAYCONFIG_PATH_INFO starts with a 20-byte source followed by the target.
+    [FieldOffset(20)] public Luid Adapter;
+    [FieldOffset(28)] public uint Target;
+  }
+  [StructLayout(LayoutKind.Sequential, Size=64)]
+  struct DisplayMode { public uint Type; }
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  struct TargetName {
+    public uint Type, Size;
+    public Luid Adapter;
+    public uint Target, Flags, Technology;
+    public ushort Manufacturer, Product;
+    public uint Connector;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=64)] public string FriendlyName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] public string DevicePath;
+  }
+  [DllImport("user32.dll")]
+  static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+  [DllImport("user32.dll")]
+  static extern int QueryDisplayConfig(uint flags, ref uint paths, [Out] DisplayPath[] pathInfo,
+    ref uint modes, [Out] DisplayMode[] modeInfo, IntPtr topology);
+  [DllImport("user32.dll")]
+  static extern int DisplayConfigGetDeviceInfo(ref TargetName request);
+
+  public static void Check(string method, string device, int hr) {
+    if (hr != 0) throw new InvalidOperationException(
+      String.Format("{0}({1}): HRESULT 0x{2:X8}", method, device, hr));
+  }
+  static void CheckWin32(string method, int error) {
+    if (error != 0) Check(method, "active desktop", unchecked((int)0x80070000) | error);
+  }
+  public static string[] ActivePaths() {
+    const uint activeOnly = 2;
+    uint paths, modes;
+    CheckWin32("GetDisplayConfigBufferSizes", GetDisplayConfigBufferSizes(activeOnly, out paths, out modes));
+    var pathInfo = new DisplayPath[paths];
+    var modeInfo = new DisplayMode[modes];
+    CheckWin32("QueryDisplayConfig", QueryDisplayConfig(activeOnly, ref paths, pathInfo, ref modes, modeInfo, IntPtr.Zero));
+    var ids = new string[paths];
+    for (int i = 0; i < paths; ++i) {
+      var name = new TargetName { Type = 2, Size = (uint)Marshal.SizeOf(typeof(TargetName)),
+        Adapter = pathInfo[i].Adapter, Target = pathInfo[i].Target };
+      CheckWin32("DisplayConfigGetDeviceInfo", DisplayConfigGetDeviceInfo(ref name));
+      if (String.IsNullOrWhiteSpace(name.DevicePath)) throw new InvalidOperationException("Missing active monitor interface path.");
+      ids[i] = name.DevicePath;
+    }
+    return ids;
+  }
+
 }
 
 [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -60,44 +115,42 @@ public static class DesktopMonitors {
     public uint Index;
     public string Id;
     public WspNative.RECT Bounds;
-    public bool Active;
+    public int RectResult;
     public string Wallpaper;
   }
 
   public static Monitor[] Read(bool wallpapers) {
     var dw = (IDesktopWallpaper)new DesktopWallpaperClass();
-    try {
-      uint count;
-      if (dw.GetMonitorDevicePathCount(out count) != 0)
-        throw new InvalidOperationException("Cannot enumerate wallpaper displays.");
-      var monitors = new System.Collections.Generic.List<Monitor>();
-      for (uint index = 0; index < count; index++) {
-        IntPtr pointer;
-        if (dw.GetMonitorDevicePathAt(index, out pointer) != 0)
-          throw new InvalidOperationException("Cannot identify wallpaper display.");
-        string id;
-        try { id = Marshal.PtrToStringUni(pointer); }
-        finally { Marshal.FreeCoTaskMem(pointer); }
-        if (String.IsNullOrWhiteSpace(id)) throw new InvalidOperationException("Missing monitor ID.");
-        WspNative.RECT bounds;
-        int result = dw.GetMonitorRECT(id, out bounds);
-        Marshal.ThrowExceptionForHR(result);
-        var monitor = new Monitor {
-          Index = index, Id = id, Bounds = bounds,
-          Active = result == 0 && bounds.Right > bounds.Left && bounds.Bottom > bounds.Top
-        };
-        if (wallpapers && monitor.Active) monitor.Wallpaper = ReadPath(dw, id);
-        monitors.Add(monitor);
-      }
-      return monitors.ToArray();
-    } finally {
-      Marshal.ReleaseComObject(dw);
+    try { return Read(dw, wallpapers); }
+    finally { Marshal.ReleaseComObject(dw); }
+  }
+
+  public static Monitor[] Read(IDesktopWallpaper dw, bool wallpapers) {
+    uint count;
+    WspNative.Check("GetMonitorDevicePathCount", "desktop", dw.GetMonitorDevicePathCount(out count));
+    var monitors = new System.Collections.Generic.List<Monitor>();
+    for (uint index = 0; index < count; index++) {
+      IntPtr pointer;
+      WspNative.Check("GetMonitorDevicePathAt", index.ToString(), dw.GetMonitorDevicePathAt(index, out pointer));
+      string id;
+      try { id = Marshal.PtrToStringUni(pointer); }
+      finally { Marshal.FreeCoTaskMem(pointer); }
+      if (String.IsNullOrWhiteSpace(id)) throw new InvalidOperationException("Missing monitor ID.");
+      WspNative.RECT bounds;
+      int result = dw.GetMonitorRECT(id, out bounds);
+      var monitor = new Monitor {
+        Index = index, Id = id, Bounds = bounds,
+        RectResult = result
+      };
+      if (wallpapers && result == 0 && bounds.Right > bounds.Left && bounds.Bottom > bounds.Top) monitor.Wallpaper = ReadPath(dw, id);
+      monitors.Add(monitor);
     }
+    return monitors.ToArray();
   }
 
   private static string ReadPath(IDesktopWallpaper dw, string id) {
     IntPtr pointer;
-    Marshal.ThrowExceptionForHR(dw.GetWallpaper(id, out pointer));
+    WspNative.Check("GetWallpaper", id, dw.GetWallpaper(id, out pointer));
     try { return Marshal.PtrToStringUni(pointer) ?? ""; }
     finally { Marshal.FreeCoTaskMem(pointer); }
   }
@@ -107,9 +160,9 @@ public static class DesktopMonitors {
     try {
       int position;
       uint color, status;
-      Marshal.ThrowExceptionForHR(dw.GetPosition(out position));
-      Marshal.ThrowExceptionForHR(dw.GetBackgroundColor(out color));
-      Marshal.ThrowExceptionForHR(dw.GetStatus(out status));
+      WspNative.Check("GetPosition", "desktop", dw.GetPosition(out position));
+      WspNative.Check("GetBackgroundColor", "desktop", dw.GetBackgroundColor(out color));
+      WspNative.Check("GetStatus", "desktop", dw.GetStatus(out status));
       return new[] { position, (int)color, (int)status };
     } finally { Marshal.ReleaseComObject(dw); }
   }
@@ -118,12 +171,12 @@ public static class DesktopMonitors {
     var dw = (IDesktopWallpaper)new DesktopWallpaperClass();
     try {
       WspNative.RECT rect;
-      if (String.IsNullOrWhiteSpace(id) || dw.GetMonitorRECT(id, out rect) != 0 ||
-          rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+      WspNative.Check("GetMonitorRECT", id, dw.GetMonitorRECT(id, out rect));
+      if (rect.Right <= rect.Left || rect.Bottom <= rect.Top)
         throw new InvalidOperationException("Selected display is disconnected.");
       if (!String.Equals(ReadPath(dw, id), previous, StringComparison.OrdinalIgnoreCase))
         throw new InvalidOperationException("Wallpaper changed before write.");
-      Marshal.ThrowExceptionForHR(dw.SetWallpaper(id, path));
+      WspNative.Check("SetWallpaper", id, dw.SetWallpaper(id, path));
       if (!String.Equals(ReadPath(dw, id), path, StringComparison.OrdinalIgnoreCase))
         throw new InvalidOperationException("Windows wallpaper read-back did not match the requested file.");
     } finally { Marshal.ReleaseComObject(dw); }
@@ -131,7 +184,7 @@ public static class DesktopMonitors {
 
   public static void SetPosition(int position) {
     var dw = (IDesktopWallpaper)new DesktopWallpaperClass();
-    try { Marshal.ThrowExceptionForHR(dw.SetPosition(position)); }
+    try { WspNative.Check("SetPosition", "desktop", dw.SetPosition(position)); }
     finally { Marshal.ReleaseComObject(dw); }
   }
 
@@ -201,7 +254,7 @@ public static class DesktopMonitors {
 
   $desktopKey = 'HKCU:\Control Panel\Desktop'
 
-  function Get-Status {
+  function Get-Status($monitorCount) {
     $p = Get-ItemProperty -Path $desktopKey -ErrorAction SilentlyContinue
     $transcoded = Join-Path $env:APPDATA 'Microsoft\Windows\Themes\TranscodedWallpaper'
     $tc = $null
@@ -209,43 +262,71 @@ public static class DesktopMonitors {
       $f = Get-Item $transcoded
       $tc = @{ bytes = $f.Length; modified = $f.LastWriteTime.ToString('o') }
     }
-    $mons = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue)
     return @{
       wallpaperStyle = "$($p.WallpaperStyle)"
       tileWallpaper  = "$($p.TileWallpaper)"
       wallpaper      = "$($p.WallPaper)"
-      monitors       = $mons.Count
+      monitors       = $monitorCount
       transcoded     = $tc
     }
   }
 
+  function Get-ActivePaths {
+    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($id in [WspNative]::ActivePaths()) {
+      if (-not $paths.Add($id)) { throw "Duplicate active monitor path: $id" }
+    }
+    if (-not $paths.Count) { throw 'Empty active desktop path set' }
+    return ,$paths
+  }
+
   function Get-Monitors([switch]$WithWallpaper) {
+    # Bracket the COM walk. Retain a first-sample failure so the receipt can
+    # identify the historical device whose E_FAIL could not be classified.
+    $sampleError = $null
+    try { $before = Get-ActivePaths } catch { $sampleError = $_.Exception.Message }
+    $records = [DesktopMonitors]::Read([bool]$WithWallpaper)
+    try { $after = Get-ActivePaths } catch { $sampleError = $_.Exception.Message }
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $list = @()
-    try {
-      # PowerShell cannot cast the COM coclass to its interface directly.
-      foreach ($monitor in [DesktopMonitors]::Read([bool]$WithWallpaper)) {
-        $r = $monitor.Bounds
-        $list += @{
-          index = $monitor.Index; id = $monitor.Id; active = $monitor.Active
-          x = $r.Left; y = $r.Top
-          width = ($r.Right - $r.Left); height = ($r.Bottom - $r.Top)
-        }
-        if ($WithWallpaper) { $list[-1].wallpaper = $monitor.Wallpaper }
+    $failed = @()
+    foreach ($monitor in $records) {
+      $hr = $monitor.RectResult
+      $id = $monitor.Id
+      if ($hr -eq 1) { continue } # S_FALSE: disconnected
+      if ($hr -eq -2147467259) { $failed += $id; continue } # E_FAIL: confirm below
+      if ($hr -ne 0) { throw ('GetMonitorRECT({0}): HRESULT 0x{1:X8}' -f $id, $hr) }
+      $r = $monitor.Bounds
+      if ($r.Right -le $r.Left -or $r.Bottom -le $r.Top) { continue }
+      if (-not $ids.Add($id)) { throw "Duplicate wallpaper display: $id" }
+      $list += @{
+        index = $monitor.Index; id = $id; active = $true
+        x = $r.Left; y = $r.Top; width = ($r.Right - $r.Left); height = ($r.Bottom - $r.Top)
       }
-    } catch { if ($WithWallpaper) { throw } }
-    if ($WithWallpaper) { return ,$list }
-    if ($list.Count -eq 0) {
-      $mons = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue)
-      for ($i = 0; $i -lt $mons.Count; $i++) {
-        $list += @{ index = $i; id = "$($mons[$i].InstanceName)"; width = 0; height = 0 }
+      if ($WithWallpaper) { $list[-1].wallpaper = $monitor.Wallpaper }
+    }
+    $issue = if ($sampleError) {
+      "Active desktop enumeration failed: $sampleError"
+    } elseif (-not $before.SetEquals($after)) {
+      "QueryDisplayConfig active paths changed: [$($before -join ', ')] -> [$($after -join ', ')]"
+    } else {
+      foreach ($id in $failed) {
+        if ($after.Contains($id)) { throw "GetMonitorRECT($id): HRESULT 0x80004005 on active display" }
       }
+      if (-not $ids.SetEquals($after)) {
+        "QueryDisplayConfig active paths [$($after -join ', ')] disagree with wallpaper rectangles"
+      }
+    }
+    if ($issue) {
+      $observed = ($records | ForEach-Object { 'GetMonitorRECT({0}): HRESULT 0x{1:X8}' -f $_.Id, $_.RectResult }) -join '; '
+      throw "$issue. $observed"
     }
     return ,$list
   }
 
   function Get-Desktop {
     $options = [DesktopMonitors]::ReadOptions()
-    $monitors = @((Get-Monitors -WithWallpaper) | Where-Object { $_.active } | Sort-Object id)
+    $monitors = Get-Monitors -WithWallpaper
     if ($monitors.Count -eq 0) { throw 'No active wallpaper displays' }
     return @{ position = $options[0]; color = $options[1]; flags = $options[2]; monitors = $monitors }
   }
@@ -299,7 +380,8 @@ public static class DesktopMonitors {
           $planData = Read-Plan $Plan
           $expected = $planData.before
           function Assert-Desktop {
-            $actual = Get-Desktop
+            try { $actual = Get-Desktop }
+            catch { $_.Exception.Data['snapshotFailed'] = $true; throw }
             if (($actual.flags -band 6) -ne 0 -or $actual.position -ne $expected.position -or
                 $actual.color -ne $expected.color -or $actual.monitors.Count -ne $expected.monitors.Count) {
               throw 'Desktop settings or display layout changed'
@@ -332,11 +414,14 @@ public static class DesktopMonitors {
             return @{ ok = $true; desktop = (Assert-Desktop) }
           } catch {
             # The caller owns recovery, including when this process exits without a receipt.
-            return @{ ok = $false; code = 'DESKTOP_CHANGED'; error = $_.Exception.Message }
+            $code = if ($_.Exception.Data['snapshotFailed']) { 'DESKTOP_UNAVAILABLE' } else { 'DESKTOP_CHANGED' }
+            return @{ ok = $false; code = $code; error = $_.Exception.Message }
           }
         }
         'status' {
-          return @{ ok = $true; action = 'status'; engine = 'powershell'; status = (Get-Status); monitors = (Get-Monitors) }
+          $monitors = (Get-Desktop).monitors
+          foreach ($m in $monitors) { $m.Remove('wallpaper') }
+          return @{ ok = $true; action = 'status'; engine = 'powershell'; status = (Get-Status $monitors.Count); monitors = $monitors }
         }
         'monitors' {
           return @{ ok = $true; action = 'monitors'; monitors = (Get-Monitors) }

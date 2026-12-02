@@ -42,7 +42,12 @@ test('portrait preview, span crop and export share desktop geometry while Apply 
     const expected = geometry.imagePlacement(h.state.previewImage, bounds, style, h.state.framing,
       geometry.framingViewport(bounds, 1600, 900));
     const x = (expected.x - m.x) * layout.scale, y = (expected.y - m.y) * layout.scale;
-    if (style === 'tile') assert.equal(layout.element.style.backgroundPosition, x + 'px ' + y + 'px');
+    if (style === 'tile') {
+      const ctx = layout.element.getContext('2d');
+      assert.equal(ctx.fillStyle, full);
+      assert.equal(ctx.transform[4], x * (layout.element.width / (m.width * layout.scale)));
+      assert.equal(ctx.transform[5], y * (layout.element.height / (m.height * layout.scale)));
+    }
     else assert.equal(layout.element.style.transform, 'translate3d(' + x + 'px, ' + y + 'px, 0) scale(1.5)');
     await h.run('applyCurrent()');
     h.$('#btn-export-framed').fire('click');

@@ -31,7 +31,7 @@ test('first display query confirms two physical displays before either submissio
   h.state.monitors = [];
   await h.open('first')[1].onload();
   h.enabled(false);
-  assert.match(h.$('#preview-status span').textContent, /正在确认显示器/);
+  assert.equal(h.$('#preview-status').hidden, true);
   assert.match(h.$('#btn-monitor').textContent, /正在确认显示器/);
   assert.equal(h.run('previewLayout'), null);
   await h.submit();
@@ -66,8 +66,8 @@ test('new details and native failure events invalidate earlier queries, includin
   pending[1].resolve({ ok: true, monitors });
   await turn();
   h.enabled(false);
-  assert.equal(h.$('#btn-preview-retry').hidden, false);
-  h.$('#btn-preview-retry').fire('click');
+  assert.equal(h.$('#btn-display-retry').hidden, false);
+  h.$('#btn-display-retry').fire('click');
   pending[2].resolve({ ok: true, monitors: [] });
   await turn();
   h.enabled(false);
@@ -77,6 +77,63 @@ test('new details and native failure events invalidate earlier queries, includin
   h.enabled(true);
   h.events.get('displays:changed')({ ok: false });
   h.enabled(false);
+});
+
+test('desktop failure retains the decoded original through retry and display change', async () => {
+  const reason = 'GetMonitorRECT(portrait): HRESULT 0x80004005';
+  let status = { ok: false, error: reason };
+  const h = detail({ readStatus: async () => status });
+  const [, full] = h.open('portrait-photo');
+  full.naturalWidth = 800;
+  full.naturalHeight = 1600;
+  await full.onload();
+  const originalCount = h.images.length;
+  for (const recovery of ['retry', 'change']) {
+    h.events.get('displays:changed')({ ok: false, error: reason });
+    h.enabled(false);
+    assert.equal(h.$('#detail-preview').children[0], full);
+    assert.equal(full.className, 'preview-original');
+    assert.match(source('renderer/style.css'), /\.preview-original\s*\{[^}]*object-fit:\s*contain/);
+    assert.equal(h.$('#preview-status').hidden, true);
+    assert.ok(h.$('#btn-monitor').textContent.includes(reason));
+    assert.equal(h.$('#btn-display-retry').hidden, false);
+    h.document.fire('keydown', { key: 'd' });
+    assert.equal(h.originals.at(-1).id, 'portrait-photo');
+    await h.submit();
+    assert.equal(h.exports.length + h.writes.length, 0);
+    status = { ok: true, monitors };
+    if (recovery === 'retry') h.$('#btn-display-retry').fire('click');
+    else h.events.get('displays:changed')(status);
+    await turn();
+    h.enabled(true);
+    assert.equal(h.run('previewLayout').element, full);
+    assert.equal(h.images.length, originalCount);
+    assert.equal(h.$('#btn-display-retry').hidden, true);
+  }
+  const broken = h.open('broken');
+  h.events.get('displays:changed')({ ok: false, error: reason });
+  broken[0].onerror();
+  broken[1].decode = async () => { throw Error('decode failed'); };
+  await broken[1].onload();
+  assert.equal(h.$('#preview-status').hidden, false);
+  assert.equal(h.$('#preview-status span').textContent, h.run("t('imageUnavailable')"));
+  assert.equal(h.$('#btn-preview-retry').hidden, false);
+  assert.ok(h.$('#btn-monitor').textContent.includes(reason));
+});
+
+test('a new snapshot failure from apply or framed export invalidates the displayed crop', async () => {
+  const failure = { ok: false, code: 'DESKTOP_UNAVAILABLE', error: 'GetWallpaper(primary): HRESULT 0x80004005' };
+  const h = detail({ apply: async () => failure, exportFramedWallpaper: async () => failure });
+  const [, full] = h.open('new-snapshot');
+  await full.onload();
+  for (const action of ['applyCurrent()', 'exportFramedWallpaper()']) {
+    h.enabled(true);
+    await h.run(action);
+    h.enabled(false);
+    assert.equal(h.$('#detail-preview').children[0], full);
+    assert.ok(h.$('#btn-monitor').textContent.includes(failure.error));
+    h.events.get('displays:changed')({ ok: true, monitors });
+  }
 });
 
 for (const style of ['center', 'tile']) {

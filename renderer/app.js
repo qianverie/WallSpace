@@ -1458,6 +1458,10 @@ async function confirmDisplays(force = false) {
   // Main publishes a status before replying and returns null for superseded reads.
   // An intervening failure or conflicting notification cannot confirm this frame.
   if ('notice' in query) {
+    if (status?.ok === false && query.notice?.ok) {
+      receiveDisplays(status);
+      return;
+    }
     if (status && query.notice?.ok && !sameDisplays(activeDisplays(status), activeDisplays(query.notice))) {
       receiveDisplays(null);
       return;
@@ -1504,7 +1508,7 @@ function receiveDisplays(status) {
   const wasReady = displayState === 'ready';
   displayState = valid ? 'ready' : 'failed';
   if (!sameLayout) S.monitors = valid ? active : [];
-  if (S.monitorId != null && !S.monitors.some(m => m.id === S.monitorId)) targetDisconnected = true;
+  if (valid && S.monitorId != null && !S.monitors.some(m => m.id === S.monitorId)) targetDisconnected = true;
   const primary = S.monitors.find(m => m.x === 0 && m.y === 0) || S.monitors[0];
   if (primary && updateStageAspect(primary.width / primary.height)) layout();
   if (!sameLayout || !wasReady) {
@@ -1624,8 +1628,15 @@ function applyFramingFrame() {
     const tx = (placed.x - monitor.x) * scale;
     const ty = (placed.y - monitor.y) * scale;
     if (placed.tile) {
-      element.style.backgroundSize = `${placed.width * scale}px ${placed.height * scale}px`;
-      element.style.backgroundPosition = `${tx}px ${ty}px`;
+      const ctx = element.getContext('2d');
+      const sx = placed.width * scale / image.element.naturalWidth;
+      const sy = placed.height * scale / image.element.naturalHeight;
+      const dx = element.width / (monitor.width * scale);
+      const dy = element.height / (monitor.height * scale);
+      ctx.resetTransform();
+      ctx.clearRect(0, 0, element.width, element.height);
+      ctx.setTransform(sx * dx, 0, 0, sy * dy, tx * dx, ty * dy);
+      ctx.fillRect(-tx / sx, -ty / sy, monitor.width * scale / sx, monitor.height * scale / sy);
     } else {
       element.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${zoom})`;
     }
@@ -1762,7 +1773,15 @@ function paintPreview() {
   if (!monitor || measure) {
     if (targetDisconnected) clearPreviewTurn();
     previewLayout = null;
-    preview.replaceChildren();
+    if (previewImage.element) {
+      const element = previewImage.element;
+      element.className = 'preview-original';
+      element.removeAttribute('style');
+      preview.replaceChildren(element);
+      playPreviewTurn(preview);
+    } else {
+      preview.replaceChildren();
+    }
     paintApplyControls();
     return;
   }
@@ -1782,14 +1801,15 @@ function paintPreview() {
     left: (monitor.x - view.x) * scale + 'px', top: (monitor.y - view.y) * scale + 'px',
     width: monitor.width * scale + 'px', height: monitor.height * scale + 'px'
   });
-  const element = document.createElement(placement.tile ? 'div' : 'img');
+  const element = placement.tile ? document.createElement('canvas') : previewImage.element;
   if (placement.tile) {
     element.className = 'preview-tile';
-    element.style.backgroundImage = `url(${JSON.stringify(image.url)})`;
+    element.width = Math.max(1, Math.round(monitor.width * scale * devicePixelRatio));
+    element.height = Math.max(1, Math.round(monitor.height * scale * devicePixelRatio));
+    element.getContext('2d').fillStyle = element.getContext('2d').createPattern(image.element, 'repeat');
   } else {
     element.className = 'preview-img';
     element.alt = '';
-    element.src = image.url;
     element.style.width = placement.width * scale + 'px';
     element.style.height = placement.height * scale + 'px';
   }
@@ -1807,13 +1827,11 @@ function paintPreview() {
 function paintPreviewStatus() {
   const image = S.previewImage;
   let status;
-  if (displayState !== 'ready') status = displayState === 'failed' ? 'displayFailed' : 'confirmDisplays';
-  else if (targetDisconnected) status = 'disconnected';
-  else if (!image.url && !image.pending) status = 'imageUnavailable';
-  else if (needsSourceSize() && !image.sourceSize) status = image.measureFailed ? 'measureFailed' : 'measuringSource';
+  if (!image.url && !image.pending) status = 'imageUnavailable';
+  else if (previewMonitor() && needsSourceSize() && !image.sourceSize) status = image.measureFailed ? 'measureFailed' : 'measuringSource';
   else if (!image.url) status = 'previewLoading';
   $('#preview-status').hidden = !status;
-  $('#btn-preview-retry').hidden = !['displayFailed', 'imageUnavailable', 'measureFailed'].includes(status);
+  $('#btn-preview-retry').hidden = !['imageUnavailable', 'measureFailed'].includes(status);
   $('#preview-status span').textContent = status ? t(status) : '';
 }
 
@@ -1832,6 +1850,7 @@ function loadPreviewImage(item) {
   for (const url of urls) {
     const original = url === item.fullUrl;
     const img = new Image();
+    img.alt = '';
     const fail = () => {
       if (S.previewImage !== preview) return;
       preview.pending--;
@@ -1853,7 +1872,7 @@ function loadPreviewImage(item) {
         $('#detail-tags').textContent = detailMetadata(item);
       }
       Object.assign(preview, {
-        url: img.src, original,
+        url: img.src, element: img, original,
         width: !original && knownSize ? item.width : img.naturalWidth,
         height: !original && knownSize ? item.height : img.naturalHeight
       });
@@ -2082,13 +2101,16 @@ function paintSide() {
     label.title = label.disabled ? label.textContent : t('nextDisplay');
   }
   let target;
-  if (targetDisconnected) target = t('disconnected');
-  else if (displayState !== 'ready') target = t(displayState === 'failed' ? 'displayFailed' : 'confirmDisplays');
+  if (displayState === 'failed') target = [t(targetDisconnected ? 'disconnected' : 'displayFailed'), S.status?.error].filter(Boolean).join(' · ');
+  else if (targetDisconnected) target = t('disconnected');
+  else if (displayState !== 'ready') target = t('confirmDisplays');
   else if (S.lockScreen) target = t('lockScreen');
   else if (monitors.length < 2) target = t('oneDisplay');
   else target = selected ? pad(selected.index + 1, 2) : t('allDisplays');
   $('#btn-monitor').textContent = t('monitor') + ' / ' + target;
   paintApplyControls();
+  $('#btn-monitor').classList.toggle('display-error', displayState === 'failed');
+  $('#btn-display-retry').hidden = displayState !== 'failed';
   $('#btn-monitor').disabled = displayState !== 'ready';
   const undo = $('#btn-undo-wallpaper');
   const pending = desktopRecovery.kind === 'pending';
@@ -2214,10 +2236,10 @@ function bindPreviewControls() {
     wheelStepped = true;
     stepDetail(Math.sign(wheelTravel));
   }, { passive: false });
+  $('#btn-display-retry').addEventListener('click', () => confirmDisplays(true));
   $('#btn-preview-retry').addEventListener('click', () => {
     if (!S.current || !S.previewImage) return;
-    if (displayState === 'failed') confirmDisplays(true);
-    else if (!S.previewImage.url && !S.previewImage.pending) loadPreviewImage(S.current);
+    if (!S.previewImage.url && !S.previewImage.pending) loadPreviewImage(S.current);
     else if (needsSourceSize() && S.previewImage.measureFailed) {
       S.previewImage.measureFailed = false;
       paintPreview();
@@ -2254,11 +2276,15 @@ function framedPayload() {
 async function exportFramedWallpaper() {
   if (!previewReady() || !previewMonitor()) return;
   const preview = S.previewImage;
+  const displays = S.status;
   const payload = { ...framedPayload(), previewDisplayId: previewMonitor().id };
   let result;
   try { result = await api.exportFramedWallpaper(payload); }
   catch (error) { result = { error: error.message }; }
   if (S.previewImage !== preview) return;
+  if (result.code === 'DESKTOP_UNAVAILABLE' && S.status === displays) {
+    receiveDisplays({ ok: false, error: result.error, removalRevision });
+  }
   toast(result.ok ? t('imageSaved') : result.canceled ? t('cancelled') : [t('saveFailed'), result.error].filter(Boolean).join(' / '));
 }
 
@@ -2275,6 +2301,7 @@ async function applyCurrent() {
   $('#receipt').textContent = t(S.lockScreen ? 'preparingWallpaper' : 'readDisplay');
   const revision = recoveryRevision;
   const snapshot = desktopRecovery;
+  const displays = S.status;
   let r;
   try {
     r = await api.apply(framedPayload());
@@ -2282,6 +2309,9 @@ async function applyCurrent() {
   catch (e) { r = { ok: false, error: String(e.message || e) }; }
   const current = acceptRecoveryReceipt(r, revision, snapshot);
   const acceptedRevision = recoveryRevision;
+  if (current && r.code === 'DESKTOP_UNAVAILABLE' && S.previewImage === preview && S.status === displays) {
+    receiveDisplays({ ok: false, error: r.error, removalRevision });
+  }
   if (current && r.code === 'DESKTOP_CHANGED' && S.previewImage === preview) await confirmDisplays(true);
   S.busy = false;
   button.classList.remove('is-busy');

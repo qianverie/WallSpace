@@ -357,6 +357,7 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
 #detail.is-framing .preview-monitor {
   outline-color: rgba(255, 255, 255, .62);
 }
+.preview-original { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .preview-img {
   position: absolute; left: 0; top: 0; display: block;
   transform-origin: 0 0; will-change: transform;
@@ -364,7 +365,7 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
 }
 .preview-tile {
   position: absolute; inset: 0; pointer-events: none;
-  background-repeat: repeat;
+  width: 100%; height: 100%;
 }
 .preview-grid-thirds {
   position: absolute; inset: 0; pointer-events: none; opacity: 0;
@@ -432,6 +433,7 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
 #detail-tags { font-size: calc(14px * var(--s)); font-weight: 700; letter-spacing: .16em; margin-top: calc(8px * var(--s)); opacity: .82; text-transform: uppercase; }
 .detail-side { position: absolute; right: var(--margin); top: 20%; display: flex; flex-direction: column; align-items: flex-end; gap: calc(12px * var(--s)); }
 .detail-side > * { font-size: calc(20px * var(--s)); font-weight: 800; letter-spacing: -.01em; white-space: nowrap; cursor: pointer; transition: transform 240ms var(--ease-out), opacity 220ms var(--ease-out); }
+#btn-monitor.display-error { max-width: 32vw; white-space: normal; overflow-wrap: anywhere; text-align: right; font-size: calc(14px * var(--s)); }
 .detail-side > :hover { transform: translateX(-6px); }
 .detail-side > .side-sep { width: calc(36px * var(--s)); height: 1px; background: currentColor; opacity: .32; margin: calc(4px * var(--s)) 0; pointer-events: none; cursor: default; }
 .detail-side > .side-sep:hover { transform: none; }

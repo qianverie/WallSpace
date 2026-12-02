@@ -35,6 +35,12 @@ class Surface extends EventTarget {
     this.isConnected = true;
   }
   get childElementCount() { return this.children.length; }
+  getContext() {
+    return this.context ||= {
+      createPattern: image => image, resetTransform() {}, clearRect() {}, fillRect() {},
+      setTransform(...values) { this.transform = values; }
+    };
+  }
   setPointerCapture(id) { this.pointer = id; }
   hasPointerCapture(id) { return this.pointer === id; }
   releasePointerCapture() { this.pointer = null; }
@@ -102,8 +108,8 @@ function harness(overrides = {}, reduced = true) {
     setTimeout: schedule(timers), clearTimeout: id => timers.delete(id),
     localStorage: { getItem: () => null, setItem() {} }, matchMedia: () => media,
     getComputedStyle: () => ({}), HTMLButtonElement: class {}, CSS: { escape: s => s },
-    Image: class {
-      constructor() { this.naturalWidth = 1600; this.naturalHeight = 1000; images.push(this); }
+    Image: class extends Surface {
+      constructor() { super(); this.naturalWidth = 1600; this.naturalHeight = 1000; images.push(this); }
       async decode() {}
     },
     ResizeObserver: class { observe() {} },

@@ -71,7 +71,7 @@ try {
   $native = Join-Path $PSScriptRoot '..\core\wallpaper.ps1'
   $start = [Diagnostics.ProcessStartInfo]::new()
   $start.FileName = Join-Path $PSHOME 'powershell.exe'
-  $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Action compose -PlanFile "{1}"' -f $native, $planFile
+  $start.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Action compose -PlanFile "{1}"' -f $native, $planFile
   $start.UseShellExecute = $false
   $start.CreateNoWindow = $true
   $start.RedirectStandardOutput = $true

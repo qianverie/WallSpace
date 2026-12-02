@@ -26,7 +26,7 @@ const validCreated = ticks => typeof ticks === 'string' && /^[1-9]\d{0,18}$/.tes
 async function queryProcessCreated(pid) {
   const command = "$ErrorActionPreference='Stop'; try { $p=[Diagnostics.Process]::GetProcessById(" + pid +
     ") } catch [ArgumentException] { 'absent'; exit }; try { $p.StartTime.ToFileTimeUtc() } finally { $p.Dispose() }";
-  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', command],
     { windowsHide: true, timeout: 5000, maxBuffer: 8192 });
   const value = stdout.trim();
   return value === 'absent' ? null : value;
@@ -58,7 +58,7 @@ function createEngine({ spawnWorker = spawn, queryCreated = queryProcessCreated,
   function ensureWorker() {
     if (disposed) return null;
     if (worker) return worker;
-    const child = spawnWorker('powershell.exe', ['-STA', '-NoProfile', '-NonInteractive',
+    const child = spawnWorker('powershell.exe', ['-STA', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
       '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-Action', 'worker'],
     { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const instance = { child, pending: new Map(), failure: null, stopTimer: null };
