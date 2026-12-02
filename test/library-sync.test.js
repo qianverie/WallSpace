@@ -141,6 +141,29 @@ for (const reason of ['digest mismatch', 'junction outside the installation']) {
   });
 }
 
+test('v2 library merges preserve local Wallhaven evidence and discard foreign scopes', async t => {
+  const { root, store, backup } = fixture(t);
+  const evidence = { scope: 'current', tags: [{ id: 3, name: 'Hatsune Miku' }] };
+  const item = { ...remote('existing'), evidence };
+  store.toggleFavorite(item);
+  store.pushHistory(item);
+  const file = path.join(root, 'library.json');
+  await backup.exportTo(file, []);
+  const data = JSON.parse(fs.readFileSync(file));
+  for (const rows of [data.favorites, data.history]) {
+    assert.equal(rows[0].evidence, undefined);
+    rows[0].evidence = { scope: 'foreign' };
+    rows.push({ ...rows[0], ...remote('incoming') });
+  }
+  fs.writeFileSync(file, JSON.stringify(data));
+  await backup.confirm((await backup.preview(file)).token);
+  const saved = new Store(store.dir).state;
+  for (const rows of [saved.favorites, saved.history]) {
+    assert.deepEqual(rows.find(row => row.id === item.id).evidence, evidence);
+    assert.equal(rows.find(row => row.id === 'wallhaven:incoming').evidence, undefined);
+  }
+});
+
 test('v2 preserves history-only assets, timestamps, framings and same ID with different bytes', async t => {
   const { root, store, backup, old, file } = fixture(t);
   const current = path.join(store.dir, 'same.png'), other = path.join(old, 'same.png');
