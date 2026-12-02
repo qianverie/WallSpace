@@ -134,6 +134,29 @@ async function readJson(file) {
 
 const validTime = at => Number.isSafeInteger(at) && at >= 0 && at <= 8640000000000000;
 
+async function fileInInstallation(root, candidate) {
+  if (!isWithin(root, candidate)) return null;
+  const file = await fs.realpath(candidate).catch(() => null);
+  return file && path.relative(root, file) && isWithin(root, file) ? file : null;
+}
+
+async function relocatedImage(root, image) {
+  const relative = image.replaceAll('\\', '/').match(/(?:^|\/)((?:data|cache)\/.+)$/i)?.[1];
+  return relative && fileInInstallation(root, path.resolve(root, relative));
+}
+
+async function ensureImportDirectory(directory, created) {
+  try {
+    await fs.mkdir(directory);
+    created.push(directory);
+  } catch (error) {
+    if (error.code === 'EEXIST' && (await fs.stat(directory)).isDirectory()) return;
+    if (error.code !== 'ENOENT' || directory === path.dirname(directory)) throw error;
+    await ensureImportDirectory(path.dirname(directory), created);
+    await ensureImportDirectory(directory, created);
+  }
+}
+
 function createBackup({ store, desktop, imageDirectory, currentProfile }) {
   let pending;
   const pinned = () => desktop.pinnedFiles?.(null) || pinnedStateFiles(store.state);
@@ -154,14 +177,8 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
       let stat = await fs.stat(file).catch(() => null);
       // Portable installs can move. Recover assets beneath the selected root.
       if (!stat && legacyRoot) {
-        const relative = image.replaceAll('\\', '/').match(/(?:^|\/)((?:data|cache)\/.+)$/i)?.[1];
-        if (relative) {
-          const candidate = path.resolve(legacyRoot, relative);
-          if (!path.relative(legacyRoot, candidate).startsWith('..')) {
-            file = candidate;
-            stat = await fs.stat(file).catch(() => null);
-          }
-        }
+        file = await relocatedImage(legacyRoot, image);
+        if (file) stat = await fs.stat(file).catch(() => null);
       }
       check(stat?.isFile(), 'BACKUP_IMAGE_MISSING');
       check(stat.size <= MAX_ASSET_BYTES, 'BACKUP_TOO_LARGE');
@@ -242,8 +259,11 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
       else if (id.startsWith('local:') && path.isAbsolute(id.slice(6))) {
         // A bare local path in a JSON backup is never opened on the destination.
         // For an installation, only recover standalone files from its own tree.
-        const file = await fs.realpath(id.slice(6)).catch(() => null);
-        if (!file || (legacyRoot && !isWithin(legacyRoot, file))) continue;
+        const image = id.slice(6);
+        const file = legacyRoot
+          ? await fileInInstallation(legacyRoot, image) || await relocatedImage(legacyRoot, image)
+          : await fs.realpath(image).catch(() => null);
+        if (!file) continue;
         const stat = await fs.stat(file);
         if (stat.isFile() && stat.size <= MAX_ASSET_BYTES) frame.owner = { asset: hash(await fs.readFile(file)) };
       }
@@ -408,9 +428,10 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
     const { plan } = pending;
     pending = null;
     const created = [];
+    const directories = [];
     let result;
     try {
-      if (plan.used.size) await fs.mkdir(imageDirectory, { recursive: true });
+      if (plan.used.size) await ensureImportDirectory(imageDirectory, directories);
       const protectedPaths = plan.used.size && pinned();
       for (const id of plan.used) {
         const asset = plan.assets.get(id);
@@ -431,6 +452,10 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
       result = await merged(plan, true);
     } catch (error) {
       for (const file of created) await fs.rm(file, { force: true });
+      for (const directory of directories.reverse()) {
+        try { await fs.rmdir(directory); }
+        catch (e) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e; }
+      }
       throw error;
     }
     return result;

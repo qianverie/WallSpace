@@ -1583,11 +1583,14 @@ async function saveFraming(reset = false) {
   if (!S.current || !S.previewImage?.url) return;
   if (!reset) flushFraming();
   const item = S.current, preview = S.previewImage;
+  const operation = (preview.framingOperation || 0) + 1;
+  preview.framingOperation = operation;
+  const currentOperation = () => S.previewImage === preview && preview.framingOperation === operation;
   const key = FRAMING_KEY_PREFIX + item.id;
   const { zoom, x, y } = S.framing;
   try {
     const asset = item.source === 'local' ? await api.localFramingAsset(item.id, item.localPath) : null;
-    if (S.previewImage !== preview) return;
+    if (!currentOperation()) return;
     if (item.source === 'local' && !asset) throw new Error('Missing local asset');
     const owner = asset ? { asset } : { source: item.source, sourceId: item.sourceId || item.id };
     const defaults = reset || (zoom === 1 && x === 0 && y === 0);
@@ -1597,7 +1600,7 @@ async function saveFraming(reset = false) {
     else localStorage.setItem(key, JSON.stringify({ ...(defaults ? DEFAULT_FRAMING : { zoom, x, y }),
       ...(frameOwnerKey(owner) && { owner }) }));
   } catch (e) {
-    toast(t('saveFailed'));
+    if (currentOperation()) toast(t('saveFailed'));
     return;
   }
   if (reset) {

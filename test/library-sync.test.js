@@ -136,13 +136,11 @@ test('preview counts history outside the limit before saving the newest 60 valid
 });
 
 
-test('selected Chromium profile migrates standalone previews and isolates current same-ID bytes when the old database is absent', async t => {
-  const { root, old, file, store, backup } = fixture(t);
+function chromiumFixture(t, root) {
   const edge = path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe');
   if (!fs.existsSync(edge)) return t.skip('Headless Edge required');
   const profile = path.join(root, 'fixture-profile');
   const page = path.join(root, 'old-renderer.html');
-  const id = 'local:same';
   const { execFileSync } = require('node:child_process');
   function writeStorage(script) {
     fs.writeFileSync(page, '<meta charset="utf-8"><body><script>' + script + '</script>');
@@ -150,11 +148,59 @@ test('selected Chromium profile migrates standalone previews and isolates curren
       '--no-first-run', '--no-default-browser-check', '--user-data-dir=' + profile,
       '--dump-dom', require('node:url').pathToFileURL(page).href], { windowsHide: true, timeout: 30000, stdio: 'ignore' });
   }
+  const put = (key, value) => 'localStorage.setItem(' + JSON.stringify('wallscape.framing:' + key) +
+    ',' + JSON.stringify(JSON.stringify(value)) + ');';
+  return { writeStorage, put, profile };
+}
+
+test('moved Chromium standalone local previews bind data and cache images by content inside the installation', async t => {
+  const { root, store, old, backup } = fixture(t);
+  const browser = chromiumFixture(t, root);
+  if (!browser) return;
+  const previous = path.join(root, 'previous');
+  const folders = ['data', 'cache'].map(name => path.join(previous, name, 'images'));
+  const photos = [png, Buffer.concat([png, Buffer.from('cache')])];
+  folders.forEach((folder, i) => {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'Photo.png'), photos[i]);
+  });
+  const items = require('../core/providers').loadCached(previous, {}, folders).items;
+  assert.equal(items.length, 2);
+  const moved = path.join(old, 'installation');
+  const outside = moved + '-sibling';
+  fs.mkdirSync(outside);
+  const external = path.join(outside, 'external.png');
+  fs.writeFileSync(external, png);
+  const rejected = [external, path.join(previous, 'cache', 'link', 'external.png')];
+  const ids = [...items.map(item => item.id), ...rejected.map(p => 'local:' + p.toLowerCase())];
+  browser.writeStorage(ids.map(id => browser.put(id, frame)).join(''));
+  fs.cpSync(path.join(browser.profile, 'Default', 'Local Storage'), path.join(previous, 'userData', 'Default', 'Local Storage'), { recursive: true });
+  fs.renameSync(previous, moved);
+  fs.symlinkSync(outside, path.join(moved, 'cache', 'link'), 'junction');
+  fs.writeFileSync(path.join(moved, 'data', 'state.json'), JSON.stringify({ favorites: [], history: [] }));
+  for (const [i, bytes] of photos.entries()) {
+    const localPath = path.join(store.dir, 'target-' + i + '.png');
+    fs.writeFileSync(localPath, bytes);
+    store.toggleFavorite({ id: 'target-' + i, title: 'target', source: 'local', localPath });
+  }
+  const reads = t.mock.method(require('node:fs/promises'), 'readFile');
+  const preview = await backup.preview(moved, 'legacy');
+  assert.equal(preview.summary.unidentified, 2);
+  const result = await backup.confirm(preview.token);
+  assert.deepEqual(new Map(result.framings), new Map(photos.map((bytes, i) =>
+    ['target-' + i, { ...frame, owner: { asset: digest(bytes) } }])));
+  assert.ok(!reads.mock.calls.some(call => path.basename(String(call.arguments[0])) === 'external.png'));
+});
+
+test('selected Chromium profile migrates standalone previews and isolates current same-ID bytes when the old database is absent', async t => {
+  const { root, old, file, store, backup } = fixture(t);
+  const browser = chromiumFixture(t, root);
+  if (!browser) return;
+  const { writeStorage, put, profile } = browser;
+  const id = 'local:same';
   const updated = { x: 0, y: 0.5, zoom: 2 };
   const retained = remote('updated'), deleted = remote('deleted');
   retained.id += String.fromCodePoint(0x96ea);
-  const put = (key, value) => 'localStorage.setItem(' + JSON.stringify('wallscape.framing:' + key) +
-    ',' + JSON.stringify(JSON.stringify(value)) + ');';
   const standalone = remote('preview-only'), unknown = 'opaque-preview';
   writeStorage(put(id, frame) + put(retained.id, frame) + put(deleted.id, frame) + put(standalone.id, frame) + put(unknown, frame) +
     'localStorage.setItem("padding","a".repeat(2500000));');
@@ -330,6 +376,46 @@ test('v1 standalone provider IDs survive collisions and opaque or path-only fram
   assert.equal((await backup.preview(file)).summary.added, 0);
 });
 
+test('local preview reset wins a late save in storage and subsequent saves remain independent', async () => {
+  const requests = [];
+  const h = require('../test-support/renderer').harness({
+    localFramingAsset: () => new Promise(resolve => requests.push(resolve))
+  });
+  h.run(`localStorage = Object.create({ getItem(key) { return this[key] ?? null; },
+    setItem(key, value) { this[key] = value; }, removeItem(key) { delete this[key]; } });`);
+  const read = h.run('storedFraming');
+  const select = id => {
+    h.state.current = { id, source: 'local', localPath: id + '.png' };
+    h.state.previewImage = { url: id };
+  };
+  const save = zoom => {
+    h.run('targetFraming = { x: 0, y: 0, zoom: ' + zoom + ' };');
+    h.$('#btn-save-framing').fire('click');
+  };
+  const finish = async (index, asset) => {
+    requests[index](asset);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const a = digest(png), b = digest(Buffer.concat([png, png]));
+  select('B');
+  save(3);
+  await finish(0, b);
+  select('A');
+  save(2);
+  await finish(1, a);
+  assert.equal(read('A').zoom, 2);
+  save(4);
+  h.$('#btn-reset-framing').fire('click');
+  await finish(3, a);
+  await finish(2, a);
+  assert.equal(read('A'), null);
+  assert.equal(read('B').zoom, 3);
+  save(1.5);
+  await finish(4, a);
+  assert.equal(read('A').zoom, 1.5);
+  assert.equal(read('A').owner.asset, a);
+});
+
 test('v2 standalone renderer save, export, merge preview and confirm round-trip a provider and an asset', async t => {
   const { store, file, backup } = fixture(t);
   const { harness } = require('../test-support/renderer');
@@ -444,6 +530,58 @@ test('source aliases of missing and clipped entries cannot return as standalone 
   assert.deepEqual(r.framings, [['shared', captured]]);
   assert.deepEqual(r.summary, p.summary);
 });
+
+for (const [failure, existingParent, concurrent] of [
+  ['state replacement', false, false], ['partial asset write', false, false],
+  ['partial asset write', true, false], ['state replacement', false, true]
+]) {
+  test(`first import rolls back ${failure} (existing parent ${existingParent}, concurrent content ${concurrent})`, async t => {
+    const { old, file, store, imageDirectory, backup } = fixture(t);
+    store.toggleFavorite(remote('original'));
+    const desktop = path.dirname(imageDirectory);
+    if (existingParent) fs.mkdirSync(desktop);
+    function tree(directory) {
+      return Object.fromEntries(fs.readdirSync(directory, { withFileTypes: true }).map(entry => {
+        const name = path.join(directory, entry.name);
+        return [entry.name, entry.isDirectory() ? tree(name) : fs.readFileSync(name)];
+      }));
+    }
+    const expected = tree(store.dir), before = store.snapshot();
+    const images = [png, Buffer.concat([png, png])];
+    const favorites = images.map((bytes, i) => {
+      const localPath = path.join(old, i + '.png');
+      fs.writeFileSync(localPath, bytes);
+      return { id: 'local:' + i, title: String(i), source: 'local', localPath };
+    });
+    fs.writeFileSync(file, JSON.stringify({ favorites }));
+    const pending = await backup.preview(old, 'legacy');
+    const fsp = require('node:fs/promises'), open = fsp.open;
+    const first = path.join(imageDirectory, 'import-' + digest(images[0]) + '.png');
+    const second = path.join(imageDirectory, 'import-' + digest(images[1]) + '.png');
+    const injected = failure === 'state replacement' ? t.mock.method(fs, 'renameSync', () => {
+      assert.deepEqual(fs.readFileSync(second), images[1]);
+      if (concurrent) fs.writeFileSync(path.join(imageDirectory, 'keep'), 'keep');
+      throw new Error(failure);
+    }) : t.mock.method(fsp, 'open', async (name, ...args) => {
+      const handle = await open(name, ...args);
+      if (name === second) handle.writeFile = async bytes => {
+        assert.deepEqual(fs.readFileSync(first), images[0]);
+        await handle.write(bytes.subarray(0, 4));
+        throw new Error(failure);
+      };
+      return handle;
+    });
+    await assert.rejects(backup.confirm(pending.token), { message: failure });
+    injected.mock.restore();
+    if (concurrent) expected.desktop = { images: { keep: Buffer.from('keep') } };
+    assert.deepEqual(tree(store.dir), expected);
+    assert.deepEqual(store.snapshot(), before);
+    const retry = await backup.confirm((await backup.preview(old, 'legacy')).token);
+    assert.equal(retry.count.favorites, 2);
+    assert.deepEqual(fs.readFileSync(first), images[0]);
+    assert.deepEqual(fs.readFileSync(second), images[1]);
+  });
+}
 
 for (const failure of ['state replacement', 'partial asset write']) {
   test('missing referenced import path survives ' + failure + ' and retry', async t => {
