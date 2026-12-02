@@ -153,11 +153,66 @@ function chromiumFixture(t, root) {
   return { writeStorage, put, profile };
 }
 
+async function saveLegacyDisplayProfile(installation) {
+  const store = new Store(path.join(installation, 'data'));
+  const wallpaper = path.join(installation, 'display.png');
+  fs.writeFileSync(wallpaper, Buffer.concat([png, Buffer.from('display')]));
+  const monitor = { id: 'display', x: 0, y: 0, width: 32, height: 32, wallpaper };
+  const desktop = require('../core/desktop').createDesktop({
+    store, directory: path.join(store.dir, 'desktop'),
+    engine: { run: async () => ({ ok: true, desktop: { position: 0, color: 0, flags: 0, monitors: [monitor] } }) }
+  });
+  assert.equal((await desktop.saveProfile()).ok, true);
+}
+
+async function movedChromiumFrame(t, sibling) {
+  const { root, old: moved, backup, store } = fixture(t);
+  const browser = chromiumFixture(t, root);
+  if (!browser) return;
+  const installation = path.join(root, ...(sibling ? [] : ['data']), 'installation');
+  const relative = path.join('data', 'images', 'Photo.png');
+  const photo = path.join(installation, relative);
+  fs.mkdirSync(path.dirname(photo), { recursive: true });
+  fs.writeFileSync(photo, png);
+  const original = sibling ? path.join(installation + '-sibling', relative) : photo;
+  if (sibling) {
+    fs.mkdirSync(path.dirname(original), { recursive: true });
+    fs.writeFileSync(original, Buffer.concat([png, Buffer.from('external')]));
+  }
+  await saveLegacyDisplayProfile(installation);
+  browser.writeStorage(browser.put('local:' + original.toLowerCase(), frame));
+  fs.cpSync(path.join(browser.profile, 'Default', 'Local Storage'),
+    path.join(installation, 'userData', 'Default', 'Local Storage'), { recursive: true });
+  const selected = path.join(moved, 'relocated');
+  fs.renameSync(installation, selected);
+  assert.equal(fs.existsSync(photo), false);
+  const target = path.join(store.dir, 'existing.png');
+  fs.writeFileSync(target, png);
+  store.toggleFavorite({ id: 'existing', title: 'existing', source: 'local', localPath: target });
+  const reads = t.mock.method(require('node:fs/promises'), 'readFile');
+  const preview = await backup.preview(selected, 'legacy');
+  const result = await backup.confirm(preview.token);
+  const expected = sibling ? [] : [['existing', { ...frame, owner: { asset: digest(png) } }]];
+  assert.deepEqual({ unknown: preview.summary.unidentified, frames: result.framings },
+    { unknown: Number(sibling), frames: expected });
+  assert.deepEqual(new Store(store.dir).state.libraryFramings, expected);
+  assert.ok(!reads.mock.calls.some(call => path.relative(original, String(call.arguments[0])) === ''));
+}
+
+test('Chromium sibling installation with identical image suffix stays unidentified', async t => {
+  await movedChromiumFrame(t, true);
+});
+
+test('Chromium moved installation below data resolves from the historical installation root', async t => {
+  await movedChromiumFrame(t, false);
+});
+
 test('moved Chromium standalone local previews bind data and cache images by content inside the installation', async t => {
   const { root, store, old, backup } = fixture(t);
   const browser = chromiumFixture(t, root);
   if (!browser) return;
   const previous = path.join(root, 'previous');
+  await saveLegacyDisplayProfile(previous);
   const folders = ['data', 'cache'].map(name => path.join(previous, name, 'images'));
   const photos = [png, Buffer.concat([png, Buffer.from('cache')])];
   folders.forEach((folder, i) => {
@@ -177,7 +232,6 @@ test('moved Chromium standalone local previews bind data and cache images by con
   fs.cpSync(path.join(browser.profile, 'Default', 'Local Storage'), path.join(previous, 'userData', 'Default', 'Local Storage'), { recursive: true });
   fs.renameSync(previous, moved);
   fs.symlinkSync(outside, path.join(moved, 'cache', 'link'), 'junction');
-  fs.writeFileSync(path.join(moved, 'data', 'state.json'), JSON.stringify({ favorites: [], history: [] }));
   for (const [i, bytes] of photos.entries()) {
     const localPath = path.join(store.dir, 'target-' + i + '.png');
     fs.writeFileSync(localPath, bytes);
@@ -190,6 +244,23 @@ test('moved Chromium standalone local previews bind data and cache images by con
   assert.deepEqual(new Map(result.framings), new Map(photos.map((bytes, i) =>
     ['target-' + i, { ...frame, owner: { asset: digest(bytes) } }])));
   assert.ok(!reads.mock.calls.some(call => path.basename(String(call.arguments[0])) === 'external.png'));
+
+  const stateFile = path.join(moved, 'data', 'state.json');
+  const state = JSON.parse(fs.readFileSync(stateFile));
+  const profile = Object.values(state.desktop.profiles)[0];
+  const another = structuredClone(profile);
+  another.monitors[0].backup = path.join(outside, path.relative(previous, profile.monitors[0].backup));
+  for (const profiles of [{}, { first: profile, second: another }]) {
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, desktop: { profiles } }));
+    const unproven = await backup.preview(moved, 'legacy');
+    assert.equal(unproven.summary.unidentified, ids.length);
+    backup.cancel(unproven.token);
+  }
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  fs.writeFileSync(path.join(moved, path.relative(previous, profile.monitors[0].backup)), png);
+  const damaged = await backup.preview(moved, 'legacy');
+  assert.equal(damaged.summary.unidentified, ids.length);
+  backup.cancel(damaged.token);
 });
 
 test('selected Chromium profile migrates standalone previews and isolates current same-ID bytes when the old database is absent', async t => {

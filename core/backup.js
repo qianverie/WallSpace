@@ -140,9 +140,50 @@ async function fileInInstallation(root, candidate) {
   return file && path.relative(root, file) && isWithin(root, file) ? file : null;
 }
 
-async function relocatedImage(root, image) {
-  const relative = image.replaceAll('\\', '/').match(/(?:^|\/)((?:data|cache)\/.+)$/i)?.[1];
-  return relative && fileInInstallation(root, path.resolve(root, relative));
+// A Windows path starting with only a separator has no recorded drive.
+function absoluteInstallationPath(file) {
+  return path.isAbsolute(file) && (process.platform !== 'win32' || path.parse(file).root.length > 1);
+}
+
+async function historicalInstallationRoot(root, dataDir, profiles) {
+  // saveProfile records its own absolute STATE_DIR/desktop/images/backup-<sha>
+  // path. A wallpaper, favorite or custom folder can point anywhere.
+  const stateFolder = path.relative(root, dataDir);
+  if (!['data', 'selftest-state'].includes(stateFolder.toLowerCase())) return null;
+  let historicalRoot;
+  const copies = new Map();
+  for (const profile of Object.values(profiles)) {
+    if (!list(profile?.monitors)) continue;
+    for (const monitor of profile.monitors) {
+      const backup = monitor?.backup;
+      if (typeof backup !== 'string' || !absoluteInstallationPath(backup)) continue;
+      const name = path.basename(backup);
+      const digest = /^backup-([a-f0-9]{64})$/i.exec(path.parse(name).name)?.[1].toLowerCase();
+      if (!digest) continue;
+      const relative = path.join(stateFolder, 'desktop', 'images', name);
+      const previous = path.resolve(path.dirname(backup), '..', '..', '..');
+      if (path.relative(path.join(previous, relative), backup) !== '') continue;
+      if (historicalRoot && path.relative(historicalRoot, previous) !== '') return null;
+      historicalRoot = previous;
+      copies.set(relative, digest);
+    }
+  }
+  for (const [relative, digest] of copies) {
+    const candidate = path.join(root, relative);
+    const file = await fileInInstallation(root, candidate);
+    if (!file || path.relative(file, candidate) !== '') continue;
+    const stat = await fs.stat(file).catch(() => null);
+    if (stat?.isFile() && stat.size <= MAX_ASSET_BYTES) {
+      const bytes = await fs.readFile(file).catch(() => null);
+      if (bytes && hash(bytes) === digest) return historicalRoot;
+    }
+  }
+  return null;
+}
+
+function relocatedImage(root, historicalRoot, image) {
+  if (!historicalRoot || !absoluteInstallationPath(image) || !isWithin(historicalRoot, image)) return null;
+  return fileInInstallation(root, path.join(root, path.relative(historicalRoot, image)));
 }
 
 async function ensureImportDirectory(directory, created) {
@@ -160,7 +201,7 @@ async function ensureImportDirectory(directory, created) {
 function createBackup({ store, desktop, imageDirectory, currentProfile }) {
   let pending;
   const pinned = () => desktop.pinnedFiles?.(null) || pinnedStateFiles(store.state);
-  async function portable(state, framings, legacyRoot) {
+  async function portable(state, framings, legacyRoot, historicalRoot) {
     const { favorites, history = [], desktop: { profiles = {} } = {} } = state;
     check(list(favorites) && list(history) && record(profiles));
     const issues = { missing: 0, overLimit: 0, skippedRows: [] };
@@ -177,7 +218,7 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
       let stat = await fs.stat(file).catch(() => null);
       // Portable installs can move. Recover assets beneath the selected root.
       if (!stat && legacyRoot) {
-        file = await relocatedImage(legacyRoot, image);
+        file = await relocatedImage(legacyRoot, historicalRoot, image);
         if (file) stat = await fs.stat(file).catch(() => null);
       }
       check(stat?.isFile(), 'BACKUP_IMAGE_MISSING');
@@ -256,12 +297,12 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
       if (rows.has(id) || frame.owner) continue;
       const owner = legacyFrameOwner(id);
       if (owner) frame.owner = owner;
-      else if (id.startsWith('local:') && path.isAbsolute(id.slice(6))) {
+      else if (id.startsWith('local:') && absoluteInstallationPath(id.slice(6))) {
         // A bare local path in a JSON backup is never opened on the destination.
         // For an installation, only recover standalone files from its own tree.
         const image = id.slice(6);
         const file = legacyRoot
-          ? await fileInInstallation(legacyRoot, image) || await relocatedImage(legacyRoot, image)
+          ? await fileInInstallation(legacyRoot, image) || await relocatedImage(legacyRoot, historicalRoot, image)
           : await fs.realpath(image).catch(() => null);
         if (!file) continue;
         const stat = await fs.stat(file);
@@ -297,7 +338,8 @@ function createBackup({ store, desktop, imageDirectory, currentProfile }) {
     const root = ['data', 'selftest-state'].includes(path.basename(dataDir).toLowerCase()) ? path.dirname(dataDir) : dataDir;
     const chromium = await legacyFramings(root, dataDir, currentProfile);
     const frames = combinedFramings(state.libraryFramings || state.framings || [], chromium);
-    return portable({ ...state, favorites: state.favorites ?? [] }, frames, root);
+    const historicalRoot = await historicalInstallationRoot(root, dataDir, state.desktop?.profiles || {});
+    return portable({ ...state, favorites: state.favorites ?? [] }, frames, root, historicalRoot);
   }
 
   async function prepare(backup, issues, localFramings) {
