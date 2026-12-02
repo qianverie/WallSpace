@@ -157,6 +157,7 @@ function createWindow() {
     }
   };
   const window = new BrowserWindow(opts);
+  const state = similarState(window.webContents);
   win = window;
   const controller = new WindowMode(window, screen, {
     initialMode: windowMode, saved,
@@ -189,6 +190,7 @@ function createWindow() {
     if (!app.isQuitting) { e.preventDefault(); hideWindow(window); }
   });
   window.once('closed', () => {
+    finishDeferredMode(state);
     if (win === window) { win = null; modeController = null; }
   });
   window.on('moved', () => controller.saveNormal());
@@ -205,16 +207,34 @@ function setWindowMode(mode) {
   if (app.isQuitting) return { ok: false, mode: windowMode };
   if (!win || win.isDestroyed()) createWindow();
   const next = mode === 'window' ? 'window' : 'immersive';
-  if (next !== modeController.toggleBase) {
+  const state = similarState(win.webContents);
+  const changed = next !== (state.pendingMode?.target ?? modeController.toggleBase);
+  // Restoring normal placement can reveal the window through maximize().
+  // Hold the native transition itself until this renderer acknowledges cleanup.
+  let pending;
+  if (state.pendingClear) {
+    state.pendingMode ??= Promise.withResolvers();
+    pending = state.pendingMode;
+    pending.target = next;
+  }
+  if (changed) {
     dragOrigin = null;
     if (modeController.ready && (win.isMinimized() || !win.isVisible())) showWindow();
   }
-  return modeController.request(next);
+  return pending ? pending.promise : modeController.request(next);
 }
 
 function toggleWindowMode() {
-  const current = modeController?.toggleBase ?? windowMode;
+  const current = win && !win.isDestroyed()
+    ? similarState(win.webContents).pendingMode?.target ?? modeController.toggleBase : windowMode;
   return setWindowMode(current === 'window' ? 'immersive' : 'window');
+}
+
+function finishDeferredMode(state, controller) {
+  const pending = state.pendingMode;
+  if (!pending) return;
+  state.pendingMode = null;
+  pending.resolve(controller ? controller.request(pending.target) : { ok: false, mode: windowMode });
 }
 
 function revokeSimilarWindow(window) {
@@ -233,7 +253,9 @@ function revokeSimilarWindow(window) {
 }
 
 function hideWindow(window) {
-  similarState(window.webContents).showRequested = false;
+  const state = similarState(window.webContents);
+  state.showRequested = false;
+  finishDeferredMode(state);
   revokeSimilarWindow(window);
   window.hide();
 }
@@ -1140,7 +1162,10 @@ ipcMain.on('similar:cleared', ({ sender }, ticket) => {
       state.pendingClear.requestId !== ticket.requestId) return;
   state.pendingClear = null;
   const window = BrowserWindow.fromWebContents(sender);
-  if (state.showRequested && window && !window.isDestroyed()) revealWindow(window);
+  if (window && !window.isDestroyed() && !app.isQuitting) {
+    if (state.showRequested) revealWindow(window);
+    if (window === win) finishDeferredMode(state, modeController);
+  }
 });
 ipcMain.on('window:generation', event => {
   event.returnValue = similarVisible(event.sender) ? similarState(event.sender).generation : null;
@@ -1342,6 +1367,7 @@ if (!gotLock) {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  if (win && !win.isDestroyed()) finishDeferredMode(similarState(win.webContents));
   modeController?.saveNormal();
   modeController?.stop();
   clearTimeout(wallhavenSeedTimer);

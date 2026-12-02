@@ -91,6 +91,7 @@ async function launch(settings = {}) {
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     BrowserWindow: class extends FakeWindow {
       constructor(opts) { super(opts, screen); windows.push(this); }
+      static fromWebContents(sender) { return windows.find(win => win.webContents === sender); }
     },
     Tray: class extends EventEmitter { setToolTip() {} setContextMenu(m) { menu = m; } },
     Menu: { buildFromTemplate: template => template },
@@ -123,7 +124,7 @@ async function launch(settings = {}) {
     setTimeout: inertTimer, setInterval: inertTimer, clearTimeout() {}, clearInterval() {}
   }, { filename: 'main.js' });
   await Promise.resolve();
-  return { win: windows[0], windows, app, screen, settings, shortcuts, menu,
+  return { win: windows[0], windows, app, screen, settings, shortcuts, menu, ipcMain,
     invoke: (name, args) => handlers.get(name)({}, args) };
 }
 
@@ -161,6 +162,66 @@ test('settings, F IPC, tray, global shortcut and legacy IPC operate on one loade
   assert.equal(win.webContents, renderer);
   assert.equal(win.destroyed, undefined);
 });
+
+for (const entry of ['tray', 'Ctrl+Alt+M']) {
+  test(entry + ' waits for the hidden panel acknowledgement before restoring maximized mode', async () => {
+    const { win, invoke, menu, shortcuts, ipcMain, settings } = await launch({ windowMode: 'window' });
+    win.emit('ready-to-show');
+    win.maximize();
+    win.setFullScreen = flag => { win.requests.push(flag); win.complete(flag); };
+    await invoke('window:setMode', { mode: 'immersive' });
+    assert.equal(settings.windowBounds.maximized, true);
+    assert.equal(win.isMaximized(), false);
+
+    const event = { sender: win.webContents };
+    const sync = (channel, ticket) => { ipcMain.emit(channel, event, ticket); return event.returnValue; };
+    const h = harness({
+      beginSimilar: () => sync('similar:begin'),
+      similarCurrent: ticket => sync('similar:current', ticket),
+      findSimilar: async () => [{ item: { id: 'old', title: 'Old' }, shared: [] }]
+    });
+    const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    h.open('seed');
+    await h.run('openSimilar()');
+    assert.equal(grid.children[0].children[1].textContent, 'Old');
+    menu[0].click(); // Hide, keeping the renderer notification in transit.
+    const [hidden, ticket] = win.events.at(-1);
+    assert.equal(hidden, 'similar:hidden');
+
+    let maximizations = 0;
+    const frames = [];
+    win.show = () => {
+      frames.push({ open: dialog.open, rows: grid.children.length });
+      win.visible = true;
+    };
+    win.maximize = () => {
+      maximizations++;
+      if (!win.isVisible()) win.show();
+      FakeWindow.prototype.maximize.call(win);
+    };
+    const toggle = entry === 'tray' ? menu[1].click : shortcuts.get('CommandOrControl+Alt+M');
+    const restoring = toggle();
+    ipcMain.emit('similar:cleared', event, { ...ticket, generation: ticket.generation - 1 });
+    await Promise.resolve(); // Allow a synchronous native fullscreen exit to settle.
+    assert.deepEqual(win.requests, [true]);
+    assert.equal(maximizations, 0);
+    assert.equal(win.isVisible(), false);
+    assert.equal(dialog.open, true);
+    assert.deepEqual(win.events.at(-1), ['similar:before-show', ticket]);
+
+    h.events.get('similar:hidden')(ticket);
+    assert.equal(win.isVisible(), false); // Cleanup alone has not acknowledged the ticket.
+    ipcMain.emit('similar:cleared', event, ticket);
+    assert.deepEqual(await restoring, { ok: true, mode: 'window' });
+    assert.deepEqual(win.requests, [true, false]);
+    assert.deepEqual(frames, [{ open: false, rows: 0 }]);
+    assert.equal(maximizations, 1);
+    assert.equal(win.isMaximized(), true);
+    assert.equal(settings.windowMode, 'window');
+  });
+}
 
 test('rapid toggles coalesce at native boundaries, ignoring duplicate events and transition resizes', async () => {
   const { win, invoke, settings } = await launch({ windowMode: 'window', windowBounds: secondaryBounds });
