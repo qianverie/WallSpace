@@ -1089,7 +1089,8 @@ function collectFiltered(ignoreSize = false) {
   const intent = selectedCharacterIntent();
   if (intent && (intent.pending || !characterStyle())) return [];
   if (S.aiResults) {
-    const filtered = S.aiResults.filter(item => matchesFilters(item, undefined, false, ignoreSize) && (!intent || wallpaperSearch.matchesCharacter(item, intent)));
+    const inScope = item => S.scope === 'all' || (S.scope === 'saved' ? isFav(item.id) : S.history.some(i => i.id === item.id));
+    const filtered = S.aiResults.filter(item => inScope(item) && matchesFilters(item, undefined, false, ignoreSize) && (!intent || wallpaperSearch.matchesCharacter(item, intent)));
     if (S.aiSortActive && S.sort === 'popular') filtered.sort(wallpaperSearch.comparePopularity);
     else if (S.aiSortActive && S.sort === 'newest') filtered.sort(wallpaperSearch.compareDate);
     return filtered;
@@ -1127,6 +1128,11 @@ function paintSizeHint() {
     event.preventDefault();
     S.ratio = S.resolution = 'any';
     if (onlineSearchKey) onlineSearchKey = submittedQueryKey();
+    if (S.aiMeta?.excludedBySize?.length && S.aiResults) {
+      const channels = S.aiMeta.channels?.map(c => ({ ...c, count: S.aiResults.filter(i => i.source === c.name.toLowerCase()).length }));
+      S.aiMeta = { ...S.aiMeta, items: S.aiResults, excludedBySize: [], channels };
+      paintAiBanner();
+    }
     persistFilters();
     buildFilters();
     renderSearch();

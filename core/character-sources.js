@@ -33,7 +33,7 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     return { ...planned, identity: intent, excludedBySize: candidates.filter(i => !passesSize(i)), ok: true, items, completed, total: tasks.length, issues: [...issues],
       channels: buckets.map(b => ({ name: b.label, count: b.items.filter(passesSize).length })),
       failed: issues.map(i => i.channel), status: searchStatus(items, issues, tasks.length),
-      characterStatus: blocked || (items.length ? '' : issues.length ? 'characterUnavailable' : resolved ? 'characterEmpty' : 'characterPending') };
+      characterStatus: blocked || (candidates.length ? '' : issues.length ? 'characterUnavailable' : resolved ? 'characterEmpty' : 'characterPending') };
   }
   function issue(channel, error) {
     const code = error.code || error.cause?.code;

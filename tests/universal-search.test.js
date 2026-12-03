@@ -42,7 +42,7 @@ test('conflicting homonyms need exact copyright evidence, in either order', asyn
       q === work ? [wiki('mirror_city', work, 3)] : []);
   };
   assert.equal(await resolveTag(name, null, read, signal, cache), null);
-  for (const prompt of [name + ' ' + work, work + ' ' + name]) {
+  for (const prompt of [name + ' ' + work, work + ' ' + name, '《' + work + '》中的角色' + name]) {
     const id = await resolveTag(prompt, null, read, signal, cache);
     assert.deepEqual(id.safebooru, ['deer_(mirror_city)', 'mirror_city']);
   }
@@ -166,4 +166,18 @@ test('changing a size selector in active AI results resubmits the new selections
   await new Promise(setImmediate);
   assert.deepEqual(Array.from(receipts[0].ratio), ['16:9', 'portrait']);
   assert.equal(h.$('#empty-state span').children.length, 0);
+});
+
+test('stored mixed size selections survive reopening and invalid selections are rejected', t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const { Store } = require('../core/store');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wsp-size-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const settings = { ratio: ['portrait', '16:9'], resolution: ['qhd', 'uhd'] };
+  new Store(root).setSettings(settings);
+  const stored = new Store(root);
+  assert.deepEqual(stored.state.settings.ratio, settings.ratio);
+  assert.deepEqual(stored.state.settings.resolution, settings.resolution);
+  stored.setSettings({ ratio: ['any', 'invalid'] });
+  assert.equal(new Store(root).state.settings.ratio, 'any');
 });

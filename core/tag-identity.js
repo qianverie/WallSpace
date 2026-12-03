@@ -6,6 +6,16 @@ const cache = new Map();
 const token = name => typeof name === 'string' && /^[^\s*~\-][^\s*~]{0,149}$/u.test(name);
 const key = s => s.normalize('NFKC').trim().toLowerCase();
 
+function subjectAndWork(prompt, hint) {
+  const titled = prompt.match(/《([^《》]+)》/u);
+  if (titled) {
+    const subject = prompt.replace(titled[0], '').replace(/^(?:中的|里的|的)?(?:角色)?\s*/u, '').trim();
+    return [subject, titled[1]].filter(Boolean);
+  }
+  if (hint?.name && hint.series) return [hint.name, hint.series];
+  return prompt.split(/(?:中的角色|中的|里的角色|的角色|[\s「」“”（）()])+/u).filter(Boolean);
+}
+
 async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
   const cached = store.get(prompt);
   if (cached?.until > Date.now()) return cached.value;
@@ -53,7 +63,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
     let rows = await lookup(prompt);
     let work;
     if (!rows.length) {
-      const parts = hint?.name && hint.series ? [hint.name, hint.series] : prompt.split(/[\s《》「」“”]+/u).filter(Boolean);
+      const parts = subjectAndWork(prompt, hint);
       if (parts.length === 2) {
         const [a, b] = await Promise.all(parts.map(lookup));
         const works = [...a, ...b].filter(r => r.category === 3);
