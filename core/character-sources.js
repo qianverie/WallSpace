@@ -1,6 +1,7 @@
 'use strict';
 
 const { resolutionTier, resolutionFloors, selectedBuckets, matchesGenre, matchesAnimeStyle, normalize } = require('../renderer/search');
+const { discoverWallhavenTag, tagNames, isSeries } = require('./wallhaven-identity');
 const { within, searchStatus } = require('./fetch');
 const { upstreamSize, wallhavenFields, wallhavenRequest, wallhavenScope } = require('./providers');
 
@@ -40,11 +41,11 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     return { channel, code: error.name === 'TimeoutError' || /TIMEOUT|TIMEDOUT/.test(code || '') ? 'TIMEOUT' : code || 'FAILED',
       retryAt: error.retryAt };
   }
-  async function read(url, options = {}, xml = false) {
+  async function read(url, options = {}, textOnly = false) {
     const r = await fetchFn(url, { ...options, redirect: 'error', signal });
     if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { code: 'HTTP_' + r.status });
     const body = await r.text();
-    return xml ? body : JSON.parse(body);
+    return textOnly ? body : JSON.parse(body);
   }
   function item(source, row, tags, fullUrl, thumbUrl, pageUrl) {
     const width = Number(row.width), height = Number(row.height);
@@ -126,44 +127,12 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     };
     const qualifier = intent.tag?.match(/^(.+)_\((.+)\)$/);
     const work = intent.dynamic && (intent.safebooru[1] || qualifier?.[2]);
-    const isSeries = t => /^(?:series|(?:anime|game|manga) series|franchises?)$/.test(normalize(t.category));
-    const workMatches = detail => !work || detail.tags.some(t => isSeries(t) && normalize(t.name) === normalize(work));
+    const workMatches = detail => !work || detail.tags.some(t => isSeries(t) &&
+      tagNames(t).some(name => normalize(name) === normalize(work)));
     if (!intent.wallhavenTag) {
-      const signature = name => {
-        const words = fold(normalize(name)).split(' ');
-        return (intent.category === 4 ? words.sort() : words).join(' ');
-      };
-      const expected = signature(qualifier?.[1] || intent.tag);
-      const isCharacter = t => /^(?:(?:anime|game|fictional) )?characters?$/.test(normalize(t.category));
-      const typed = t => intent.category === 4 ? isCharacter(t) : intent.category === 3 ? isSeries(t) :
-        Boolean(t.category) && !isSeries(t) && !isCharacter(t) && normalize(t.category) !== 'artists';
-      const query = intent.tag.replace(/[_()]/g, ' ').replace(/\s+/g, ' ').trim();
-      const result = await list({ q: query });
-      const candidates = new Map();
-      // A truncated list cannot establish a unique ID. Keep broad discovery
-      // bounded and let the independently verified sources supply those hits.
-      const lastPage = result.meta?.last_page || 1;
-      if (lastPage > 3) return [];
-      const rows = result.data.filter(valid);
-      for (let page = 2; page <= lastPage; page++) {
-        const next = await list({ q: query, page });
-        if (next.meta?.last_page > lastPage) return [];
-        rows.push(...next.data.filter(valid));
-      }
-      for (let start = 0; start < rows.length; start += 4) {
-        const details = await Promise.all(rows.slice(start, start + 4).map(detailFor));
-        for (const detail of details) {
-          if (!detail || !workMatches(detail)) continue;
-          for (const t of detail.tags) {
-            if (typed(t) && Number.isSafeInteger(t.id) &&
-                (signature(t.name) === expected || qualifier && signature(t.name) === signature(intent.tag))) {
-              candidates.set(t.id, { id: t.id, name: t.name });
-            }
-          }
-        }
-      }
-      if (candidates.size !== 1) return [];
-      intent.wallhavenTag = candidates.values().next().value;
+      const tag = await discoverWallhavenTag(intent, read, options);
+      if (!tag) return [];
+      intent.wallhavenTag = tag;
     }
     const { id, name: label } = intent.wallhavenTag;
     const found = new Map(), seen = new Set();
@@ -182,6 +151,7 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
             detail.tags.some(t => ['photography', 'cosplay', 'photo'].includes(t.name?.toLowerCase()))) continue;
           if (!workMatches(detail)) continue;
           const tags = ['wallhaven:id:' + id, label, ...detail.tags.map(t => t.name).filter(Boolean)];
+          if (work) tags.push(work); // Confirmed above by a typed series name or alias.
           const result = item('wallhaven', { id: row.id, width: detail.dimension_x, height: detail.dimension_y },
             tags, imageUrl(detail.path, 'wallhaven.cc'), imageUrl(detail.thumbs?.small, 'wallhaven.cc'), 'https://wallhaven.cc/w/' + row.id);
           if (result && eligible(result) && !signal.aborted) {

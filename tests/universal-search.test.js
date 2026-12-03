@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const { directoryResponse, tagResponse } = require('../test-support/wallhaven-directory');
 const assert = require('node:assert/strict');
 const { search } = require('../core/ai-search');
 const { resolveTag } = require('../core/tag-identity');
@@ -82,7 +83,9 @@ test('three sites verify their own tags, refill by passing count and deduplicate
     if (u.pathname === '/tag_aliases.json') return json([]);
     if (u.pathname === '/tag.json') return json(q.get('name') === kona ? [{ name: kona, type: 4 }] : []);
     if (u.host === 'wallhaven.cc') {
-      if (q.get('q') !== 'id:917') return json({ data: [wall('discovery', 917, 800, 600)] });
+      if (u.pathname === '/tag/search') return directoryResponse(u, [917]);
+      if (u.pathname === '/api/v1/tag/917') return tagResponse(wall('discovery', 917, 800, 600).tags[0]);
+      assert.equal(q.get('q'), 'id:917');
       assert.equal(q.get('atleast'), '2160x2160');
       if (q.has('ratios')) {
         assert.equal(q.get('ratios'), '16x9');
@@ -142,6 +145,8 @@ test('work and general tags reach all three sites with mixed orientation and tie
         if (u.pathname === '/tag.json') return json([{ name: tag, type: category }]);
         if (u.host === 'wallhaven.cc') {
           const post = { ...wall('land', 66, 2560, 1600), tags: [{ name: title, id: 66, category: category === 3 ? 'Series' : 'Art' }] };
+          if (u.pathname === '/tag/search') return directoryResponse(u, [66]);
+          if (u.pathname === '/api/v1/tag/66') return tagResponse(post.tags[0]);
           if (q.get('q') === 'id:66' && q.has('ratios')) {
             assert.equal(q.get('ratios'), '16x10,portrait');
             assert.equal(q.get('atleast'), '1440x1440');
@@ -232,13 +237,13 @@ test('Wallhaven rejects color homonyms and conflicting character IDs in either d
         width: 3840, height: 2160, file_url: 'https://safebooru.org/test.jpg' }]);
       if (u.hostname !== 'wallhaven.cc') return json([]);
       const q = u.searchParams.get('q');
-      receipts.push(q);
+      receipts.push(q || u.pathname);
       const data = ids.map(id => ({ ...wall('w' + id, id, 3840, 2160), tags: [{
         id, name: 'Amber', category: ids.length === 1 && id === 11 ? 'Colors' : 'Characters'
       }] }));
-      if (ids.length > 1 && !q.startsWith('id:')) {
-        return json({ data: [data[u.searchParams.get('page') === '2' ? 1 : 0]], meta: { last_page: 2 } });
-      }
+      if (u.pathname === '/tag/search') return directoryResponse(u, [ids[Number(u.searchParams.get('page')) - 1]], ids.length);
+      if (u.pathname.startsWith('/api/v1/tag/')) return tagResponse(data.find(post =>
+        u.pathname.endsWith('/' + post.tags[0].id)).tags[0]);
       return json({ data });
     } });
     const accept = ids.length === 1 && ids[0] === 22;
@@ -300,5 +305,65 @@ test('empty keyword size hints count and reveal only the active all, saved or hi
     assert.match(link.textContent, new RegExp(count + ' 张'));
     link.fire('click');
     assert.deepEqual(Array.from(h.state.filtered, i => i.id), images.slice(0, count).map(i => i.id));
+  }
+});
+
+test('popular Wallhaven results use one verified tag across aliases and pages of wallpapers', async () => {
+  const calls = [], posts = [];
+  const tag = { id: 51, name: 'Nova Archer (Sky City)', alias: 'Blue Archer', category: 'Characters' };
+  const nearby = { id: 61, name: 'Nova Archer costume', alias: 'Blue Archer cosplay', category: 'Characters' };
+  const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(), fetchFn: async url => {
+    const u = new URL(url), q = u.searchParams;
+    if (u.pathname === '/wiki_pages.json') return json([wiki('blue_archer_(sky_city)', '蓝弓手', 4)]);
+    if (u.host !== 'wallhaven.cc') return json([]);
+    if (u.pathname === '/tag/search') return directoryResponse(u, [61, 51, 51]);
+    if (u.pathname.startsWith('/api/v1/tag/')) {
+      calls.push(u.pathname);
+      return tagResponse(u.pathname.endsWith('/51') ? tag : nearby);
+    }
+    assert.equal(q.get('q'), 'id:51');
+    posts.push(q.get('q'));
+    return json({ data: Array.from({ length: 5 }, (_, i) => ({
+      ...wall('p' + q.get('page') + i, 51, 3840, 2160),
+      tags: [tag, { id: 80, name: 'Sky City Adventures', alias: i ? 'Sky City' : '', category: 'Series' }]
+    })), meta: { last_page: 700 } });
+  } });
+  assert.deepEqual(calls.sort(), ['/api/v1/tag/51', '/api/v1/tag/61']);
+  assert.equal(result.identity.wallhavenTag.id, 51);
+  assert.equal(posts.length, 3);
+  assert.equal(result.items.length, 12);
+  assert.ok(result.items.every(i => !i.id.endsWith('0') && matchesCharacter(i, result.identity)));
+});
+
+test('incomplete Wallhaven directory or missing tag metadata never claims the remaining ID', async () => {
+  for (const problem of ['too many pages', 'unexpected HTML', 'truncated row', 'missing pager', 'wrong page', 'missing metadata', 'tag HTTP 503', 'foreign qualifier']) {
+    const posts = [];
+    const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(), fetchFn: async url => {
+      const u = new URL(url);
+      if (u.pathname === '/wiki_pages.json') return json([wiki('blue_archer_(sky_city)', '蓝弓手', 4)]);
+      if (u.host === 'safebooru.org') return json([{ id: 23, width: 3840, height: 2160, rating: 'general',
+        tags: 'blue_archer_(sky_city)', file_url: 'https://safebooru.org/post.jpg' }]);
+      if (u.host !== 'wallhaven.cc') return json([]);
+      if (u.pathname === '/tag/search') {
+        if (problem === 'too many pages') return directoryResponse(u, [51], 4);
+        if (problem === 'unexpected HTML') return new Response('<html>Connection check</html>');
+        if (problem === 'wrong page' && u.searchParams.get('page') === '2') u.searchParams.set('page', '1');
+        const page = directoryResponse(u, [51, 61], problem === 'wrong page' ? 2 : 1);
+        if (problem === 'truncated row') return new Response((await page.text()).replace('class="taglist-name"', 'class="broken"'));
+        if (problem === 'missing pager') return new Response((await page.text()).replace('</section>', '<ul class="pagination"></ul></section>'));
+        return page;
+      }
+      if (u.pathname.startsWith('/api/v1/tag/')) {
+        const id = Number(u.pathname.split('/').at(-1));
+        if (id === 61 && problem === 'tag HTTP 503') return new Response('', { status: 503 });
+        if (id === 61 && problem === 'missing metadata') return json({ data: { id } });
+        return tagResponse({ id, name: problem === 'foreign qualifier' ? 'Blue Archer (Winter)' : 'Blue Archer',
+          alias: 'Blue Archer', category: id === 51 ? 'Characters' : 'Colors' });
+      }
+      posts.push(url); return json({ data: [] });
+    } });
+    assert.equal(result.identity.wallhavenTag, undefined, problem);
+    assert.equal(posts.length, 0, problem);
+    assert.deepEqual(result.items.map(i => i.source), ['safebooru'], problem);
   }
 });

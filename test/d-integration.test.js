@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const { directoryResponse, tagResponse } = require('../test-support/wallhaven-directory');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -2372,9 +2373,9 @@ test('qualified natural-language Enter checks ownership, skips conflicting Wallh
         return Response.json([{ name, type: name === 'asuka' ? 4 : 3 }]);
       }
       if (u.host === 'wallhaven.cc') {
-        wall.push(q.get('q'));
-        return Response.json({ data: [11, 22].map(id => ({ id: 'w' + id, category: 'anime', purity: 'sfw',
-          tags: [{ name: 'Asuka', id, category: 'Characters' }, { name: 'eva', id: 33, category: 'Series' }] })) });
+        wall.push(u.pathname);
+        if (u.pathname === '/tag/search') return directoryResponse(u, [11, 22]);
+        return tagResponse({ id: Number(u.pathname.split('/').at(-1)), name: 'Asuka', category: 'Characters' });
       }
       const tags = q.get('tags'), safe = u.host === 'safebooru.org';
       searches.push([u.host, tags]);
@@ -2391,7 +2392,7 @@ test('qualified natural-language Enter checks ownership, skips conflicting Wallh
   assert.equal((await enter()).identity.tag, 'asuka');
   assert.deepEqual(Array.from(h.state.filtered, i => i.source).sort(), ['konachan', 'safebooru']);
   assert.deepEqual(lookups, ['明日香', '原神', '明日香', '福音战士']);
-  assert.deepEqual(wall, ['asuka']);
+  assert.deepEqual(wall, ['/tag/search', '/tag/search', '/api/v1/tag/11', '/api/v1/tag/22']);
   assert.deepEqual(searches.filter(([host]) => host === 'konachan.net').map(([, tags]) => tags.includes('ratio:16:9')), [true, false]);
   assert.ok(searches.filter(([host]) => host === 'safebooru.org').every(([, tags]) =>
     tags.includes('width:>=2160 height:>=2160') && !tags.includes('ratio:')));
