@@ -27,7 +27,7 @@ const I18N = {
     screenRestored: '已恢复原壁纸', screenOriginal: '已是原壁纸，无需恢复', screenExternal: '已保留外部修改', screenUnverified: '恢复结果未确认',
     lockSaveFailed: '锁屏设置保存失败', undoSaveFailed: '桌面撤销记录保存失败',
     exportFramed: '导出当前构图', historyWriteFailed: '壁纸已应用，历史记录保存失败',
-    searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', allFailed: '全部图源均失败',
+    searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', clearSize: '清除尺寸筛选，查看 {n} 张', allFailed: '全部图源均失败',
     plannerFallback: 'AI 规划失败，已使用关键词搜索', pauseAuto: '暂停自动加载', resumeAuto: '继续自动加载',
     previewLoading: '正在载入预览…', searchTimeout: '搜索超时', searchCooldown: '图源限流',
     shortEdge: '短边 px', similar: '找相似壁纸', similarVisual: '配色与明暗布局相近', similarTags: '共同标签', similarLoading: '正在查找相似壁纸…', similarEmpty: '暂无强相关推荐', similarCharacter: '同为{0}', similarArtist: '同一作者 · {0}', similarSeries: '同一作品系列 · {0}', similarTopic: '同为{0}',
@@ -122,7 +122,7 @@ const I18N = {
     screenRestored: 'Original wallpaper restored', screenOriginal: 'Already on original wallpaper', screenExternal: 'External change preserved', screenUnverified: 'Recovery unverified',
     lockSaveFailed: 'Lock screen settings could not be saved.', undoSaveFailed: 'Desktop undo record could not be saved.',
     exportFramed: 'Export current frame', historyWriteFailed: 'Wallpaper applied. History could not be saved.',
-    searchLoading: 'Searching…', searchEmpty: 'No matching results', allFailed: 'All sources failed',
+    searchLoading: 'Searching…', searchEmpty: 'No matching results', clearSize: 'Clear size filters to see {n} images', allFailed: 'All sources failed',
     plannerFallback: 'AI planning failed. Using keyword search.', pauseAuto: 'Pause auto-load', resumeAuto: 'Resume auto-load',
     previewLoading: 'Loading preview…', searchTimeout: 'Search timed out', searchCooldown: 'Source rate limit',
     shortEdge: 'Short edge · px', similar: 'Find similar wallpapers', similarVisual: 'Similar palette and light pattern', similarTags: 'Shared tags', similarLoading: 'Finding similar wallpapers…', similarEmpty: 'No strong matches found', similarCharacter: 'Same character · {0}', similarArtist: 'Same creator · {0}', similarSeries: 'Same series · {0}', similarTopic: 'Shared subject · {0}',
@@ -217,7 +217,7 @@ const I18N = {
     screenRestored: '元の壁紙に復元済み', screenOriginal: '元の壁紙のため復元不要', screenExternal: '外部の変更を保持', screenUnverified: '復元結果未確認',
     lockSaveFailed: 'ロック画面設定を保存できませんでした', undoSaveFailed: 'デスクトップの取り消し記録を保存できませんでした',
     exportFramed: '現在の構図を書き出す', historyWriteFailed: '壁紙を適用しましたが、履歴を保存できませんでした',
-    searchLoading: '検索中…', searchEmpty: '一致する結果はありません', allFailed: 'すべての画像ソースで検索に失敗しました',
+    searchLoading: '検索中…', searchEmpty: '一致する結果はありません', clearSize: 'サイズ指定を解除して {n} 枚を表示', allFailed: 'すべての画像ソースで検索に失敗しました',
     plannerFallback: 'AI の計画に失敗したためキーワードで検索しました', pauseAuto: '自動読み込みを一時停止', resumeAuto: '自動読み込みを再開',
     previewLoading: 'プレビューを読み込み中…', searchTimeout: '検索タイムアウト', searchCooldown: '画像ソースのレート制限',
     shortEdge: '短辺 px', similar: '似た壁紙を探す', similarVisual: '配色・明暗の配置が近い', similarTags: '共通タグ', similarLoading: '似た壁紙を検索中…', similarEmpty: '関連性の高い壁紙が見つかりません', similarCharacter: '同じキャラクター · {0}', similarArtist: '同じ作者 · {0}', similarSeries: '同じシリーズ · {0}', similarTopic: '共通の題材 · {0}',
@@ -796,19 +796,26 @@ function buildFilters() {
     }
     for (const [value, labelKey] of options) {
       const b = document.createElement('button');
-      b.className = 'filter-word' + (S[key] === value ? ' is-active' : '');
+      const sizeFilter = key === 'resolution' || key === 'ratio';
+      const active = Array.isArray(S[key]) ? S[key].includes(value) : S[key] === value;
+      b.className = 'filter-word' + (active ? ' is-active' : '');
       if (key === 'animeOnly') {
         b.setAttribute('role', 'switch');
         b.setAttribute('aria-checked', String(S.animeOnly));
         b.title = t(S.animeOnly ? 'animeOnHint' : 'animeOffHint');
-      } else b.setAttribute('aria-pressed', String(S[key] === value));
+      } else b.setAttribute('aria-pressed', String(active));
       b.textContent = t(labelKey);
       if (key === 'resolution') b.title = value === 'unknown' ? t('unknownSize') : t('shortEdge') + ' · ' + t(labelKey);
-      b.addEventListener('click', () => {
-        const next = key === 'animeOnly' ? !S.animeOnly : value;
+      b.addEventListener('click', event => {
+        let next = key === 'animeOnly' ? !S.animeOnly : value;
+        if (sizeFilter && value !== 'any' && (event.ctrlKey || event.metaKey)) {
+          const selected = wallpaperSearch.selectedBuckets(S[key]);
+          const values = active ? selected.filter(v => v !== value) : [...selected, value];
+          next = values.length > 1 ? values : values[0] || 'any';
+        }
         if (S[key] === next) return;
         const restart = ['scope', 'animeOnly', 'genre', 'ratio', 'resolution'].includes(key);
-        const submitted = Boolean(onlineSearchKey);
+        const submitted = Boolean(onlineSearchKey || onlineMeta);
         if (restart) resetOnlineSearch();
         if (key === 'animeOnly') illustrationQuery = null;
         S[key] = next;
@@ -816,7 +823,7 @@ function buildFilters() {
         $('#grid').scrollTop = 0;
         buildFilters(); applyFilters(); render();
         toast(`${t(labelKey)} · ${pad(S.filtered.length)}`);
-        if ((key === 'animeOnly' || key === 'genre') && (S.aiResults || S.aiBusy) && S.aiMode && $('#search').value.trim()) {
+        if (['animeOnly', 'genre', 'ratio', 'resolution'].includes(key) && (S.aiResults || S.aiBusy) && S.aiMode && $('#search').value.trim()) {
           submitAiSearch();
           return;
         }
@@ -955,7 +962,7 @@ function exitAiResults() {
 }
 
 function updateAiResults(result) {
-  S.aiResults = result.items || [];
+  S.aiResults = [...(result.items || []), ...(result.excludedBySize || [])];
   S.aiMeta = result;
   paintAiBanner();
   paintClearFilters();
@@ -1030,20 +1037,21 @@ function wallhavenRatingAllowed(item) {
   return (S.settings.wallhavenPurity || '100')[rating] === '1' && (item.purity !== 'nsfw' || S.credentials.wallhaven);
 }
 
-function matchesFilters(item, defaultTone, saved = false) {
+function matchesFilters(item, defaultTone, saved = false, ignoreSize = false) {
   if (item.source === 'wallhaven' && !wallhavenRatingAllowed(item)) return false;
   if (!wallpaperSearch.matchesAnimeStyle(item, characterStyle(), S.genre, saved)) return false;
   if (!wallpaperSearch.matchesGenre(item, S.genre)) return false;
   if (S.tone !== 'any' && (item.tone || defaultTone) !== S.tone) return false;
+  if (ignoreSize) return true;
   if (S.ratio !== 'any') {
     const itemRatio = (item.width && item.height) ? ratioOf(item.width, item.height) : item.ratio;
-    if (itemRatio !== S.ratio) return false;
+    if (!wallpaperSearch.matchesBucket(S.ratio, itemRatio)) return false;
   }
-  if (S.resolution !== 'any' && wallpaperSearch.resolutionTier(item) !== S.resolution) return false;
+  if (!wallpaperSearch.matchesBucket(S.resolution, wallpaperSearch.resolutionTier(item))) return false;
   return true;
 }
 
-function scopedItems() {
+function scopedItems(ignoreSize) {
   const archive = S.scope === 'saved' ? S.favorites : S.scope === 'history' ? S.history : null;
   const browseItems = wallhavenBrowseFeeds.get(wallhavenBrowseKey(true))?.items;
   const loaded = !onlineItems.size ? browseItems : !browseItems?.size || browseItems === onlineItems
@@ -1058,12 +1066,15 @@ function scopedItems() {
       : S.items;
   const named = !archive && S.query.trim() ? S.favorites.filter(item => item.customName &&
     !indexedItems.has(item.id) && !loaded?.has(item.id)) : [];
-  return items.concat(named).filter(item => matchesFilters(item, 'neutral', S.scope === 'saved' || favoriteById.get(item.id) === item));
+  return items.concat(named).filter(item => matchesFilters(item, 'neutral', S.scope === 'saved' || favoriteById.get(item.id) === item, ignoreSize));
 }
 
 let illustrationQuery = null;
 function characterStyle() { return S.animeOnly || (illustrationQuery !== null && illustrationQuery === S.query); }
 function selectedCharacterIntent() {
+  const meta = S.aiResults ? S.aiMeta : onlineMeta;
+  if (meta?.identity) return meta.identity;
+  if (meta?.genericQuery) return null;
   return wallpaperSearch.characterQuery(S.query, characterStyle() ? 'anime' : S.genre);
 }
 function characterNotice() {
@@ -1074,25 +1085,54 @@ function characterNotice() {
   return '';
 }
 
-function applyFilters() {
+function collectFiltered(ignoreSize = false) {
   const intent = selectedCharacterIntent();
-  $('#paper-image').hidden = Boolean(intent);
-  if (intent && (intent.pending || !characterStyle())) { S.filtered = []; return; }
+  if (intent && (intent.pending || !characterStyle())) return [];
   if (S.aiResults) {
-    S.filtered = S.aiResults.filter(item => matchesFilters(item) && (!intent || wallpaperSearch.matchesCharacter(item, intent)));
-    if (S.aiSortActive && S.sort === 'popular') S.filtered.sort(wallpaperSearch.comparePopularity);
-    else if (S.aiSortActive && S.sort === 'newest') S.filtered.sort(wallpaperSearch.compareDate);
-    return;
+    const filtered = S.aiResults.filter(item => matchesFilters(item, undefined, false, ignoreSize) && (!intent || wallpaperSearch.matchesCharacter(item, intent)));
+    if (S.aiSortActive && S.sort === 'popular') filtered.sort(wallpaperSearch.comparePopularity);
+    else if (S.aiSortActive && S.sort === 'newest') filtered.sort(wallpaperSearch.compareDate);
+    return filtered;
   }
   const words = wallpaperSearch.terms(S.query);
-  S.filtered = scopedItems().filter(item => intent ? wallpaperSearch.matchesCharacter(item, intent, customName(item)) :
+  const filtered = scopedItems(ignoreSize).filter(item => intent ? wallpaperSearch.matchesCharacter(item, intent, customName(item)) :
     !words.length || (S.scope === 'all' && onlineItems.has(item.id)) ||
     wallpaperSearch.matches(wallpaperSearch.indexWithName(item, customName(item)), words));
-  if (S.sort === 'popular') S.filtered.sort(wallpaperSearch.comparePopularity);
-  else if (S.sort === 'newest') S.filtered.sort(wallpaperSearch.compareDate);
+  if (S.sort === 'popular') filtered.sort(wallpaperSearch.comparePopularity);
+  else if (S.sort === 'newest') filtered.sort(wallpaperSearch.compareDate);
   else if (S.scope === 'all' && S.genre !== 'all') {
-    S.filtered.sort((left, right) => wallpaperSearch.compareGenre(left, right, S.genre, !words.length));
+    filtered.sort((left, right) => wallpaperSearch.compareGenre(left, right, S.genre, !words.length));
   }
+  return filtered;
+}
+
+function applyFilters() {
+  $('#paper-image').hidden = Boolean(selectedCharacterIntent());
+  S.filtered = collectFiltered();
+}
+
+function paintSizeHint() {
+  if (S.filtered.length || S.ratio === 'any' && S.resolution === 'any' || !S.query.trim() ||
+      S.aiBusy || onlineStatus === 'searchLoading') return;
+  const count = new Set(collectFiltered(true).map(item => item.id)).size;
+  if (!count) return;
+  const labels = [[RATIOS, S.ratio], [RESOLUTIONS, S.resolution]].filter(([, v]) => v !== 'any')
+    .map(([options, v]) => wallpaperSearch.selectedBuckets(v).map(id => options.find(([key]) => key === id)?.[1]).join(' / '));
+  const empty = $('#empty-state span');
+  const link = document.createElement('a');
+  link.href = '#';
+  link.style.color = 'inherit';
+  link.textContent = t('clearSize').replace('{n}', String(count));
+  link.addEventListener('click', event => {
+    event.preventDefault();
+    S.ratio = S.resolution = 'any';
+    if (onlineSearchKey) onlineSearchKey = submittedQueryKey();
+    persistFilters();
+    buildFilters();
+    renderSearch();
+  });
+  empty.textContent = labels.join(' · ') + ' · ';
+  empty.appendChild(link);
 }
 
 function renderSearch(append = false, preservePosition = append) {
@@ -1121,6 +1161,7 @@ function paintSearchCount() {
     $('#btn-wallhaven-more').hidden = true;
     $('#btn-wallhaven-auto').hidden = true;
     $('#empty-state span').textContent = t(aiStatus() || 'searchEmpty');
+    paintSizeHint();
     paintBackToTop();
     return;
   }
@@ -2803,6 +2844,7 @@ function paintWallhavenMore() {
   if (S.aiResults) message = aiStatus() || 'searchEmpty';
   if (message === 'searchEmpty' && selectedCharacterIntent()?.series) message = 'noCharacterMatch';
   empty.textContent = t(characterNotice() || onlineMeta?.characterStatus || message);
+  paintSizeHint();
 }
 
 function wallhavenCooldown(result) {
@@ -2904,6 +2946,10 @@ function syncSearchInput() {
   if (!S.aiMode) updateSuggestions();
 }
 
+function submittedQueryKey() {
+  return JSON.stringify([S.animeOnly, S.genre, S.query.trim(), S.ratio, S.resolution]);
+}
+
 async function submitSearch(userSubmitted = true, force = false) {
   const query = S.query.trim();
   const genre = S.genre;
@@ -2912,12 +2958,13 @@ async function submitSearch(userSubmitted = true, force = false) {
   const words = wallpaperSearch.terms(query);
   const namedMatch = words.length && S.favorites.some(item => item.customName &&
     wallpaperSearch.matches({ text: wallpaperSearch.normalize(item.customName) }, words));
-  if (!words.length || characterNotice() || S.scope !== 'all' ||
-      (!selectedCharacterIntent() && (namedMatch || !S.sources.some(entry => entry.configured && entry.searchable)))) {
+  const discover = /\p{Script=Han}/u.test(query) && !(selectedCharacterIntent()?.id && !selectedCharacterIntent()?.pending);
+  if (!words.length || characterNotice() && !discover || S.scope !== 'all' ||
+      (!discover && !selectedCharacterIntent() && (namedMatch || !S.sources.some(entry => entry.configured && entry.searchable)))) {
     toast(`${pad(S.filtered.length)} ${t('images')}`);
     return;
   }
-  const key = `${S.animeOnly}:${genre}:${query}`;
+  const key = submittedQueryKey();
   if (!force && key === onlineSearchKey) return;
   onlineSearchKey = key;
   const request = ++onlineRequest;
@@ -2930,6 +2977,7 @@ async function submitSearch(userSubmitted = true, force = false) {
   catch { result = { ok: false, items: [], failed: ['online'] }; }
   if (request !== onlineRequest) return;
   onlineMeta = result;
+  if (result.excludedBySize?.length) result = { ...result, items: [...result.items, ...result.excludedBySize] };
   onlineStatus = searchOutcome(result, result.total ?? attempted);
   if (onlineStatus === 'searchEmpty' && S.filtered.length) onlineStatus = '';
   if (force) mergeOnlinePage({

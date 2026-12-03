@@ -928,8 +928,9 @@ ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = 
   try {
     const signal = controller.signal;
     const access = currentWallhavenAccess();
-    if (characterQuery(query, filters?.animeOnly ? 'anime' : genre)) {
+    if (/\p{Script=Han}/u.test(query) || characterQuery(query, filters?.animeOnly ? 'anime' : genre)) {
       return await aiSearch.search({ prompt: query, context: { ...filters, genre }, access, signal, timeoutMs: 12000,
+        fallbackSearch: shared => providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal: shared }),
         fetchFn: (url, options) => sender.session.fetch(url, options) });
     }
     return await providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal });

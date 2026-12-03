@@ -8,6 +8,7 @@
 const crypto = require('node:crypto');
 const { get, json, sourceCooldown, deadline, within, searchStatus } = require('./fetch');
 const { characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
+const { resolveTag } = require('./tag-identity');
 const { searchCharacter } = require('./character-sources');
 const { wallhavenAccess } = require('./providers');
 
@@ -494,16 +495,12 @@ async function searchBingWeb(query, ratio, fetchFn) {
   return items;
 }
 
-async function searchBaiduWeb(query, ratio, fetchFn) {
+async function searchBaiduWeb(query, fetchFn) {
   const params = new URLSearchParams({
     tn: 'resultjson_com', logid: '1', ipn: 'rj', ct: '201326592', fp: 'result',
     word: query, queryWord: query, cl: '2', lm: '-1', ie: 'utf-8', oe: 'utf-8',
     z: '3', pn: '0', rn: '36'
   });
-  if (ratio !== 'portrait' && ratio !== '1:1') {
-    params.set('width', '1920');
-    params.set('height', '1080');
-  }
   const url = `https://image.baidu.com/search/acjson?${params}`;
   const raw = await httpText(url, {
     timeout: 7500,
@@ -631,8 +628,8 @@ async function searchBrave(query, apiKey, ratio, fetchFn) {
 }
 
 async function searchOpenverse(query, ratio, fetchFn) {
-  const aspect = ratio === 'portrait' ? 'tall' : ratio === '1:1' ? 'square' : 'wide';
-  const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=16&aspect_ratio=${aspect}`;
+  const aspect = ratio === 'portrait' ? 'tall' : ratio === '1:1' ? 'square' : ratio === 'any' ? '' : 'wide';
+  const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=16${aspect ? '&aspect_ratio=' + aspect : ''}`;
   const data = await httpJson(url, { timeout: 7000 }, fetchFn);
   const items = [];
   for (const img of data?.results || []) {
@@ -773,14 +770,20 @@ function scopedFetch(fetchFn, signal, cooldown) {
 }
 
 async function search({ prompt, credentials = {}, context = {}, providers = null, access = wallhavenAccess(), fetchFn = null,
-  signal: parent, onProgress, timeoutMs = 20000, clock, cooldown = sourceCooldown }) {
+  signal: parent, onProgress, timeoutMs = 20000, clock, cooldown = sourceCooldown, identityCache, fallbackSearch }) {
   context = { ...context, genre: normalizeGenre(context.genre || 'all') };
   const cleanPrompt = String(prompt || '').trim().slice(0, 200);
   if (!cleanPrompt) return { ok: false, error: 'Empty search prompt', items: [] };
   parent?.throwIfAborted();
   const limit = deadline(timeoutMs, parent, clock);
   try {
-    const intent = characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre);
+    let intent = characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre);
+    const discover = /\p{Script=Han}/u.test(cleanPrompt) && !(intent?.id && !intent.pending);
+    if (discover) {
+      const identity = await resolveTag(cleanPrompt, intent, scopedFetch(fetchFn, limit.signal, cooldown), limit.signal, identityCache);
+      intent = identity && (identity.category === 4 || context.animeOnly !== false) ? { ...identity } : null;
+      if (!intent && fallbackSearch) return { ...await fallbackSearch(limit.signal), genericQuery: true };
+    }
     if (intent && (intent.id || intent.pending || !credentials.aiApiKey || context.animeOnly === false || isNonPeopleGenre(context.genre))) return await searchCharacter({ intent, context, access, ratioOf, parent, onProgress,
       fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal });
     // Reserve time for channels when a configured planner hangs.
@@ -796,6 +799,7 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
     } finally { planning.close(); }
     if (intent) return await searchCharacter({ intent, context, access, ratioOf, parent, onProgress, planned,
       fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal });
+    if (discover && !planned.plan.characterIntent) planned.genericQuery = true;
     return await searchChannels({ planned, cleanPrompt, credentials, context, providers, access, parent,
       fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal, onProgress });
   } finally { limit.close(); }
@@ -816,7 +820,7 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   const [whQuery, whQuery2] = outbound(plan.wallhavenQueries);
   const enReady = Boolean(whQuery && !hasCjk(whQuery));
   const activeGenre = plan.genre;
-  const targetRatio = plan.ratio !== 'any' ? plan.ratio : 'any';
+  const targetRatio = Array.isArray(plan.ratio) ? 'any' : plan.ratio;
   const preferredRatio = context.displayRatioBucket || 'any';
 
   const tasks = [];
@@ -827,9 +831,9 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   if (primaryWebQuery && credentials.braveKey) {
     addTask('Brave', () => searchBrave(primaryWebQuery, credentials.braveKey, targetRatio, fetchFn));
   }
-  if (zhQuery) addTask('百度', () => searchBaiduWeb(zhQuery, targetRatio, fetchFn));
+  if (zhQuery) addTask('百度', () => searchBaiduWeb(zhQuery, fetchFn));
   if (zhQuery2) {
-    addTask('百度', () => searchBaiduWeb(zhQuery2, targetRatio, fetchFn));
+    addTask('百度', () => searchBaiduWeb(zhQuery2, fetchFn));
   }
   if (primaryWebQuery) addTask('Bing', () => searchBingWeb(primaryWebQuery, targetRatio, fetchFn));
   if (secondaryWebQuery && secondaryWebQuery.toLowerCase() !== primaryWebQuery.toLowerCase()) {
@@ -906,7 +910,7 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     const succeeded = new Set(settled.filter(bucket => bucket.ok).map(bucket => bucket.label));
     const issues = settled.filter(b => !b.ok).map(b => ({ channel: b.label, code: b.code, retryAt: b.retryAt }));
     return {
-      status: searchStatus(merged, issues, tasks.length), issues, planningDegraded: Boolean(planned.aiError),
+      status: searchStatus(merged, issues, tasks.length), issues, genericQuery: planned.genericQuery, planningDegraded: Boolean(planned.aiError),
       planningIssue: planned.planningIssue, ok: true, items: merged.slice(0, 120), plan,
       aiUsed: planned.aiUsed, aiError: planned.aiError,
       model: planned.model || null, provider: planned.provider || null,

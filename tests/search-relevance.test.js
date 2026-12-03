@@ -122,6 +122,8 @@ test('named character lookups stay in their selected subject', async () => {
   const result = await search({ prompt: '初音', context, fetchFn });
   assert.equal(result.total, 0);
   assert.equal(calls.length, 0);
-  await search({ prompt: '莉莉 鸣潮', context, fetchFn });
-  assert.equal(calls.length, 0);
+  const fallback = await search({ prompt: '莉莉 鸣潮', context, fetchFn });
+  assert.ok(calls.some(u => u.pathname === '/wiki_pages.json'));
+  assert.ok(calls.every(u => !['safebooru.org', 'konachan.net'].includes(u.hostname)));
+  assert.deepEqual(fallback.items, []);
 });

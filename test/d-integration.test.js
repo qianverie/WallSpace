@@ -607,6 +607,7 @@ for (const planning of ['no key', 'rejected request', 'timeout', 'off-style mode
       credentials: { aiApiKey: planning === 'no key' ? '' : 'fixture', serperKey: 'fixture', braveKey: 'fixture',
         pexels: 'fixture', unsplash: 'fixture' }, providers: isolatedProviders(capture), timeoutMs: 200,
       fetchFn: async (url, options) => {
+        if (new URL(url).hostname === 'danbooru.donmai.us') return Response.json([]);
         if (new URL(url).hostname !== 'api.openai.com') return Response.json(capture(url, options));
         plannerCalls++;
         if (planning === 'timeout') return new Promise(() => {});
@@ -637,8 +638,8 @@ test('a media-only photo query sends no planner or image requests', async () => 
   const result = await require('../core/ai-search').search({ prompt: 'character illustration DIGITAL_ART / 厚涂 CGI 4K壁纸',
     context: { genre: 'people', animeOnly: false }, credentials: { aiApiKey: 'fixture', serperKey: 'fixture' },
     providers: isolatedProviders(url => { requests.push(url); return {}; }),
-    fetchFn: async url => { requests.push(url); return Response.json({}); } });
-  assert.deepEqual(requests, []);
+    fetchFn: async url => { requests.push(new URL(url).pathname); return Response.json([]); } });
+  assert.deepEqual(requests, ['/wiki_pages.json']);
   assert.equal(result.status, 'empty');
   assert.equal(result.total, 0);
 });
@@ -660,6 +661,7 @@ for (const planning of ['rule fallback', 'model']) {
           unsplash: 'fixture', pexels: 'fixture' },
         providers: isolatedProviders(url => { images.push(url); return { data: [] }; }),
         fetchFn: async url => {
+          if (new URL(url).hostname === 'danbooru.donmai.us') return Response.json([]);
           if (new URL(url).hostname !== 'api.openai.com') {
             images.push(url);
             return Response.json({});

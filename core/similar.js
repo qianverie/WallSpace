@@ -1,6 +1,6 @@
 'use strict';
 
-const { resolutionTier, normalize, index } = require('../renderer/search');
+const { resolutionTier, matchesBucket, normalize, index } = require('../renderer/search');
 const { sourceCooldown, within } = require('./fetch');
 
 const { ratioOf } = require('./providers');
@@ -434,8 +434,8 @@ async function findSimilar({ reference, catalog = [], related = [], filters = {}
     (row.sources.has('catalog') || row.sources.has('native'))));
   const finalists = [];
   for (const row of candidates) {
-    if (row.denied || filters.ratio && filters.ratio !== 'any' && row.item.ratio !== filters.ratio ||
-      filters.resolution && filters.resolution !== 'any' && resolutionTier(row.item) !== filters.resolution) continue;
+    if (row.denied || !matchesBucket(filters.ratio, row.item.ratio) ||
+      !matchesBucket(filters.resolution, resolutionTier(row.item))) continue;
     const profile = row.profile;
     if (!allowed(profile.clean)) continue;
     const result = scoreEvidence(base, profile, { nativeRank: row.nativeRank, weights });

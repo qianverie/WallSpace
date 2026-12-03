@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { json, deadline, within, searchStatus } = require('./fetch');
-const { characterQuery, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, resolutionTier, resolutionFloors } = require('../renderer/search');
+const { characterQuery, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, resolutionTier, resolutionFloors, selectedBuckets, matchesBucket } = require('../renderer/search');
 
 const GH_API = 'https://api.github.com';
 const GH_OWNER = 'DenverCoder1';
@@ -36,6 +36,7 @@ const PHOTO_EXCLUSIONS = '-illustration -digital_art -painting -wlop -cgi -3d -r
 const WALLHAVEN_RATIOS = {
   '16:9': '16x9',
   '16:10': '16x10',
+  '1:1': '1x1',
   '4:3': '4x3,5x4,3x2',
   ultrawide: '21x9,32x9,48x9',
   portrait: 'portrait'
@@ -475,6 +476,16 @@ async function recoverWallhavenItem(id, access, signal) {
     pageUrl: 'https://wallhaven.cc/w/' + evidence.id };
 }
 
+function upstreamSize(ratio, resolution) {
+  const ratios = selectedBuckets(ratio).map(r => WALLHAVEN_RATIOS[r]);
+  const floors = selectedBuckets(resolution).map(tier => resolutionFloors[tier] || 0);
+  const floor = floors.length ? Math.min(...floors) : 0;
+  return {
+    ...(ratios.length && ratios.every(Boolean) ? { ratios: ratios.join(',') } : {}),
+    ...(floor ? { atleast: floor + 'x' + floor } : {})
+  };
+}
+
 async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, recall = false, useQueryGenre = true, ratio, resolution, sort, signal, access = wallhavenAccess() } = {}) {
   if (!Number.isSafeInteger(page) || page < 1) throw new Error('Invalid Wallhaven page');
   genre = normalizeGenre(genre);
@@ -491,12 +502,10 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, r
   if (anime) categories = '010';
   else if (genre === 'people') categories = '001';
   else if (photo) categories = subjectGenre ? '100' : '101';
-  const minEdge = resolutionFloors[resolution] || 0;
   const params = new URLSearchParams({ categories, purity: access.mask,
     sorting: sort === 'popular' ? 'favorites' : sort === 'newest' || !query ? 'date_added' : 'relevance',
     order: 'desc', page: String(listPage) });
-  if (minEdge) params.set('atleast', `${minEdge}x${minEdge}`);
-  if (Object.hasOwn(WALLHAVEN_RATIOS, ratio)) params.set('ratios', WALLHAVEN_RATIOS[ratio]);
+  for (const [key, value] of Object.entries(upstreamSize(ratio, resolution))) params.set(key, value);
   const exactTag = !recall && !photo && !verifyScene && characterQuery(query, anime ? 'anime' : genre)?.wallhavenTag;
   const photoTag = !recall && photo && genre !== 'abstract';
   const terms = [tag && !(exactTag && genre === 'people') && '+' + tag, exactTag ? 'id:' + exactTag.id : query,
@@ -536,8 +545,8 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, r
     if (categories === '001' && image.category !== 'people') return [];
     if (categories === '101' && !['general', 'people'].includes(image.category)) return [];
     const imageRatio = ratioOf(image.dimension_x, image.dimension_y);
-    if ((Object.hasOwn(resolutionFloors, resolution) && resolutionTier({ width: image.dimension_x, height: image.dimension_y }) !== resolution) ||
-        (ratio && ratio !== 'any' && imageRatio !== ratio)) return [];
+    if (!matchesBucket(resolution, resolutionTier({ width: image.dimension_x, height: image.dimension_y })) ||
+        !matchesBucket(ratio, imageRatio)) return [];
     const tags = [...new Set([image.category, exactTag?.name, ...(image.tags || []).map(tag => typeof tag === 'string' ? tag : tag?.name)].filter(Boolean))];
     const labels = { anime: '动漫', people: '人物' };
     const categoryGenres = Object.hasOwn(labels, image.category) ? [image.category] : [];
@@ -773,5 +782,5 @@ async function searchOnline(credentials, query, selectedSource = 'all', genre = 
 
 // Exported so the anime index can be warmed once, serially, into the local
 // cache; concurrent cold requests are what trip the TLS reset.
-module.exports = { loadAll, loadCached, searchOnline, ratioOf, TAG_CN, animeGithub, commonsCollection,
+module.exports = { upstreamSize, loadAll, loadCached, searchOnline, ratioOf, TAG_CN, animeGithub, commonsCollection,
   wallhavenPage, wallhavenTags, recoverWallhavenItem, wallhavenAccess, wallhavenScope, wallhavenRequest, wallhavenFields, saveWallhavenIndex, wallhavenGenres: genreIds };

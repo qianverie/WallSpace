@@ -75,7 +75,11 @@ const wallpaperSearch = (() => {
 
   function verifiedCharacter(item, intent) {
     if (item.purity !== 'sfw' || !Array.isArray(item.tags)) return false;
-    if (item.source === 'wallhaven') return Boolean(intent.wallhavenTag && item.tags.includes('wallhaven:id:' + intent.wallhavenTag.id));
+    if (item.source === 'wallhaven') {
+      const work = intent.dynamic && intent.safebooru?.[1];
+      return Boolean(intent.wallhavenTag && item.tags.includes('wallhaven:id:' + intent.wallhavenTag.id) &&
+        (!work || item.tags.some(tag => normalize(tag) === normalize(work))));
+    }
     const tokens = ['safebooru', 'konachan'].includes(item.source) && intent[item.source];
     return Boolean(tokens && tokens.every(token => item.tags.includes(token)));
   }
@@ -272,6 +276,14 @@ const wallpaperSearch = (() => {
   const compareDate = (left, right) => index(right).date.localeCompare(index(left).date);
   const comparePopularity = (left, right) => (right.stats?.favorites ?? -1) - (left.stats?.favorites ?? -1) ||
     (right.stats?.views ?? -1) - (left.stats?.views ?? -1);
+  function selectedBuckets(value) {
+    const values = Array.isArray(value) ? value : [value];
+    return values.includes('any') ? [] : values.filter(Boolean);
+  }
+  function matchesBucket(value, bucket) {
+    const values = selectedBuckets(value);
+    return !values.length || values.includes(bucket);
+  }
   const resolutionFloors = { sd: 0, hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
   function resolutionTier(item) {
     if (item.sizeFromThumb || !Number.isFinite(item.width) || !Number.isFinite(item.height)) return 'unknown';
@@ -284,7 +296,7 @@ const wallpaperSearch = (() => {
     return 'sd';
   }
 
-  return { resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
+  return { selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;
