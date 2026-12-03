@@ -9,7 +9,7 @@ function directoryResponse(url, ids, pages = 1) {
     JSON.stringify({ total: pages, current: Number(url.searchParams.get('page')) }).replaceAll('"', '&quot;') + '"></ul>';
   const body = ids.length ? '<div id="taglist">' + rows.join('') + '</div>' :
     '<p class="pagination-notice"><i></i> There\'s nothing here…</p>';
-  return new Response(form + body + pager + '</section>');
+  return new Response('<section id="content">' + form + body + pager + '</section>');
 }
 
 function tagResponse(tag) {

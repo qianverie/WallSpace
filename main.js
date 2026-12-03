@@ -16,7 +16,7 @@ const { createBackup } = require('./core/backup');
 const { exportImage } = require('./core/image-export');
 const { createMotion } = require('./core/motion');
 const aiSearch = require('./core/ai-search');
-const { favoriteMatches, terms, normalizeGenre, characterQuery, matchesGenre, matchesAnimeStyle } = require('./renderer/search');
+const { favoriteNameMatches, terms, normalizeGenre, characterQuery, matchesGenre, matchesAnimeStyle } = require('./renderer/search');
 const { download, searchStatus, within } = require('./core/fetch');
 
 const ROOT = __dirname;
@@ -920,7 +920,7 @@ const sourceJobs = new Map();
 ipcMain.on('sources:cancel', ({ sender }) => sourceJobs.get(sender.id)?.abort());
 function favoriteSearch(query) {
   const words = terms(query);
-  const items = store.state.favorites.filter(item => favoriteMatches(item, words));
+  const items = store.state.favorites.filter(item => favoriteNameMatches(item, words));
   return items.length ? { ok: true, genericQuery: true, items, failed: [], issues: [], status: 'ok' } : null;
 }
 ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = {}) => {

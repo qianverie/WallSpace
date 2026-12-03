@@ -823,7 +823,7 @@ function buildFilters() {
         $('#grid').scrollTop = 0;
         buildFilters(); applyFilters(); render();
         toast(`${t(labelKey)} · ${pad(S.filtered.length)}`);
-        if (['animeOnly', 'genre', 'ratio', 'resolution'].includes(key) && (S.aiResults || S.aiBusy) && S.aiMode && $('#search').value.trim()) {
+        if (['animeOnly', 'genre', 'tone', 'ratio', 'resolution'].includes(key) && (S.aiResults || S.aiBusy) && S.aiMode && $('#search').value.trim()) {
           submitAiSearch();
           return;
         }
@@ -1046,7 +1046,7 @@ function matchesFilters(item, defaultTone, saved = false, ignoreSize = false) {
   if (item.source === 'wallhaven' && !wallhavenRatingAllowed(item)) return false;
   if (!wallpaperSearch.matchesAnimeStyle(item, characterStyle(), S.genre, saved)) return false;
   if (!wallpaperSearch.matchesGenre(item, S.genre)) return false;
-  if (S.tone !== 'any' && (item.tone || defaultTone) !== S.tone) return false;
+  if (!wallpaperSearch.matchesTone(item, S.tone, defaultTone)) return false;
   if (ignoreSize) return true;
   if (S.ratio !== 'any') {
     const itemRatio = (item.width && item.height) ? ratioOf(item.width, item.height) : item.ratio;
@@ -1086,7 +1086,7 @@ let illustrationQuery = null;
 function characterStyle() { return S.animeOnly || (illustrationQuery !== null && illustrationQuery === S.query); }
 function favoriteQuery() {
   const words = wallpaperSearch.terms(S.query);
-  return S.favorites.some(item => wallpaperSearch.favoriteMatches(item, words));
+  return S.favorites.some(item => wallpaperSearch.favoriteNameMatches(item, words));
 }
 function selectedCharacterIntent() {
   if (favoriteQuery()) return null;
@@ -1105,6 +1105,7 @@ function characterNotice() {
 }
 
 function collectFiltered(ignoreSize = false) {
+  if (!S.aiResults && onlineMeta?.characterStatus === 'characterUnavailable' && !onlineMeta.identity) return [];
   const intent = selectedCharacterIntent();
   if (intent && (intent.pending || !characterStyle())) return [];
   if (S.aiResults) {

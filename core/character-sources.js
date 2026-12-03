@@ -1,7 +1,7 @@
 'use strict';
 
 const { resolutionTier, resolutionFloors, selectedBuckets, matchesGenre, matchesAnimeStyle, normalize } = require('../renderer/search');
-const { discoverWallhavenTag, tagNames, isSeries } = require('./wallhaven-identity');
+const { discoverWallhavenTag, tagNames, isSeries, compatibleWork } = require('./wallhaven-identity');
 const { within, searchStatus } = require('./fetch');
 const { upstreamSize, wallhavenFields, wallhavenRequest, wallhavenScope } = require('./providers');
 
@@ -147,7 +147,8 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
           if (seen.has(row.id)) continue;
           seen.add(row.id);
           const detail = await detailFor(row);
-          if (!detail?.tags.some(t => t.id === id) ||
+          const characterTags = detail?.tags.filter(t => t.id === id);
+          if (!characterTags?.length || !characterTags.every(t => compatibleWork(t, work)) ||
             detail.tags.some(t => ['photography', 'cosplay', 'photo'].includes(t.name?.toLowerCase()))) continue;
           if (!workMatches(detail)) continue;
           const tags = ['wallhaven:id:' + id, label, ...detail.tags.map(t => t.name).filter(Boolean)];

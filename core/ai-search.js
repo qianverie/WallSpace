@@ -7,7 +7,7 @@
 
 const crypto = require('node:crypto');
 const { get, json, sourceCooldown, deadline, within, searchStatus } = require('./fetch');
-const { matchesBucket, resolutionTier, characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
+const { matchesTone, matchesBucket, resolutionTier, characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
 const { resolveTag } = require('./tag-identity');
 const { searchCharacter } = require('./character-sources');
 const { wallhavenAccess } = require('./providers');
@@ -780,8 +780,7 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
     let intent = characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre);
     const photo = context.animeOnly === false;
     if (photo && (!intent?.id || intent.pending)) intent = null;
-    const explicitWork = /《([^《》]+)》/u.exec(cleanPrompt)?.[1];
-    const trustedLocal = intent?.id && (!explicitWork || intent.works?.some(w => normalize(w) === normalize(explicitWork)));
+    const trustedLocal = intent?.id;
     const discover = !photo && /\p{Script=Han}/u.test(cleanPrompt) && !trustedLocal;
     if (discover) {
       const identity = await resolveTag(cleanPrompt, intent, scopedFetch(fetchFn, limit.signal, cooldown), limit.signal, identityCache);
@@ -861,10 +860,12 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
       resolution: context.resolution, sort: 'relevance', signal };
     const secondQuery = whQuery2 && !hasCjk(whQuery2) ? whQuery2 : whQuery;
     const wallRatio = context.ratio && context.ratio !== 'any' ? context.ratio : plan.ratio;
-    const sized = wallRatio !== 'any' || Boolean(context.resolution && context.resolution !== 'any');
-    const visible = items => new Set(items.filter(i => eligibleItem(i) && passesSize(i)).map(resourceKey)).size;
+    const constrained = wallRatio !== 'any' || Boolean(context.resolution && context.resolution !== 'any') ||
+      Boolean(context.tone && context.tone !== 'any');
+    const visible = items => new Set([...buckets.filter(Boolean).flatMap(b => b.items), ...items]
+      .filter(i => eligibleItem(i) && passesSize(i)).map(resourceKey).filter(Boolean)).size;
     const distinctFallback = secondQuery !== whQuery || wallRatio !== 'any';
-    async function readQuery(query, ratio, followEmpty, retain) {
+    async function readQuery(query, ratio, followEmpty, retain, previous = []) {
       let page = 1;
       const items = [];
       for (;;) {
@@ -874,7 +875,7 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
         if (result.status === 'retryable') throw Object.assign(new Error('Wallhaven detail unavailable'), { code: result.code });
         items.push(...(result.items || []));
         retain(items);
-        if ((sized ? visible(items) >= 12 || page >= 3 : !followEmpty || items.some(eligibleItem)) ||
+        if ((constrained ? visible([...previous, ...items]) >= 12 || page >= 3 : !followEmpty || items.some(eligibleItem)) ||
             !Number.isSafeInteger(result.nextPage) || result.nextPage <= page) return items;
         page = result.nextPage;
         await new Promise(resolve => setImmediate(resolve)); // Let the shared deadline fire between cached pages.
@@ -885,7 +886,10 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     const first = retain => pendingFirst ||= readQuery(whQuery, wallRatio, followEmpty && !distinctFallback, retain);
     addTask('Wallhaven', first);
     if (distinctFallback) {
-      addTask('Wallhaven', async retain => visible(await first()) >= 12 ? [] : readQuery(secondQuery, 'any', followEmpty, retain));
+      addTask('Wallhaven', async retain => {
+        const previous = await first();
+        return visible(previous) >= 12 ? [] : readQuery(secondQuery, 'any', followEmpty, retain, previous);
+      });
     }
   }
   if (enReady && providers && typeof providers.searchOnline === 'function') {
@@ -900,7 +904,7 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   }
 
   function eligibleItem(item) {
-    if (!matchesAnimeStyle(item, context.animeOnly, context.genre)) return null;
+    if (!matchesTone(item, context.tone) || !matchesAnimeStyle(item, context.animeOnly, context.genre)) return null;
     if (context.genre !== 'anime' && !matchesGenre(item, context.genre)) return null;
     if (requireLiteral && !matchesCharacter(item, { name: literal })) return null;
     return item;
@@ -912,16 +916,15 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     const seen = new Set();
     const merged = [];
     const countByLabel = new Map();
-    for (const bucket of settled) {
-      for (const entry of bucket.items) {
-        const item = eligibleItem(entry);
-        if (!item) continue;
-        const key = resourceKey(item);
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        merged.push(item);
-        countByLabel.set(bucket.label, (countByLabel.get(bucket.label) || 0) + 1);
-      }
+    const entries = settled.flatMap(bucket => bucket.items.map(item => ({ item, label: bucket.label })));
+    entries.sort((a, b) => Number(passesSize(b.item)) - Number(passesSize(a.item)));
+    for (const { item, label } of entries) {
+      if (!eligibleItem(item)) continue;
+      const key = resourceKey(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+      countByLabel.set(label, (countByLabel.get(label) || 0) + 1);
     }
     merged.sort((a, b) => Number(passesSize(b)) - Number(passesSize(a)) ||
       scoreItem(b, plan, preferredRatio) - scoreItem(a, plan, preferredRatio));

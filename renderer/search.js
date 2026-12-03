@@ -50,11 +50,37 @@ const wallpaperSearch = (() => {
       .replace(/的?(?:高清)?壁[纸紙]|\b(?:wallpapers?|4k)\b/giu, ' ').trim();
   }
 
+  function matchesTone(item, tone, defaultTone) {
+    return !tone || tone === 'any' || (item.tone || defaultTone) === tone;
+  }
+
   function favoriteMatches(item, words) {
     return words.length > 0 && matches(indexWithName(item, item.customName || ''), words);
   }
 
+  function favoriteNameMatches(item, words) {
+    return words.length > 0 && [item.title, item.customName].some(name => matches({ text: normalize(name) }, words));
+  }
+
+  function explicitCharacter(value) {
+    const subject = cleanSearchSubject(value);
+    const titled = subject.match(/《([^《》]+)》/u);
+    if (titled) {
+      const name = subject.replace(titled[0], '').trim().replace(/^(?:中的|里的|的)?(?:角色)?\s*/u, '').trim();
+      if (name) return { name, series: titled[1].trim() };
+    }
+    const pair = subject.match(/^(.+?)(?:中的角色|里的角色|的角色)\s*(.+)$/u);
+    return pair ? { name: pair[2].trim(), series: pair[1].trim() } : null;
+  }
+
   function characterQuery(value, genre = 'all') {
+    const pairIntent = explicitCharacter(value);
+    if (pairIntent) {
+      const known = catalog.identify(pairIntent.name);
+      if (known?.names?.some(n => normalize(n) === normalize(pairIntent.name)) &&
+          known.works.some(w => normalize(w) === normalize(pairIntent.series))) return { ...known, pending: false };
+      return { ...pairIntent, aliases: [pairIntent.series] };
+    }
     const query = normalize(cleanSearchSubject(value));
     const known = catalog.identify(value);
     if (known) return known;
@@ -304,7 +330,7 @@ const wallpaperSearch = (() => {
     return 'sd';
   }
 
-  return { cleanSearchSubject, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
+  return { matchesTone, cleanSearchSubject, explicitCharacter, favoriteNameMatches, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;

@@ -2279,8 +2279,10 @@ test('ordinary Enter separates a Wiki miss, a catalog conflict, cross-work homon
     },
     searchOnline: async (_, q) => { fallbacks.push(q); return { items: [], failed: [], issues: [] }; }
   });
+  h.state.items = [{ id: 'cached:moon', title: '月霞草地', medium: 'illustration' }];
   for (const [q, expected] of [['流萤', /补充作品/], ['夏星', /补充作品/], ['月霞', /暂不可达/], ['雨滴声', /没有|未找到|无|暂无/]]) {
     type(q);
+    if (q === '月霞') assert.deepEqual(Array.from(h.state.filtered, i => i.id), ['cached:moon']);
     const result = await enter();
     assert.equal(result.genericQuery === true, q === '雨滴声');
     assert.match(h.$('#empty-state span').textContent, expected);
@@ -2288,6 +2290,43 @@ test('ordinary Enter separates a Wiki miss, a catalog conflict, cross-work homon
   }
   assert.deepEqual(fallbacks, ['雨滴声']);
   assert.ok(wikiWords.includes('夏星'));
+});
+
+test('ordinary Enter resolves explicit works before catalog hits and uses only character wiki attribution', async t => {
+  const names = {
+    明日香: ['souryuu_asuka_langley', 4], 初音未来: ['hatsune_miku', 4], 安柏: ['amber_(genshin_impact)', 4],
+    原神: ['genshin_impact', 3], 福音战士: ['neon_genesis_evangelion', 3], 新世纪福音战士: ['neon_genesis_evangelion', 3]
+  };
+  const words = [], posts = [];
+  const { h, type, enter } = reviewSearchApp(t, { searchOnline: assert.fail, fetch: async url => {
+    const u = new URL(url), q = u.searchParams;
+    if (u.pathname === '/wiki_pages.json') {
+      const word = q.get('search[other_names_match]');
+      words.push(word);
+      const [title, category] = names[word];
+      const body = word === '明日香' ? 'A character from [[Neon Genesis Evangelion]], daughter of [[Souryuu Kyouko Zeppelin]].\n\nAppears in a [[Genshin Impact]] crossover.' : '';
+      return Response.json([{ title, tag: { category }, other_names: [word], body }]);
+    }
+    if (u.host === 'safebooru.org') {
+      posts.push(url);
+      return Response.json([{ id: 7, tags: 'souryuu_asuka_langley genshin_impact neon_genesis_evangelion amber_(genshin_impact)',
+        width: 3840, height: 2160, rating: 'general', file_url: 'https://safebooru.org/crossover.jpg' }]);
+    }
+    if (u.pathname === '/tag/search') return directoryResponse(u, []);
+    return Response.json([]);
+  } });
+  for (const [work, character, accepted, titled] of [
+    ['新世纪福音战士', '明日香', true, true], ['原神', '明日香', false, true],
+    ['福音战士', '初音未来', false, false], ['原神', '安柏', true, false]
+  ]) {
+    words.length = posts.length = 0;
+    type((titled ? '《' + work + '》' : work) + '中的角色' + character);
+    const result = await enter();
+    assert.deepEqual(words.sort(), [work, character].sort());
+    assert.equal(posts.length > 0, accepted);
+    assert.deepEqual(Array.from(h.state.filtered, i => i.id), accepted ? ['safebooru:7'] : []);
+    if (!accepted) assert.equal(result.characterStatus, 'characterPending');
+  }
 });
 
 test('saved titles and custom names survive input and Enter without outbound traffic or search IPC', async t => {
@@ -2306,6 +2345,24 @@ test('saved titles and custom names survive input and Enter without outbound tra
   }
   assert.equal(dispatched.length, 0);
   assert.equal(external, 0);
+});
+
+test('ordinary Enter searches forest online when only a saved photograph tag matches', async t => {
+  const queries = [];
+  const { h, type, enter } = reviewSearchApp(t, {
+    favorites: [{ id: 'local:1', source: 'local', title: 'Afternoon', medium: 'photography', tags: ['forest'] }],
+    searchOnline: async (_, q) => {
+      queries.push(q);
+      return { items: [{ id: 'forest:art', title: 'Woodland', medium: 'illustration' }], failed: [] };
+    }
+  });
+  type('forest');
+  await enter();
+  assert.deepEqual(queries, ['forest']);
+  assert.deepEqual(Array.from(h.state.filtered, i => i.id), ['forest:art']);
+  h.state.animeOnly = false;
+  h.run('renderSearch()');
+  assert.deepEqual(Array.from(h.state.filtered, i => i.id), ['local:1']);
 });
 
 test('photo Enter bypasses anime discovery and reserves the switch for a confirmed local character', async t => {

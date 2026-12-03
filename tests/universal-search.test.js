@@ -241,11 +241,19 @@ test('Wallhaven rejects color homonyms and conflicting character IDs in either d
       const data = ids.map(id => ({ ...wall('w' + id, id, 3840, 2160), tags: [{
         id, name: 'Amber', category: ids.length === 1 && id === 11 ? 'Colors' : 'Characters'
       }] }));
-      if (u.pathname === '/tag/search') return directoryResponse(u, [ids[Number(u.searchParams.get('page')) - 1]], ids.length);
+      if (u.pathname === '/tag/search') {
+        if (ids[0] === 11 && ids.length === 2) {
+          const html = await directoryResponse(u, ids).text();
+          return new Response(html.replace('<div class="taglist-stats">', '<div class="taglist-stats"><section>stats</section>'));
+        }
+        return directoryResponse(u, [ids[Number(u.searchParams.get('page')) - 1]], ids.length);
+      }
       if (u.pathname.startsWith('/api/v1/tag/')) return tagResponse(data.find(post =>
         u.pathname.endsWith('/' + post.tags[0].id)).tags[0]);
       return json({ data });
     } });
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(receipts.filter(q => q.startsWith('/api/v1/tag/')).sort(), ids.map(id => '/api/v1/tag/' + id).sort());
     const accept = ids.length === 1 && ids[0] === 22;
     assert.equal(receipts.some(q => q.startsWith('id:')), accept);
     assert.deepEqual(result.items.map(i => i.source).sort(), accept ? ['safebooru', 'wallhaven'] : ['safebooru']);
@@ -268,6 +276,29 @@ test('generic AI preserves mixed ratios and refills when raw Wallhaven rows fail
   assert.deepEqual(Array.from(pages[0][0]), ratio);
   assert.equal(pages[1][1], 2);
   assert.deepEqual(Array.from(h.state.filtered, i => i.id), ['visible']);
+});
+
+test('AI refills cold UHD pages and combines unique warm results across the fallback query', async () => {
+  const pages = [];
+  const make = (id, tone, portrait = false) => ({ id, source: 'wallhaven', title: 'night illustration',
+    medium: 'illustration', width: portrait ? 2160 : 3840, height: portrait ? 3840 : 2160, tone,
+    fullUrl: 'https://w.wallhaven.cc/' + id });
+  const h = harness({ setSettings() {}, aiSearch: (_, prompt, ctx) => search({ prompt, context: ctx,
+    fetchFn: async () => json({}), providers: { wallhavenPage: async opts => {
+      const fallback = opts.ratio === 'any';
+      pages.push([fallback, opts.page]);
+      if (fallback) return { items: Array.from({ length: 12 }, (_, i) => make('warm' + i, 'warm')), nextPage: 2 };
+      if (opts.page === 1) return { items: Array.from({ length: 12 }, (_, i) => make('cold' + i, 'cool')), nextPage: 2 };
+      return { items: Array.from({ length: 12 }, () => make('warm0', 'warm', true)) };
+    } } }) });
+  Object.assign(h.state, { ...context, tone: 'warm', ratio: ['16:9', 'portrait'], aiMode: true });
+  h.$('#search').value = 'night';
+  await h.run('submitAiSearch()');
+  assert.deepEqual(pages, [[false, 1], [false, 2], [true, 1]]);
+  assert.equal(h.state.filtered.length, 12);
+  assert.equal(new Set(h.state.filtered.map(i => i.fullUrl)).size, 12);
+  assert.ok(h.state.filtered.every(i => i.tone === 'warm'));
+  assert.equal(h.state.filtered.find(i => i.id === 'warm0').width, 2160);
 });
 
 test('relaxing a submitted ordinary query invalidates its key and cursor and Enter searches relaxed sizes', async () => {
@@ -336,7 +367,7 @@ test('popular Wallhaven results use one verified tag across aliases and pages of
 });
 
 test('incomplete Wallhaven directory or missing tag metadata never claims the remaining ID', async () => {
-  for (const problem of ['too many pages', 'unexpected HTML', 'truncated row', 'missing pager', 'wrong page', 'missing metadata', 'tag HTTP 503', 'foreign qualifier']) {
+  for (const problem of ['too many pages', 'unexpected HTML', 'truncated row', 'missing pager', 'wrong page', 'missing metadata', 'tag HTTP 503', 'foreign qualifier', 'foreign alias', 'unclosed section']) {
     const posts = [];
     const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(), fetchFn: async url => {
       const u = new URL(url);
@@ -349,6 +380,7 @@ test('incomplete Wallhaven directory or missing tag metadata never claims the re
         if (problem === 'unexpected HTML') return new Response('<html>Connection check</html>');
         if (problem === 'wrong page' && u.searchParams.get('page') === '2') u.searchParams.set('page', '1');
         const page = directoryResponse(u, [51, 61], problem === 'wrong page' ? 2 : 1);
+        if (problem === 'unclosed section') return new Response((await page.text()).replace('</section>', ''));
         if (problem === 'truncated row') return new Response((await page.text()).replace('class="taglist-name"', 'class="broken"'));
         if (problem === 'missing pager') return new Response((await page.text()).replace('</section>', '<ul class="pagination"></ul></section>'));
         return page;
@@ -358,12 +390,33 @@ test('incomplete Wallhaven directory or missing tag metadata never claims the re
         if (id === 61 && problem === 'tag HTTP 503') return new Response('', { status: 503 });
         if (id === 61 && problem === 'missing metadata') return json({ data: { id } });
         return tagResponse({ id, name: problem === 'foreign qualifier' ? 'Blue Archer (Winter)' : 'Blue Archer',
-          alias: 'Blue Archer', category: id === 51 ? 'Characters' : 'Colors' });
+          alias: problem === 'foreign alias' ? 'Blue Archer (Winter)' : 'Blue Archer', category: id === 51 ? 'Characters' : 'Colors' });
       }
       posts.push(url); return json({ data: [] });
     } });
     assert.equal(result.identity.wallhavenTag, undefined, problem);
     assert.equal(posts.length, 0, problem);
     assert.deepEqual(result.items.map(i => i.source), ['safebooru'], problem);
+  }
+});
+
+test('a foreign character alias excludes Sky City crossover art at discovery and detail verification', async () => {
+  for (const conflict of ['metadata', 'detail']) {
+    let postQueries = 0;
+    const tag = { id: 11, name: 'Blue Archer', category: 'Characters', alias: 'Blue Archer (Winter)' };
+    const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(), fetchFn: async url => {
+      const u = new URL(url);
+      if (u.pathname === '/wiki_pages.json') return json([wiki('blue_archer_(sky_city)', '蓝弓手', 4)]);
+      if (u.host !== 'wallhaven.cc') return json([]);
+      if (u.pathname === '/tag/search') return directoryResponse(u, [11]);
+      if (u.pathname === '/api/v1/tag/11') return tagResponse({ ...tag, alias: conflict === 'metadata' ? tag.alias : '' });
+      assert.equal(u.searchParams.get('q'), 'id:11');
+      postQueries++;
+      return json({ data: [{ ...wall('crossover', 11, 3840, 2160),
+        tags: [tag, { name: 'Sky City', category: 'Series' }, { name: 'Winter', category: 'Series' }] }] });
+    } });
+    assert.equal(postQueries > 0, conflict === 'detail');
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(result.items, []);
   }
 });
