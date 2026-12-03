@@ -50,7 +50,7 @@ const I18N = {
     motionEmptyFeatured: '没有匹配的精选壁纸', motionLoading: '正在读取壁纸…', motionStarting: '正在准备视频…',
     motionPlaying: '正在播放', motionPaused: '全屏时已暂停', motionReconnecting: '等待显示器或桌面恢复',
     motionPreviewFailed: '无法预览此视频',
-    lockScreen: '锁屏', on: '开', off: '关', monitor: '显示器', allDisplays: '全部', oneDisplay: '1 台显示器',
+    lockScreen: '锁屏', on: '开', off: '关', monitor: '显示器', previewDisplay: '预览', allDisplays: '全部', oneDisplay: '1 台显示器',
     apply: '应用到桌面',
     applyLockScreen: '应用到锁屏', lockApplied: '锁屏壁纸已应用',
     modeFill: '覆盖', modeStretch: '拉伸', modeFit: '适应', modeTile: '平铺', modeCenter: '居中', modeSpan: '跨屏',
@@ -145,7 +145,7 @@ const I18N = {
     motionEmptyFeatured: 'No matching featured wallpapers.', motionLoading: 'Loading wallpapers…', motionStarting: 'Preparing video…',
     motionPlaying: 'Playing', motionPaused: 'Paused while fullscreen', motionReconnecting: 'Waiting for display or desktop',
     motionPreviewFailed: 'This video cannot be previewed.',
-    lockScreen: 'LOCK SCREEN', on: 'ON', off: 'OFF', monitor: 'MONITOR', allDisplays: 'ALL', oneDisplay: '1 DISPLAY',
+    lockScreen: 'LOCK SCREEN', on: 'ON', off: 'OFF', monitor: 'MONITOR', previewDisplay: 'PREVIEW', allDisplays: 'ALL', oneDisplay: '1 DISPLAY',
     apply: 'APPLY TO DESKTOP',
     applyLockScreen: 'APPLY TO LOCK SCREEN', lockApplied: 'LOCK SCREEN WALLPAPER APPLIED',
     modeFill: 'FILL', modeStretch: 'STRETCH', modeFit: 'FIT', modeTile: 'TILE', modeCenter: 'CENTER', modeSpan: 'SPAN',
@@ -240,7 +240,7 @@ const I18N = {
     motionEmptyFeatured: '一致する壁紙が見つかりません。', motionLoading: '壁紙を読み込み中…', motionStarting: '動画を準備中…',
     motionPlaying: '再生中', motionPaused: '全画面表示中は一時停止', motionReconnecting: '画面またはデスクトップの復帰を待機中',
     motionPreviewFailed: 'この動画をプレビューできません。',
-    lockScreen: 'ロック画面', on: 'オン', off: 'オフ', monitor: 'モニター', allDisplays: 'すべて', oneDisplay: '1 ディスプレイ',
+    lockScreen: 'ロック画面', on: 'オン', off: 'オフ', monitor: 'モニター', previewDisplay: 'プレビュー', allDisplays: 'すべて', oneDisplay: '1 ディスプレイ',
     apply: 'デスクトップに適用',
     applyLockScreen: 'ロック画面に適用', lockApplied: 'ロック画面の壁紙を適用しました',
     modeFill: '塗りつぶし', modeStretch: '引き伸ばし', modeFit: '全体表示', modeTile: '並べて表示', modeCenter: '中央', modeSpan: '画面横断',
@@ -375,7 +375,7 @@ const S = {
   credentials: {}, folders: [], status: null, background: null,
   scope: 'all', animeOnly: false, genre: 'all', tone: 'any', ratio: 'any', resolution: 'any', sort: 'relevance', query: '',
   filtered: [], current: null, currentCard: null, previewImage: null, framing: DEFAULT_FRAMING,
-  style: 'fill', lockStyle: null, lockScreen: false, monitorId: null, monitors: [], busy: false, undoAvailable: false, pendingRecovery: false,
+  style: 'fill', lockStyle: null, lockScreen: false, monitorId: null, previewMonitorId: null, monitors: [], busy: false, undoAvailable: false, pendingRecovery: false,
   aiMode: false, aiResults: null, aiMeta: null, aiBusy: false, aiProviderDraft: 'openai', aiSortActive: false
 };
 
@@ -1508,6 +1508,7 @@ function receiveDisplays(status) {
   const wasReady = displayState === 'ready';
   displayState = valid ? 'ready' : 'failed';
   if (!sameLayout) S.monitors = valid ? active : [];
+  if (valid && !active.some(m => m.id === S.previewMonitorId)) S.previewMonitorId = null;
   if (valid && S.monitorId != null && !S.monitors.some(m => m.id === S.monitorId)) targetDisconnected = true;
   const primary = S.monitors.find(m => m.x === 0 && m.y === 0) || S.monitors[0];
   if (primary && updateStageAspect(primary.width / primary.height)) layout();
@@ -1533,7 +1534,7 @@ function previewMonitor() {
   const monitors = previewMonitors();
   const primary = monitors.find(m => m.x === 0 && m.y === 0) || monitors[0];
   if (S.lockScreen) return primary;
-  const id = applyMonitorId();
+  const id = applyMonitorId() ?? S.previewMonitorId;
   return monitors.find(m => m.id === id) || primary;
 }
 
@@ -2045,6 +2046,10 @@ function paintSide() {
   else if (monitors.length < 2) target = t('oneDisplay');
   else target = selected ? pad(selected.index + 1, 2) : t('allDisplays');
   $('#btn-monitor').textContent = t('monitor') + ' / ' + target;
+  const preview = $('#btn-preview-display');
+  preview.hidden = displayState !== 'ready' || targetDisconnected || S.lockScreen || applyMonitorId() !== null || monitors.length < 2;
+  preview.disabled = S.busy;
+  if (!preview.hidden) preview.textContent = t('previewDisplay') + ' ' + pad(previewMonitor().index + 1, 2);
   paintApplyControls();
   $('#btn-monitor').classList.toggle('display-error', displayState === 'failed');
   $('#btn-display-retry').hidden = displayState !== 'failed';
@@ -3019,6 +3024,15 @@ function bind() {
     if ($('#favorite-name-save').disabled) event.preventDefault();
   });
   $('#btn-save').addEventListener('click', saveImageAs);
+  $('#btn-preview-display').addEventListener('click', () => {
+    if (S.busy || $('#btn-preview-display').hidden) return;
+    const monitors = previewMonitors();
+    const next = (monitors.indexOf(previewMonitor()) + 1) % monitors.length;
+    S.previewMonitorId = monitors[next].id;
+    cancelPreviewGesture();
+    paintPreview();
+    paintSide();
+  });
   $('#btn-monitor').addEventListener('click', () => {
     if (S.busy || displayState !== 'ready') return;
     selectedRevision = removalRevision;

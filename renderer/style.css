@@ -433,6 +433,8 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
 #btn-monitor.display-error { max-width: 32vw; white-space: normal; overflow-wrap: anywhere; text-align: right; font-size: calc(14px * var(--s)); }
 .detail-action-group button:enabled:hover { transform: translateX(-6px); }
 .detail-action-group .is-muted { opacity: .78; }
+.detail-monitor-row { display: flex; align-items: baseline; gap: calc(12px * var(--s)); }
+#btn-preview-display { font-size: calc(14px * var(--s)); opacity: .78; }
 #apply-bar:disabled { opacity: .48; cursor: default; }
 .detail-chrome button:focus-visible { outline: 1px solid currentColor; outline-offset: 3px; }
 
