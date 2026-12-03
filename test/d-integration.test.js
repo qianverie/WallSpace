@@ -639,7 +639,7 @@ test('a media-only photo query sends no planner or image requests', async () => 
     context: { genre: 'people', animeOnly: false }, credentials: { aiApiKey: 'fixture', serperKey: 'fixture' },
     providers: isolatedProviders(url => { requests.push(url); return {}; }),
     fetchFn: async url => { requests.push(new URL(url).pathname); return Response.json([]); } });
-  assert.deepEqual(requests, ['/wiki_pages.json']);
+  assert.deepEqual(requests, []);
   assert.equal(result.status, 'empty');
   assert.equal(result.total, 0);
 });
@@ -2229,4 +2229,170 @@ test('renderer mode switches abort both character IPC directions before late 429
   calls[2].pending.resolve(Response.json([]));
   await third;
   assert.doesNotThrow(() => cooldown.check('https://safebooru.org'));
+});
+
+function reviewSearchApp(t, { fetch, searchOnline, favorites = [] } = {}) {
+  const dir = tempDir(t);
+  const saved = new Store(path.join(dir, 'data'));
+  for (const item of favorites) {
+    saved.toggleFavorite(item);
+    if (item.customName) saved.renameFavorite(item.id, item.customName);
+  }
+  const providers = require('../core/providers');
+  const api = openApp(dir, {}, null, { fetch, modules: {
+    './core/providers': { ...providers, searchOnline, loadCached: () => ({ items: [], sources: [] }) },
+    './core/ai-search': require('../core/ai-search')
+  } });
+  const dispatched = [];
+  const h = harness({ searchSources(...args) {
+    const result = api.searchSources(...args);
+    dispatched.push(result);
+    return result;
+  }, setSettings() {} });
+  h.state.animeOnly = true;
+  h.state.sources = [{ id: 'wallhaven', configured: true, searchable: true }];
+  h.run('setFavorites')(saved.state.favorites);
+  const input = h.$('#search');
+  h.document.activeElement = input;
+  function type(word) { input.value = word; input.fire('input'); }
+  async function enter() {
+    const count = dispatched.length;
+    h.document.fire('keydown', { key: 'Enter' });
+    const result = count < dispatched.length && await dispatched.at(-1);
+    await new Promise(setImmediate);
+    return result;
+  }
+  return { api, h, type, enter, dispatched };
+}
+
+test('ordinary Enter separates a Wiki miss, a catalog conflict, cross-work homonyms and an unavailable Wiki', async t => {
+  const fallbacks = [], wikiWords = [];
+  const { h, type, enter } = reviewSearchApp(t, {
+    fetch: async url => {
+      const u = new URL(url), q = u.searchParams.get('search[other_names_match]');
+      if (q === '月霞') return new Response('', { status: 503 });
+      if (q) wikiWords.push(q);
+      return Response.json(q === '夏星' ? ['north', 'south'].map(work => ({
+        title: 'star_(' + work + ')', other_names: [q], tag: { category: 4 }
+      })) : []);
+    },
+    searchOnline: async (_, q) => { fallbacks.push(q); return { items: [], failed: [], issues: [] }; }
+  });
+  for (const [q, expected] of [['流萤', /补充作品/], ['夏星', /补充作品/], ['月霞', /暂不可达/], ['雨滴声', /没有|未找到|无|暂无/]]) {
+    type(q);
+    const result = await enter();
+    assert.equal(result.genericQuery === true, q === '雨滴声');
+    assert.match(h.$('#empty-state span').textContent, expected);
+    assert.equal(h.state.filtered.length, 0);
+  }
+  assert.deepEqual(fallbacks, ['雨滴声']);
+  assert.ok(wikiWords.includes('夏星'));
+});
+
+test('saved titles and custom names survive input and Enter without outbound traffic or search IPC', async t => {
+  let external = 0;
+  const outbound = () => { external++; throw new Error('Unexpected external request'); };
+  const { api, h, type, enter, dispatched } = reviewSearchApp(t, { fetch: outbound, searchOnline: outbound,
+    favorites: [{ id: 'local:1', source: 'local', title: '家庭相册', customName: '朝雾雪',
+      tags: ['anime illustration'], medium: 'illustration' }] });
+  for (const q of ['家庭相册', '朝雾雪']) {
+    type(q);
+    assert.equal(h.state.filtered[0]?.id, 'local:1');
+    await enter();
+    assert.equal(h.state.filtered[0]?.id, 'local:1');
+    assert.equal((await api.searchSources(q, 'all', { animeOnly: true })).items[0].id, 'local:1');
+    assert.equal((await api.aiSearch(1, q, { animeOnly: true })).items[0].id, 'local:1');
+  }
+  assert.equal(dispatched.length, 0);
+  assert.equal(external, 0);
+});
+
+test('photo Enter bypasses anime discovery and reserves the switch for a confirmed local character', async t => {
+  const calls = [];
+  const { h, type, enter } = reviewSearchApp(t, {
+    fetch: async url => { calls.push(url); return Response.json([]); },
+    searchOnline: async (_, q) => { calls.push(q); return { items: [], failed: [], issues: [] }; }
+  });
+  h.state.animeOnly = false;
+  for (const q of ['庭院摄影', '明日香', '流萤']) {
+    type(q); await enter();
+    assert.equal(h.$('#btn-character-style').hidden, true);
+  }
+  type('初音未来'); await enter();
+  assert.equal(h.$('#btn-character-style').hidden, false);
+  assert.deepEqual(calls, ['庭院摄影', '明日香', '流萤']);
+});
+
+test('ordinary Chinese fallback keeps fast results at the shared deadline and honors sender cancellation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let started;
+  const sources = [
+    { id: 'fast', search: async () => [{ id: 'fast', title: 'anime illustration', medium: 'illustration' }] },
+    { id: 'slow', search: () => { started.resolve(); return new Promise(() => {}); } }
+  ];
+  const providers = require('../core/providers');
+  const { api } = reviewSearchApp(t, { fetch: async () => Response.json([]),
+    searchOnline: (...args) => providers.searchOnline(...args, { sources, timeoutMs: 30000 }) });
+  for (const cancel of [false, true]) {
+    started = Promise.withResolvers();
+    const job = api.searchSources('雨声回响', 'all', { animeOnly: true });
+    await started.promise;
+    await new Promise(setImmediate);
+    if (cancel) api.cancelSources();
+    else t.mock.timers.tick(12000);
+    const result = await job;
+    if (cancel) assert.equal(result.canceled, true);
+    else {
+      assert.deepEqual(result.items.map(i => i.id), ['fast']);
+      assert.equal(result.status, 'timeout');
+      assert.equal(result.issues[0].code, 'TIMEOUT');
+    }
+  }
+});
+
+
+test('qualified natural-language Enter checks ownership, skips conflicting Wallhaven IDs and relaxes Konachan ratios', async t => {
+  const lookups = [], searches = [], wall = [];
+  const { h, type, enter } = reviewSearchApp(t, {
+    fetch: async url => {
+      const u = new URL(url), q = u.searchParams;
+      if (u.pathname === '/wiki_pages.json') {
+        const word = q.get('search[other_names_match]');
+        lookups.push(word);
+        const names = { 明日香: ['asuka', 4], 原神: ['genshin', 3], 福音战士: ['eva', 3] };
+        return Response.json(names[word] ? [{ title: names[word][0], other_names: [word], tag: { category: names[word][1] } }] : []);
+      }
+      if (u.pathname === '/tag_aliases.json') return Response.json([]);
+      if (u.pathname === '/tag_implications.json') return Response.json([
+        { status: 'active', antecedent_name: 'asuka', consequent_name: 'eva' },
+        { status: 'retired', antecedent_name: 'asuka', consequent_name: 'genshin' }
+      ]);
+      if (u.pathname === '/tag.json') {
+        const name = q.get('name');
+        return Response.json([{ name, type: name === 'asuka' ? 4 : 3 }]);
+      }
+      if (u.host === 'wallhaven.cc') {
+        wall.push(q.get('q'));
+        return Response.json({ data: [11, 22].map(id => ({ id: 'w' + id, category: 'anime', purity: 'sfw',
+          tags: [{ name: 'Asuka', id, category: 'Characters' }, { name: 'eva', id: 33, category: 'Series' }] })) });
+      }
+      const tags = q.get('tags'), safe = u.host === 'safebooru.org';
+      searches.push([u.host, tags]);
+      return Response.json([{ id: 1, tags: 'asuka eva genshin', rating: safe ? 'general' : 's', width: 3840,
+        height: tags.includes('ratio:') ? 2159 : 2160, file_url: 'https://' + u.host + '/1.jpg' }]);
+    }, searchOnline: assert.fail
+  });
+  Object.assign(h.state, { ratio: '16:9', resolution: 'uhd' });
+  type('《原神》中的角色明日香的壁纸');
+  assert.equal((await enter()).characterStatus, 'characterPending');
+  assert.equal(searches.length, 0);
+  assert.equal(wall.length, 0);
+  type('《福音战士》中的角色明日香的高清壁纸');
+  assert.equal((await enter()).identity.tag, 'asuka');
+  assert.deepEqual(Array.from(h.state.filtered, i => i.source).sort(), ['konachan', 'safebooru']);
+  assert.deepEqual(lookups, ['明日香', '原神', '明日香', '福音战士']);
+  assert.deepEqual(wall, ['asuka']);
+  assert.deepEqual(searches.filter(([host]) => host === 'konachan.net').map(([, tags]) => tags.includes('ratio:16:9')), [true, false]);
+  assert.ok(searches.filter(([host]) => host === 'safebooru.org').every(([, tags]) =>
+    tags.includes('width:>=2160 height:>=2160') && !tags.includes('ratio:')));
 });

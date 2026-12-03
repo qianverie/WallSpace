@@ -30,6 +30,7 @@ test('untranslated subjects survive genre and style expansion', async () => {
 
 test('unrelated image-engine hits never enter incremental or final results', async () => {
   const fetchFn = async url => {
+    if (new URL(url).hostname === 'danbooru.donmai.us') return Response.json([]);
     if (!url.startsWith('https://image.baidu.com/')) return Response.json({});
     const titles = ['炭治郎', '晚霞风景', '初音岛', '初音未来', '幻璃'];
     return Response.json({ data: titles.map((title, i) => ({

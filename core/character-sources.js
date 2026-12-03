@@ -79,8 +79,12 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     const found = new Map();
     const endpoint = safe ? 'https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&' :
       'https://konachan.net/post.json?';
-    for (const min of floor ? [floor, 0] : [0]) {
+    const exactRatios = safe ? [] : ratios.filter(r => /^\d+:\d+$/.test(r));
+    const phases = [...exactRatios.map(ratio => ({ ratio, min: floor })), { min: floor }];
+    if (floor) phases.push({ min: 0 });
+    for (const { ratio, min } of phases) {
       const tags = [tokens[0], safe ? 'rating:general' : 'rating:s'];
+      if (ratio) tags.push('ratio:' + ratio);
       if (min) tags.push('width:>=' + min, 'height:>=' + min);
       for (let page = 0; page < 3; page++) {
         const params = new URLSearchParams({ tags: tags.join(' '), limit: '80' });
@@ -102,7 +106,7 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
         if (values.filter(passesSize).length >= 12) return values;
         if (rows.length < 80) break;
       }
-      if (found.size && [...found.values()].some(passesSize)) break;
+      if (!ratio && [...found.values()].some(passesSize)) break;
     }
     return [...found.values()];
   }
@@ -120,23 +124,46 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
       const d = Array.isArray(row.tags) ? row : (await read('https://wallhaven.cc/api/v1/w/' + row.id, options)).data;
       return valid(d) && d.id === row.id && Array.isArray(d.tags) ? d : null;
     };
+    const qualifier = intent.tag?.match(/^(.+)_\((.+)\)$/);
+    const work = intent.dynamic && (intent.safebooru[1] || qualifier?.[2]);
+    const isSeries = t => /^(?:series|(?:anime|game|manga) series|franchises?)$/.test(normalize(t.category));
+    const workMatches = detail => !work || detail.tags.some(t => isSeries(t) && normalize(t.name) === normalize(work));
     if (!intent.wallhavenTag) {
       const signature = name => {
         const words = fold(normalize(name)).split(' ');
         return (intent.category === 4 ? words.sort() : words).join(' ');
       };
-      const expected = signature(intent.tag);
+      const expected = signature(qualifier?.[1] || intent.tag);
+      const isCharacter = t => /^(?:(?:anime|game|fictional) )?characters?$/.test(normalize(t.category));
+      const typed = t => intent.category === 4 ? isCharacter(t) : intent.category === 3 ? isSeries(t) :
+        Boolean(t.category) && !isSeries(t) && !isCharacter(t) && normalize(t.category) !== 'artists';
       const query = intent.tag.replace(/[_()]/g, ' ').replace(/\s+/g, ' ').trim();
       const result = await list({ q: query });
-      for (const row of result.data.filter(valid).slice(0, 4)) {
-        const detail = await detailFor(row);
-        const hits = detail?.tags.filter(t => t.name && signature(t.name) === expected && Number.isSafeInteger(t.id));
-        if (hits?.length === 1) {
-          intent.wallhavenTag = { id: hits[0].id, name: hits[0].name };
-          break;
+      const candidates = new Map();
+      // A truncated list cannot establish a unique ID. Keep broad discovery
+      // bounded and let the independently verified sources supply those hits.
+      const lastPage = result.meta?.last_page || 1;
+      if (lastPage > 3) return [];
+      const rows = result.data.filter(valid);
+      for (let page = 2; page <= lastPage; page++) {
+        const next = await list({ q: query, page });
+        if (next.meta?.last_page > lastPage) return [];
+        rows.push(...next.data.filter(valid));
+      }
+      for (let start = 0; start < rows.length; start += 4) {
+        const details = await Promise.all(rows.slice(start, start + 4).map(detailFor));
+        for (const detail of details) {
+          if (!detail || !workMatches(detail)) continue;
+          for (const t of detail.tags) {
+            if (typed(t) && Number.isSafeInteger(t.id) &&
+                (signature(t.name) === expected || qualifier && signature(t.name) === signature(intent.tag))) {
+              candidates.set(t.id, { id: t.id, name: t.name });
+            }
+          }
         }
       }
-      if (!intent.wallhavenTag) return [];
+      if (candidates.size !== 1) return [];
+      intent.wallhavenTag = candidates.values().next().value;
     }
     const { id, name: label } = intent.wallhavenTag;
     const found = new Map(), seen = new Set();
@@ -153,8 +180,7 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
           const detail = await detailFor(row);
           if (!detail?.tags.some(t => t.id === id) ||
             detail.tags.some(t => ['photography', 'cosplay', 'photo'].includes(t.name?.toLowerCase()))) continue;
-          if (intent.dynamic && intent.safebooru[1] && !detail.tags.some(t =>
-            normalize(t.name) === normalize(intent.safebooru[1]))) continue;
+          if (!workMatches(detail)) continue;
           const tags = ['wallhaven:id:' + id, label, ...detail.tags.map(t => t.name).filter(Boolean)];
           const result = item('wallhaven', { id: row.id, width: detail.dimension_x, height: detail.dimension_y },
             tags, imageUrl(detail.path, 'wallhaven.cc'), imageUrl(detail.thumbs?.small, 'wallhaven.cc'), 'https://wallhaven.cc/w/' + row.id);
@@ -198,6 +224,7 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
         return [...xml.matchAll(/<tag\s+([^>]+)>/g)].some(([, attrs]) =>
           attrs.match(/\bname="([^"]+)"/)?.[1] === token && attrs.match(/\btype="(\d+)"/)?.[1] === type);
       }
+      if (!exact.endsWith('_(' + work + ')')) return [];
       if (!await typed(exact, '4') || !await typed(work, '3')) return [];
       resolved = true;
       return booru('safebooru', [exact, work]);

@@ -976,6 +976,11 @@ async function submitAiSearch() {
   resetOnlineSearch();
   const id = ++aiRequestId;
   S.query = prompt;
+  if (favoriteQuery()) {
+    if (S.aiResults) exitAiResults();
+    renderSearch();
+    return;
+  }
   closeSuggestions();
   rememberSearch(prompt);
   S.aiBusy = true;
@@ -1064,18 +1069,32 @@ function scopedItems(ignoreSize) {
     : loaded?.size
       ? S.items.map(item => loaded.get(item.id) || item).concat([...loaded.values()].filter(item => !indexedItems.has(item.id)))
       : S.items;
-  const named = !archive && S.query.trim() ? S.favorites.filter(item => item.customName &&
-    !indexedItems.has(item.id) && !loaded?.has(item.id)) : [];
-  return items.concat(named).filter(item => matchesFilters(item, 'neutral', S.scope === 'saved' || favoriteById.get(item.id) === item, ignoreSize));
+  let candidates = items;
+  if (!archive && S.query.trim()) {
+    const words = wallpaperSearch.terms(S.query);
+    const saved = S.favorites.filter(item => wallpaperSearch.favoriteMatches(item, words));
+    if (saved.length) {
+      const merged = new Map(items.map(item => [item.id, item]));
+      for (const item of saved) merged.set(item.id, item);
+      candidates = [...merged.values()];
+    }
+  }
+  return candidates.filter(item => matchesFilters(item, 'neutral', S.scope === 'saved' || favoriteById.get(item.id) === item, ignoreSize));
 }
 
 let illustrationQuery = null;
 function characterStyle() { return S.animeOnly || (illustrationQuery !== null && illustrationQuery === S.query); }
+function favoriteQuery() {
+  const words = wallpaperSearch.terms(S.query);
+  return S.favorites.some(item => wallpaperSearch.favoriteMatches(item, words));
+}
 function selectedCharacterIntent() {
+  if (favoriteQuery()) return null;
   const meta = S.aiResults ? S.aiMeta : onlineMeta;
   if (meta?.identity) return meta.identity;
-  if (meta?.genericQuery) return null;
-  return wallpaperSearch.characterQuery(S.query, characterStyle() ? 'anime' : S.genre);
+  if (meta?.genericQuery || meta?.characterStatus === 'characterUnavailable') return null;
+  const intent = wallpaperSearch.characterQuery(S.query, characterStyle() ? 'anime' : S.genre);
+  return characterStyle() || intent?.id && !intent.pending ? intent : null;
 }
 function characterNotice() {
   const intent = selectedCharacterIntent();
@@ -1113,7 +1132,7 @@ function applyFilters() {
 }
 
 function paintSizeHint() {
-  if (S.filtered.length || S.ratio === 'any' && S.resolution === 'any' || !S.query.trim() ||
+  if (S.filtered.length || S.ratio === 'any' && S.resolution === 'any' ||
       S.aiBusy || onlineStatus === 'searchLoading') return;
   const count = new Set(collectFiltered(true).map(item => item.id)).size;
   if (!count) return;
@@ -1126,8 +1145,16 @@ function paintSizeHint() {
   link.textContent = t('clearSize').replace('{n}', String(count));
   link.addEventListener('click', event => {
     event.preventDefault();
+    const feed = wallhavenBrowseFeeds.get(wallhavenBrowseKey(true));
+    if (feed?.items) {
+      const visible = collectFiltered(true).filter(i => feed.items.has(i.id));
+      onlineItems = new Map([...visible.map(i => [i.id, i]), ...onlineItems]);
+    }
     S.ratio = S.resolution = 'any';
-    if (onlineSearchKey) onlineSearchKey = submittedQueryKey();
+    onlineSearchKey = '';
+    onlineRequest++;
+    wallhavenNextSearchPage = undefined;
+    onlineStatus = '';
     if (S.aiMeta?.excludedBySize?.length && S.aiResults) {
       const channels = S.aiMeta.channels?.map(c => ({ ...c, count: S.aiResults.filter(i => i.source === c.name.toLowerCase()).length }));
       S.aiMeta = { ...S.aiMeta, items: S.aiResults, excludedBySize: [], channels };
@@ -2962,11 +2989,10 @@ async function submitSearch(userSubmitted = true, force = false) {
   closeSuggestions();
   rememberSearch(query);
   const words = wallpaperSearch.terms(query);
-  const namedMatch = words.length && S.favorites.some(item => item.customName &&
-    wallpaperSearch.matches({ text: wallpaperSearch.normalize(item.customName) }, words));
+  if (favoriteQuery()) return;
   const discover = /\p{Script=Han}/u.test(query) && !(selectedCharacterIntent()?.id && !selectedCharacterIntent()?.pending);
   if (!words.length || characterNotice() && !discover || S.scope !== 'all' ||
-      (!discover && !selectedCharacterIntent() && (namedMatch || !S.sources.some(entry => entry.configured && entry.searchable)))) {
+      (!discover && !selectedCharacterIntent() && !S.sources.some(entry => entry.configured && entry.searchable))) {
     toast(`${pad(S.filtered.length)} ${t('images')}`);
     return;
   }

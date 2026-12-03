@@ -45,9 +45,17 @@ const wallpaperSearch = (() => {
       ? text.includes(name) : (' ' + text + ' ').includes(' ' + name + ' ');
   }
 
+  function cleanSearchSubject(value) {
+    return String(value || '').normalize('NFKC').trim().replace(/^(?:帮我找|幫我找|我想找|搜索|搜尋)(?:几张|幾張)?/u, '')
+      .replace(/的?(?:高清)?壁[纸紙]|\b(?:wallpapers?|4k)\b/giu, ' ').trim();
+  }
+
+  function favoriteMatches(item, words) {
+    return words.length > 0 && matches(indexWithName(item, item.customName || ''), words);
+  }
+
   function characterQuery(value, genre = 'all') {
-    const query = normalize(value).replace(/^(?:帮我找|幫我找|我想找|搜索|搜尋)(?:几张|幾張)?/u, '')
-      .replace(/(?:的?高清壁纸|的?高清壁紙|的?壁纸|的?壁紙)|\b(?:wallpapers?|4k)\b/gu, ' ').trim();
+    const query = normalize(cleanSearchSubject(value));
     const known = catalog.identify(value);
     if (known) return known;
     for (const names of seriesNames) {
@@ -296,7 +304,7 @@ const wallpaperSearch = (() => {
     return 'sd';
   }
 
-  return { selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
+  return { cleanSearchSubject, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;

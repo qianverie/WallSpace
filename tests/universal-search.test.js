@@ -41,7 +41,7 @@ test('conflicting homonyms need exact copyright evidence, in either order', asyn
     return json(q === name ? [wiki('deer_(mirror_city)', name, 4), wiki('deer_(forest)', name, 4)] :
       q === work ? [wiki('mirror_city', work, 3)] : []);
   };
-  assert.equal(await resolveTag(name, null, read, signal, cache), null);
+  assert.equal((await resolveTag(name, null, read, signal, cache)).pending, true);
   for (const prompt of [name + ' ' + work, work + ' ' + name, '《' + work + '》中的角色' + name]) {
     const id = await resolveTag(prompt, null, read, signal, cache);
     assert.deepEqual(id.safebooru, ['deer_(mirror_city)', 'mirror_city']);
@@ -53,7 +53,7 @@ test('timeout retries once, negative cache suppresses repeat requests, Retry-Aft
   const cache = new Map();
   let calls = 0;
   const timeout = async () => { calls++; throw new DOMException('slow', 'TimeoutError'); };
-  assert.equal(await resolveTag('未收录', null, timeout, signal, cache), null);
+  assert.equal((await resolveTag('未收录', null, timeout, signal, cache)).code, 'TIMEOUT');
   assert.equal(calls, 2);
   await resolveTag('未收录', null, assert.fail, signal, cache);
   assert.ok(cache.get('未收录').until <= Date.now() + 15000);
@@ -64,14 +64,14 @@ test('timeout retries once, negative cache suppresses repeat requests, Retry-Aft
       calls++;
       return new Response('', { status: 429, headers: { 'Retry-After': '90' } });
     }, fallbackSearch: () => ({ items: [] }) });
-    assert.equal(result.genericQuery, true);
+    assert.equal(result.characterStatus, 'characterUnavailable');
     assert.ok(cache.get(prompt).until >= Date.now() + 88000);
   }
   assert.equal(calls, 1);
 });
 
 const wall = (id, tag, width, height) => ({ id, category: 'anime', purity: 'sfw',
-  dimension_x: width, dimension_y: height, tags: [{ id: tag, name: 'Asuka Langley Soryu' }],
+  dimension_x: width, dimension_y: height, tags: [{ id: tag, name: 'Asuka Langley Soryu', category: 'Characters' }],
   path: 'https://w.wallhaven.cc/full/' + id + '.jpg' });
 
 test('three sites verify their own tags, refill by passing count and deduplicate across ratio relaxation', async () => {
@@ -94,7 +94,11 @@ test('three sites verify their own tags, refill by passing count and deduplicate
     const safe = u.host === 'safebooru.org', expected = safe ? tag : kona;
     assert.ok(q.get('tags').startsWith(expected + ' '));
     assert.match(q.get('tags'), /width:>=2160 height:>=2160/);
-    assert.doesNotMatch(q.get('tags'), /ratio:/);
+    if (safe) assert.doesNotMatch(q.get('tags'), /ratio:/);
+    else if (q.get('tags').includes('ratio:')) {
+      assert.match(q.get('tags'), /ratio:16:9/);
+      return json([]);
+    }
     return json([expected, 'wrong', expected].map((tags, i) => ({ id: i === 2 ? 0 : i, tags, width: 5333, height: 3000,
       rating: safe ? 'general' : 's', file_url: 'https://' + u.host + '/test.jpg' })));
   };
@@ -103,6 +107,9 @@ test('three sites verify their own tags, refill by passing count and deduplicate
   assert.deepEqual(result.items.map(i => i.id).sort(), ['konachan:0', 'safebooru:0', 'wallhaven:native']);
   assert.deepEqual(result.excludedBySize.map(i => i.id), ['wallhaven:short']);
   assert.ok(result.items.every(i => matchesCharacter(i, result.identity)));
+  const konaQueries = calls.filter(u => u.pathname === '/post.json').map(u => u.searchParams.get('tags'));
+  assert.match(konaQueries[0], /ratio:16:9/);
+  assert.doesNotMatch(konaQueries[1], /ratio:/);
   assert.ok(calls.some(u => u.searchParams.get('page') === '2' && u.searchParams.has('ratios')));
 });
 
@@ -134,7 +141,7 @@ test('work and general tags reach all three sites with mixed orientation and tie
         if (u.pathname === '/tag_aliases.json') return json([]);
         if (u.pathname === '/tag.json') return json([{ name: tag, type: category }]);
         if (u.host === 'wallhaven.cc') {
-          const post = { ...wall('land', 66, 2560, 1600), tags: [{ name: title, id: 66 }] };
+          const post = { ...wall('land', 66, 2560, 1600), tags: [{ name: title, id: 66, category: category === 3 ? 'Series' : 'Art' }] };
           if (q.get('q') === 'id:66' && q.has('ratios')) {
             assert.equal(q.get('ratios'), '16x10,portrait');
             assert.equal(q.get('atleast'), '1440x1440');
@@ -180,4 +187,118 @@ test('stored mixed size selections survive reopening and invalid selections are 
   assert.deepEqual(stored.state.settings.resolution, settings.resolution);
   stored.setSettings({ ratio: ['any', 'invalid'] });
   assert.equal(new Store(root).state.settings.ratio, 'any');
+});
+
+test('explicit works require character ownership before any post request, including with natural modifiers', async () => {
+  for (const [work, title, accepted] of [['原神', 'asuka', false], ['原神', 'asuka_(eva)', false], ['福音战士', 'asuka_(eva)', true]]) {
+    const prompt = '《' + work + '》中的角色明日香的高清壁纸';
+    const queries = [], posts = [];
+    const result = await search({ prompt, context, identityCache: new Map(), fetchFn: async url => {
+      const u = new URL(url), q = u.searchParams.get('search[other_names_match]');
+      if (q) {
+        queries.push(q);
+        return json(q === '明日香' ? [wiki(title, q, 4)] : q === work ? [wiki(work === '原神' ? 'genshin' : 'eva', q, 3)] : []);
+      }
+      if (u.hostname === 'safebooru.org') {
+        posts.push(url);
+        return json([{ id: 5, rating: 'general', tags: title + ' eva genshin', width: 3840, height: 2160,
+          file_url: 'https://safebooru.org/crossover.jpg' }]);
+      }
+      return json(u.hostname === 'wallhaven.cc' ? { data: [] } : []);
+    }, fallbackSearch: assert.fail });
+    assert.deepEqual(queries.sort(), ['明日香', work].sort());
+    assert.equal(result.identity.name, prompt);
+    assert.equal(Boolean(posts.length), accepted);
+    assert.deepEqual(result.items.map(i => i.id), accepted ? ['safebooru:5'] : []);
+    if (!accepted) assert.equal(result.characterStatus, 'characterPending');
+  }
+  for (const prompt of ['明日香的壁纸', '明日香高清壁纸']) {
+    const identity = await resolveTag(prompt, null, async url => {
+      const q = new URL(url).searchParams.get('search[other_names_match]');
+      return json(q ? [wiki('asuka', '明日香', 4)] : []);
+    }, signal, new Map());
+    assert.equal(identity.tag, 'asuka');
+    assert.equal(identity.name, prompt);
+  }
+});
+
+test('Wallhaven rejects color homonyms and conflicting character IDs in either discovery order', async () => {
+  for (const ids of [[11, 22], [22, 11], [11], [22]]) {
+    const receipts = [];
+    const result = await search({ prompt: '琥珀', context, identityCache: new Map(), fetchFn: async url => {
+      const u = new URL(url);
+      if (u.pathname === '/wiki_pages.json') return json([wiki('amber', '琥珀', 4)]);
+      if (u.hostname === 'safebooru.org') return json([{ id: 1, rating: 'general', tags: 'amber',
+        width: 3840, height: 2160, file_url: 'https://safebooru.org/test.jpg' }]);
+      if (u.hostname !== 'wallhaven.cc') return json([]);
+      const q = u.searchParams.get('q');
+      receipts.push(q);
+      const data = ids.map(id => ({ ...wall('w' + id, id, 3840, 2160), tags: [{
+        id, name: 'Amber', category: ids.length === 1 && id === 11 ? 'Colors' : 'Characters'
+      }] }));
+      if (ids.length > 1 && !q.startsWith('id:')) {
+        return json({ data: [data[u.searchParams.get('page') === '2' ? 1 : 0]], meta: { last_page: 2 } });
+      }
+      return json({ data });
+    } });
+    const accept = ids.length === 1 && ids[0] === 22;
+    assert.equal(receipts.some(q => q.startsWith('id:')), accept);
+    assert.deepEqual(result.items.map(i => i.source).sort(), accept ? ['safebooru', 'wallhaven'] : ['safebooru']);
+  }
+});
+
+test('generic AI preserves mixed ratios and refills when raw Wallhaven rows fail the selected size', async () => {
+  const pages = [], ratio = ['16:9', 'portrait'];
+  const h = harness({ setSettings() {}, aiSearch: (_, prompt, ctx) => search({ prompt, context: ctx,
+    fetchFn: async () => json({}), providers: { wallhavenPage: async opts => {
+      pages.push([opts.ratio, opts.page]);
+      const make = (id, height) => ({ id, source: 'wallhaven', title: 'anime illustration', medium: 'illustration',
+        width: 3840, height, fullUrl: 'https://w.wallhaven.cc/' + id });
+      if (opts.page === 2) return { items: [make('visible', 2160)] };
+      return { items: Array.from({ length: 20 }, (_, i) => make('wrong' + i, 1080)), nextPage: 2 };
+    } } }) });
+  Object.assign(h.state, { ...context, ratio, aiMode: true });
+  h.$('#search').value = 'night';
+  await h.run('submitAiSearch()');
+  assert.deepEqual(Array.from(pages[0][0]), ratio);
+  assert.equal(pages[1][1], 2);
+  assert.deepEqual(Array.from(h.state.filtered, i => i.id), ['visible']);
+});
+
+test('relaxing a submitted ordinary query invalidates its key and cursor and Enter searches relaxed sizes', async () => {
+  const requests = [];
+  const i = { id: 'narrow', title: 'anime night illustration', width: 2560, height: 1440, medium: 'illustration' };
+  const h = harness({ setSettings() {}, searchSources: async (_, genre, filters) => {
+    requests.push(filters);
+    return { items: [i], failed: [], wallhavenNextPage: 5 };
+  } });
+  Object.assign(h.state, context, { sources: [{ searchable: true, configured: true }] });
+  const input = h.$('#search');
+  h.document.activeElement = input;
+  input.value = 'night'; input.fire('input');
+  h.document.fire('keydown', { key: 'Enter' });
+  await new Promise(setImmediate);
+  assert.equal(h.state.filtered.length, 0);
+  h.$('#empty-state span').children.at(-1).fire('click');
+  assert.equal(h.state.filtered[0].id, 'narrow');
+  assert.equal(h.run('onlineSearchKey'), '');
+  assert.equal(h.run('wallhavenMorePage()'), undefined);
+  h.document.fire('keydown', { key: 'Enter' });
+  await new Promise(setImmediate);
+  assert.deepEqual(requests.map(f => [f.ratio, f.resolution]), [['16:9', 'uhd'], ['any', 'any']]);
+});
+
+test('empty keyword size hints count and reveal only the active all, saved or history scope', () => {
+  for (const [scope, count] of [['all', 3], ['saved', 2], ['history', 1]]) {
+    const h = harness({ setSettings() {} });
+    const images = ['one', 'two', 'three'].map(id => ({ id, width: 1920, height: 1080, title: 'studio photography' }));
+    Object.assign(h.state, { scope, items: images, history: images.slice(0, 1), resolution: 'uhd' });
+    h.run('setFavorites')(images.slice(0, 2));
+    h.run('renderSearch()');
+    assert.equal(h.state.filtered.length, 0);
+    const link = h.$('#empty-state span').children.at(-1);
+    assert.match(link.textContent, new RegExp(count + ' 张'));
+    link.fire('click');
+    assert.deepEqual(Array.from(h.state.filtered, i => i.id), images.slice(0, count).map(i => i.id));
+  }
 });

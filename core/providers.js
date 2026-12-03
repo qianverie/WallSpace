@@ -745,12 +745,13 @@ async function searchOnline(credentials, query, selectedSource = 'all', genre = 
   genre = normalizeGenre(genre);
   const sources = catalog.filter(source => source.search && (!source.needsKey || credentials[source.id]) &&
     (selectedSource === 'all' || selectedSource === source.id));
-  const limit = deadline(timeoutMs, filters?.signal, clock);
+  const limit = deadline(timeoutMs, filters.budgetSignal || filters.signal, clock);
   let results;
   try {
-    limit.signal.throwIfAborted();
+    filters.signal?.throwIfAborted();
     results = await Promise.allSettled(sources.map(async source => {
       try {
+        limit.signal.throwIfAborted();
         const pending = Promise.resolve().then(() => source.search(credentials, term, genre, { ...filters, signal: limit.signal }));
         return await within(pending, limit.signal);
       } catch (error) {

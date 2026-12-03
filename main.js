@@ -16,7 +16,7 @@ const { createBackup } = require('./core/backup');
 const { exportImage } = require('./core/image-export');
 const { createMotion } = require('./core/motion');
 const aiSearch = require('./core/ai-search');
-const { normalizeGenre, characterQuery, matchesGenre, matchesAnimeStyle } = require('./renderer/search');
+const { favoriteMatches, terms, normalizeGenre, characterQuery, matchesGenre, matchesAnimeStyle } = require('./renderer/search');
 const { download, searchStatus, within } = require('./core/fetch');
 
 const ROOT = __dirname;
@@ -918,6 +918,11 @@ ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filte
 ipcMain.handle('sources:refresh', () => loadSources());
 const sourceJobs = new Map();
 ipcMain.on('sources:cancel', ({ sender }) => sourceJobs.get(sender.id)?.abort());
+function favoriteSearch(query) {
+  const words = terms(query);
+  const items = store.state.favorites.filter(item => favoriteMatches(item, words));
+  return items.length ? { ok: true, genericQuery: true, items, failed: [], issues: [], status: 'ok' } : null;
+}
 ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = {}) => {
   aiJobs.get(sender.id)?.controller.abort();
   sourceJobs.get(sender.id)?.abort();
@@ -926,11 +931,13 @@ ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = 
   sourceJobs.set(sender.id, controller);
   sender.once('destroyed', abort);
   try {
+    const local = favoriteSearch(query);
+    if (local) return local;
     const signal = controller.signal;
     const access = currentWallhavenAccess();
     if (/\p{Script=Han}/u.test(query) || characterQuery(query, filters?.animeOnly ? 'anime' : genre)) {
       return await aiSearch.search({ prompt: query, context: { ...filters, genre }, access, signal, timeoutMs: 12000,
-        fallbackSearch: shared => providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal: shared }),
+        fallbackSearch: shared => providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal, budgetSignal: shared }),
         fetchFn: (url, options) => sender.session.fetch(url, options) });
     }
     return await providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal });
@@ -1136,6 +1143,8 @@ ipcMain.handle('ai:search', async ({ sender }, { id, prompt, context } = {}) => 
   const abort = () => controller.abort();
   sender.once('destroyed', abort);
   try {
+    const local = favoriteSearch(prompt);
+    if (local) return local;
     return await aiSearch.search({
       prompt, credentials: store.state.credentials, access: currentWallhavenAccess(), context: context || {}, providers, signal,
       fetchFn: (input, options) => sender.session.fetch(input, {
