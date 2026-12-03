@@ -222,3 +222,90 @@ headlessRendererTest('tile navigation preserves every painted canvas while the n
     assert.equal(sample.emptyDraws, 0);
     assert.deepEqual(sample.outgoing, sample.source);
   });
+
+headlessRendererTest('detail shows two action groups on the loaded wallpaper and follows monitor and undo state',
+  async ({ send, evaluate, waitFor }) => {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      const photo = '../assets/motion/coastal-rain.jpg';
+      const item = { id: 'coastal-rain', title: '海岸雨站', author: 'WALL／SCAPE', source: 'local',
+        sourceLabel: '本地', license: '内置场景', tags: ['海岸', '雨夜'], thumbUrl: photo, fullUrl: photo };
+      const monitors = [{ id: 'main', index: 0, active: true, x: 0, y: 0, width: 1280, height: 800 },
+        { id: 'side', index: 1, active: true, x: 1280, y: 0, width: 900, height: 1600 }];
+      window.events = new EventTarget();
+      window.saved = [];
+      window.wsp = {
+        on: (channel, fn) => events.addEventListener(channel, e => fn(e.detail)), startSources() {}, readStartupPaper: async () => '',
+        motionLibrary: async () => ({}), readStatus: async () => ({ ok: true, monitors }),
+        bootstrap: async () => ({ settings: { language: 'zh' }, items: [item], undoAvailable: false }),
+        saveImageAs: async item => { saved.push(item.fullUrl); return { ok: true }; },
+        undoWallpaper: async () => ({ ok: true, undoAvailable: false })
+      };` });
+    await send('Page.navigate', { url: pathToFileURL(path.resolve(__dirname, '../renderer/index.html')).href });
+    await waitFor(() => evaluate("document.querySelector('#boot-curtain')?.classList.contains('is-done') && !!document.querySelector('.card[data-id=coastal-rain]')"), 'gallery');
+    const click = id => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+    await evaluate("document.querySelector('.card[data-id=coastal-rain]').click()");
+    await waitFor(() => evaluate(`(() => {
+      const image = document.querySelector('#detail-preview img.preview-img');
+      return image?.complete && image.naturalWidth === 540 && !document.querySelector('#apply-bar').disabled;
+    })()`), 'decoded wallpaper and confirmed displays');
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll(
+      '#btn-similar, #similar-dialog, #similar-grid, #btn-export-framed, #btn-source, #preview-monitor, .preview-monitor-tag'
+    )].map(el => el.id)`), []);
+    assert.deepEqual(await evaluate("[...document.querySelector('.detail-top').children].map(el => el.id)"),
+      ['detail-index', 'detail-hint', 'btn-close']);
+    const checkLayout = async (target, { undo = false, retry = false } = {}) => {
+      const layout = await evaluate(`(() => {
+        const groups = [...document.querySelectorAll('.detail-side > .detail-action-group')]
+          .map(group => [...group.querySelectorAll('button')].filter(b => b.checkVisibility({ opacityProperty: true, visibilityProperty: true })));
+        const controls = [...document.querySelector('.detail-top').children, ...groups.flat()];
+        const boxes = controls.map(el => {
+          const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+          return { id: el.id, left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+            visible: el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+            reachable: el.tagName !== 'BUTTON' || document.elementFromPoint(x,y) === el };
+        });
+        return { boxes, groups: groups.map(group => group.map(b => b.textContent.trim())) };
+      })()`);
+      const lower = [target];
+      if (retry) lower.push('重试加载');
+      lower.push('保存构图', '重置构图');
+      if (undo) lower.push('撤销上次应用');
+      assert.deepEqual(layout.groups, [['收藏', '导出原图'], lower]);
+      for (const [i, b] of layout.boxes.entries()) {
+        assert.ok(b.visible && b.reachable && b.left >= 0 && b.right <= 1280 && b.right > b.left &&
+          b.top >= 0 && b.bottom <= 800 && b.bottom > b.top, b.id);
+        for (const a of layout.boxes.slice(0, i)) {
+          assert.ok(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom, a.id + ' / ' + b.id);
+        }
+        if (i > 3) assert.ok(layout.boxes[i - 1].bottom < b.top, b.id + ' action order');
+      }
+    };
+    await checkLayout('显示器 / 全部');
+    await evaluate("events.dispatchEvent(new CustomEvent('wallpaper:changed', { detail: { undoAvailable: true } }))");
+    await checkLayout('显示器 / 全部', { undo: true });
+    if (process.env.WALLSPACE_DETAIL_PNG) {
+      await waitFor(() => evaluate("Number(getComputedStyle(document.querySelector('#toast')).opacity) === 0 && !document.querySelector('#toast').classList.contains('is-on')"), 'opening notice to clear');
+      const { data } = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      const png = Buffer.from(data, 'base64');
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1280, 800]);
+      await fsp.writeFile(process.env.WALLSPACE_DETAIL_PNG, png);
+    }
+    await click('btn-undo-wallpaper');
+    await checkLayout('显示器 / 全部');
+    await click('btn-save');
+    assert.deepEqual(await evaluate('saved'), ['../assets/motion/coastal-rain.jpg']);
+    for (const target of ['01', '02', '锁屏', '全部']) {
+      await click('btn-monitor');
+      await checkLayout('显示器 / ' + target);
+    }
+    await evaluate("events.dispatchEvent(new CustomEvent('displays:changed', { detail: { ok: false, error: 'offline' } }))");
+    const error = await evaluate("document.querySelector('#btn-monitor').textContent");
+    assert.match(error, /offline/);
+    assert.equal(await evaluate("document.querySelector('#apply-bar').disabled"), true);
+    await checkLayout(error, { retry: true });
+    await click('btn-display-retry');
+    await checkLayout('显示器 / 全部');
+    assert.equal(await evaluate("document.querySelector('#apply-bar').disabled"), false);
+  });

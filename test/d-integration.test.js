@@ -17,10 +17,6 @@ const root = path.join(__dirname, '..');
 const fromMain = createRequire(path.join(root, 'main.js'));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aONsAAAAASUVORK5CYII=', 'base64');
 
-function accessScope(mask = '100', key = '') {
-  return require('../core/providers').wallhavenScope({ mask, key });
-}
-
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wallspace-d-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -63,40 +59,19 @@ function fakeDesktop(monitors, size = { width: 1, height: 1 }) {
   return { run, batches, compositions, locks };
 }
 
-function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, transport = {}, windowEvents, screen = new EventEmitter() } = {}) {
+function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, screen = new EventEmitter() } = {}) {
   const handlers = new Map();
-  const windows = new Map();
-  function connect(id) {
-    const listeners = new EventEmitter();
-    const sender = Object.assign(new EventEmitter(), {
-      id, session: { fetch }, isDestroyed: () => false,
-      send(channel, data) {
-        const deliver = () => listeners.emit(channel, {}, structuredClone(data));
-        if (transport.notify) transport.notify(channel, deliver);
-        else deliver();
-      }
-    });
-    const ipc = Object.assign(listeners, {
-      sendSync(channel, ...args) {
-        const event = { sender };
-        handlers.get(channel)(event, ...structuredClone(args));
-        return structuredClone(event.returnValue);
-      },
-      send(channel, ...args) {
-        const deliver = () => handlers.get(channel)({ sender }, ...structuredClone(args));
-        if (transport.send) transport.send(channel, deliver);
-        else deliver();
-      },
-      async invoke(channel, ...args) {
-        const payload = structuredClone(args);
-        onInvoke?.(channel, ...payload);
-        const deliver = () => handlers.get(channel)({ sender }, ...payload);
-        return structuredClone(await (transport.invoke ? transport.invoke(channel, deliver) : deliver()));
-      }
-    });
-    return { sender, ipc };
-  }
-  const { sender, ipc } = connect(1);
+  const ipc = new EventEmitter();
+  const sender = Object.assign(new EventEmitter(), {
+    id: 1, session: { fetch }, isDestroyed: () => false,
+    send(channel, data) { ipc.emit(channel, {}, structuredClone(data)); }
+  });
+  ipc.send = (channel, ...args) => handlers.get(channel)({ sender }, ...structuredClone(args));
+  ipc.invoke = async (channel, ...args) => {
+    const payload = structuredClone(args);
+    onInvoke?.(channel, ...payload);
+    return structuredClone(await handlers.get(channel)({ sender }, ...payload));
+  };
   let bridge;
   const electron = {
     // Main registers IPC before taking its single-instance lock. Stop before
@@ -116,27 +91,6 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, transport
       showOpenDialog: async () => ({ filePaths: [dialogFile] })
     }
   };
-  if (windowEvents) {
-    electron.BrowserWindow = class extends EventEmitter {
-      constructor() {
-        super();
-        this.webContents = sender;
-        this.visible = true;
-        windowEvents.window = this;
-      }
-      isDestroyed() { return false; }
-      isMinimized() { return false; }
-      isVisible() { return this.visible; }
-      show() { this.visible = true; windowEvents.onShow?.(); }
-      hide() { this.visible = false; }
-      focus() {}
-      loadFile() {}
-      setAspectRatio() {}
-    };
-    electron.globalShortcut = { register: (key, fn) => windowEvents.shortcuts.set(key, fn) };
-  }
-  electron.BrowserWindow ||= class {};
-  electron.BrowserWindow.fromWebContents = contents => windows.get(contents);
   const doubles = {
     electron,
     './renderer/search': require('../renderer/search'),
@@ -158,20 +112,11 @@ function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, transport
   const fakeProcess = { env: { WSP_BASE: base }, platform: 'win32', versions: process.versions };
   for (const name of ['main.js', 'preload.js']) {
     const filename = path.join(root, name);
-    const setup = windowEvents ? 'createWindow(); registerShortcuts();' : 'win = windowDouble; bindDisplayEvents();';
-    const attachWindow = name === 'main.js' ? '\n' + setup : '';
+    const attachWindow = name === 'main.js' ? '\nwin = windowDouble; bindDisplayEvents();' : '';
     compileFunction(fs.readFileSync(filename, 'utf8') + attachWindow, ['require', '__dirname', 'process', 'windowDouble'], { filename })(
       load, root, fakeProcess, { isDestroyed: () => false, webContents: sender }
     );
   }
-  windows.set(sender, windowEvents?.window || { isVisible: () => true });
-  if (windowEvents) windowEvents.peer = () => {
-    const peer = connect(windows.size + 1);
-    windows.set(peer.sender, { isVisible: () => true });
-    const boundary = { ...electron, ipcRenderer: peer.ipc };
-    compileFunction(fs.readFileSync(path.join(root, 'preload.js'), 'utf8'), ['require'])(() => boundary);
-    return bridge;
-  };
   return bridge;
 }
 
@@ -281,101 +226,6 @@ test('ordinary character search shares cancellation, deadlines and cooldowns wit
   assert.equal(limited, 1);
   slow.resolve(new Response('late'));
 });
-
-test('similar IPC settles at the shared deadline even when a tag reader ignores abort', async t => {
-  const pending = Promise.withResolvers();
-  const timers = new Map();
-  t.mock.method(AbortSignal, 'timeout', ms => {
-    const limit = new AbortController();
-    timers.set(ms, limit);
-    return limit.signal;
-  });
-  const api = openApp(tempDir(t), fakeDesktop(screens('left')), null, { modules: {
-    './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
-    './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess, wallhavenScope: require('../core/providers').wallhavenScope,
-      wallhavenPage: async options => {
-        assert.equal(options.recall, true);
-        assert.equal(options.query, 'like:one');
-        assert.equal(options.signal.aborted, false);
-        return { items: [{ id: 'wallhaven:two', source: 'wallhaven' }] };
-      },
-      wallhavenTags: () => pending.promise }
-  } });
-  const result = api.findSimilar({ id: 'wallhaven:one', source: 'wallhaven', purity: 'sfw', evidence: { scope: accessScope() } }, [], {});
-  await new Promise(setImmediate);
-  timers.get(8000).abort(new DOMException('timeout', 'TimeoutError'));
-  assert.deepEqual(await result, []);
-  pending.resolve([{ name: 'Hatsune Miku', category: 'Characters' }]);
-  await new Promise(setImmediate);
-});
-
-for (const [previous, mask] of [['pending', '100'], ['visible', '100'], ['pending', '101']]) {
-  const change = mask === '100' ? 'saving rating 100' : 'changing only the Wallhaven key';
-  test(change + ' revokes ' + previous + ' rating 101 similar results through preload and renderer', async t => {
-    const dir = tempDir(t);
-    new Store(path.join(dir, 'data')).setWallhaven('101', 'fixture-key');
-    const reads = [], replies = [];
-    const cached = { items: [], sources: [{ id: 'wallhaven', configured: true }] };
-    const api = openApp(dir, fakeDesktop(screens('left', 'primary')), null, { modules: {
-      './core/fetch': require('../core/fetch'),
-      './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess, wallhavenScope: require('../core/providers').wallhavenScope, wallhavenGenres: [],
-        loadCached: () => cached, loadAll: async () => cached },
-      './core/similar': { ...require('../core/similar'), findSimilar(opts) {
-        const read = Promise.withResolvers();
-        reads.push({ ...read, ...opts });
-        return read.promise; // Deliberately completes even after its signal is aborted.
-      } }
-    } });
-    const h = harness({ on: api.on, setWallhaven: api.setWallhaven, startSources: api.startSources,
-      beginSimilar: api.beginSimilar, similarCurrent: api.similarCurrent, cancelSimilar: api.cancelSimilar, findSimilar(...args) {
-        const reply = api.findSimilar(...args);
-        replies.push(reply);
-        return reply;
-      } });
-    h.state.settings.wallhavenPurity = '101';
-    h.state.credentials.wallhaven = true;
-    const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
-    dialog.showModal = () => { dialog.open = true; };
-    const painted = [];
-    grid.appendChild = button => { painted.push(button.children[1].textContent); grid.append(button); };
-    let scope = accessScope('101', 'fixture-key');
-    const row = purity => ({ item: { id: 'wallhaven:' + purity, source: 'wallhaven', purity, title: purity,
-      medium: 'photo', evidence: { scope, tags: ['photography'] } }, shared: ['sky'] });
-    h.open('seed');
-    const first = h.run('openSimilar()');
-    assert.equal(reads[0].allowed(row('nsfw').item), true);
-    let oldButton;
-    if (previous === 'visible') {
-      reads[0].resolve([row('nsfw')]);
-      await first;
-      assert.deepEqual(painted, ['nsfw']);
-      oldButton = grid.children[0];
-      painted.length = 0;
-    }
-    h.document.querySelectorAll('.rating-word').forEach((word, i) => word.setAttribute('aria-pressed', String(mask[i] === '1')));
-    if (mask === '101') h.$('#cred-wallhaven').value = 'replacement-key';
-    h.$('#btn-save-rating').fire('click');
-    assert.equal(grid.children.length, 0);
-    assert.equal(reads.length, 2);
-    assert.equal(reads[1].allowed(row('nsfw').item), false);
-    scope = accessScope(mask, mask === '101' ? 'replacement-key' : 'fixture-key');
-    assert.equal(reads[1].allowed(row('nsfw').item), mask === '101');
-    if (previous === 'pending') {
-      assert.equal(reads[0].signal.aborted, true);
-      reads[0].resolve([row('nsfw')]);
-      assert.deepEqual(await replies[0], []);
-      await first;
-    } else {
-      oldButton.fire('click');
-      assert.equal(h.state.current.id, 'seed');
-    }
-    reads[1].resolve(mask === '100' ? [row('sfw'), row('nsfw')] : [row('sfw')]);
-    assert.deepEqual((await replies[1]).map(r => r.item.purity), ['sfw']);
-    await new Promise(setImmediate);
-    assert.deepEqual(painted, ['sfw']);
-    assert.equal(grid.children.length, 1);
-  });
-}
 
 test('changing a Wallhaven key fences an old first-page cache fill even with the same rating mask', async t => {
   const reads = [];
@@ -902,9 +752,9 @@ test('manual cache clear retains a remote original referenced only by history', 
   assert.ok(!fs.existsSync(path.join(cache, 'unused.png')));
 });
 
-test('detail export and apply carry the displayed physical crop through preload and main', async t => {
+test('detail apply carries the displayed physical crop through preload and main', async t => {
   const dir = tempDir(t);
-  const source = path.join(dir, 'source.png'), output = path.join(dir, 'export.png');
+  const source = path.join(dir, 'source.png');
   fs.writeFileSync(source, png);
   const item = { id: 'flower', source: 'local', title: 'Flower', localPath: source,
     fullUrl: 'wsp://local/' + encodeURIComponent(source) };
@@ -919,23 +769,19 @@ test('detail export and apply carry the displayed physical crop through preload 
     return run(action, args);
   };
   const calls = new Map();
-  const api = openApp(dir, engine, output, { onInvoke: (channel, data) => calls.set(channel, data) });
-  const h = harness({ measureWallpaperSource: api.measureWallpaperSource, exportFramedWallpaper: api.exportFramedWallpaper, apply: api.apply,
+  const api = openApp(dir, engine, null, { onInvoke: (channel, data) => calls.set(channel, data) });
+  const h = harness({ measureWallpaperSource: api.measureWallpaperSource, apply: api.apply,
     on: api.on, readStatus: api.readStatus });
   h.state.monitors = [];
   h.state.filtered = [item];
   h.run('openDetail')(item, null);
   await h.images.at(-1).onload();
   assert.equal(h.$('#apply-bar').disabled, true);
-  assert.equal(h.$('#btn-export-framed').disabled, true);
   await h.run('applyCurrent()');
-  await h.run('exportFramedWallpaper()');
   assert.equal(calls.has('item:apply'), false);
-  assert.equal(calls.has('wallpaper:export-framed'), false);
   firstStatus.resolve();
   await new Promise(setImmediate);
   assert.equal(h.$('#apply-bar').disabled, false);
-  h.$('#preview-monitor').fire('click');
   h.state.style = 'span';
   h.run('paintPreview(); setTargetFraming({ zoom: 1.3, x: 0.11, y: -0.19 }); flushFraming();');
   const layout = h.run('previewLayout');
@@ -943,14 +789,6 @@ test('detail export and apply carry the displayed physical crop through preload 
   const shown = { x: Number(transform[1]) / layout.scale, y: Number(transform[2]) / layout.scale,
     imageWidth: parseFloat(layout.element.style.width) * Number(transform[3]) / layout.scale,
     imageHeight: parseFloat(layout.element.style.height) * Number(transform[3]) / layout.scale };
-  await h.run('exportFramedWallpaper()');
-  assert.equal(fs.existsSync(output), true, h.$('#toast').textContent);
-  const [exported] = engine.compositions[0];
-  for (const k of Object.keys(shown)) assert.ok(Math.abs(shown[k] - exported[k]) <= 1, k);
-  assert.deepEqual([exported.width, exported.height], [900, 1600]);
-  assert.deepEqual(engine.batches, []);
-  assert.equal((await api.bootstrap()).history.length, 0);
-
   // Inject an actual state-save error after the desktop batch has committed.
   const write = fs.writeFileSync;
   const fault = t.mock.method(fs, 'writeFileSync', (file, data, ...args) => {
@@ -964,21 +802,18 @@ test('detail export and apply carry the displayed physical crop through preload 
   assert.match(h.$('#receipt').textContent, /已应用.*历史记录保存失败/);
   assert.equal(h.$('#receipt').title, 'history disk full');
   assert.equal((await api.bootstrap()).history.length, 0);
-  const { previewDisplayId, ...payload } = calls.get('wallpaper:export-framed');
-  assert.equal(previewDisplayId, left);
+  const payload = calls.get('item:apply');
   assert.equal(payload.monitorId, null);
   assert.equal(payload.lockScreen, false);
-  assert.deepEqual(payload, calls.get('item:apply'));
   assert.deepEqual(payload.item, item);
   assert.deepEqual(payload.topology.map(m => m.id), [left, primary]);
   assert.deepEqual(payload.viewport, { width: 1600, height: 900 });
   assert.deepEqual(payload.framing, { zoom: 1.3, x: 0.11, y: -0.19 });
   assert.deepEqual(engine.batches[0].map(m => m.id), [left, primary]);
-  const matching = engine.compositions[1].find(job => job.width === exported.width);
-  for (const k of Object.keys(shown)) assert.equal(matching[k], exported[k]);
+  const matching = engine.compositions[0].find(job => job.width === monitors[1].width);
+  for (const k of Object.keys(shown)) assert.ok(Math.abs(shown[k] - matching[k]) <= 1, k);
 
-  h.$('#btn-monitor').fire('click'); // Span -> lock screen, preview switches back to primary.
-  await h.run('exportFramedWallpaper()');
+  h.$('#btn-monitor').fire('click'); // Span -> lock screen on the primary display.
   const lockFault = t.mock.method(fs, 'writeFileSync', (file, data, ...args) => {
     if (path.basename(file).startsWith('state.json.') && JSON.parse(data).settings.lastLockWallpaperPath) {
       throw new Error('lock settings disk full');
@@ -989,14 +824,10 @@ test('detail export and apply carry the displayed physical crop through preload 
   lockFault.mock.restore();
   assert.match(h.$('#receipt').textContent, /锁屏壁纸已应用.*锁屏设置保存失败/);
   assert.equal(h.$('#receipt').title, 'lock settings disk full');
-  assert.equal(calls.get('wallpaper:export-framed').previewDisplayId, primary);
   assert.equal(calls.get('item:apply').lockScreen, true);
   assert.equal(calls.get('item:apply').style, 'fill');
   assert.equal(engine.batches.length, 1);
   assert.equal(engine.locks.length, 1);
-  for (const k of ['x', 'y', 'imageWidth', 'imageHeight', 'width', 'height']) {
-    assert.equal(engine.compositions[2][0][k], engine.compositions[3][0][k], k);
-  }
 });
 
 test('the detail recovery button consumes a real partial-write receipt and resumes without reapplying', async t => {
@@ -1099,7 +930,7 @@ test('source measurement, framed pixels and original export agree for EXIF and d
     const cases = ['RGBY', 'GRYB', 'YBGR', 'BYRG', 'RBGY', 'BRYG', 'YGBR', 'GYRB'];
     const colors = { R: [255, 0, 0], G: [0, 255, 0], B: [0, 0, 255], Y: [255, 255, 0], K: [0, 0, 0] };
     const samples = [];
-    const options = { style: 'center', monitorId: monitor.id, previewDisplayId: monitor.id, topology: [monitor],
+    const options = { style: 'center', monitorId: monitor.id, topology: [monitor],
       viewport: { width: monitor.width, height: monitor.height }, framing: { x: 1 / 16, y: -1 / 16, zoom: 1 } };
     for (const [index, corners] of cases.entries()) {
       const orientation = index + 1;
@@ -1116,9 +947,9 @@ test('source measurement, framed pixels and original export agree for EXIF and d
       const measured = await Promise.all([app.measureWallpaperSource(item), app.measureWallpaperSource(item)]);
       for (const result of measured) assert.deepEqual(result, { ok: true, width, height }, 'orientation ' + orientation);
       const name = 'frame-' + orientation + '.png';
-      const exporter = openApp(dir, engine, path.join(dir, name), io);
-      const exported = await exporter.exportFramedWallpaper({ item, ...options });
-      assert.equal(exported.ok, true, exported.error);
+      const applied = await app.apply({ item, ...options });
+      assert.equal(applied.ok, true, applied.error);
+      fs.copyFileSync(monitor.wallpaper, path.join(dir, name));
       const x = (monitor.width - width) / 2 + 32, y = (monitor.height - height) / 2 - 30;
       const points = [[x + 8, y + 8], [x + width - 9, y + 8], [x + 8, y + height - 9], [x + width - 9, y + height - 9],
         [x - 1, y + 8], [x, y + 8], [x + width - 1, y + 8], [x + width, y + 8],
@@ -1127,20 +958,14 @@ test('source measurement, framed pixels and original export agree for EXIF and d
       samples.push({ name, points, expected: [...corners,
         'K', topLeft, topRight, 'K', 'K', topLeft, bottomLeft, 'K'] });
       if (orientation === 6) {
-        const applied = await app.apply({ item, ...options });
-        assert.equal(applied.ok, true, applied.error);
-        assert.deepEqual(fs.readFileSync(monitor.wallpaper), fs.readFileSync(exported.path));
         assert.deepEqual(requests, [...urls.keys()]);
         item.originalUrl = 'https://fixture.invalid/camera.jpg';
         const original = orientedJpeg(jpeg, 6, true);
         urls.set(item.originalUrl, original);
         const rawExporter = openApp(dir, engine, path.join(dir, 'raw.jpg'), io);
-        const shownFile = path.join(dir, 'preview-oriented.png');
-        const framed = openApp(dir, engine, shownFile, io);
         let measurement, save;
-        const h = harness({ readStatus: framed.readStatus, on: framed.on,
-          measureWallpaperSource: selected => (measurement = framed.measureWallpaperSource(selected)),
-          exportFramedWallpaper: framed.exportFramedWallpaper,
+        const h = harness({ readStatus: app.readStatus, on: app.on,
+          measureWallpaperSource: selected => (measurement = app.measureWallpaperSource(selected)),
           saveImageAs: selected => (save = rawExporter.saveImageAs(selected)) });
         Object.assign(h.$('#detail-preview'), { clientWidth: monitor.width, clientHeight: monitor.height });
         h.state.style = 'center';
@@ -1153,8 +978,6 @@ test('source measurement, framed pixels and original export agree for EXIF and d
         await new Promise(setImmediate);
         assert.match(h.$('#detail-tags').textContent, /240×384/);
         h.run('setTargetFraming')(options.framing, true);
-        await h.run('exportFramedWallpaper()');
-        assert.deepEqual(fs.readFileSync(shownFile), fs.readFileSync(exported.path));
         h.document.fire('keydown', { key: 'd' });
         const raw = await save;
         assert.equal(raw.ok, true, raw.error);
@@ -1174,32 +997,6 @@ test('source measurement, framed pixels and original export agree for EXIF and d
       });
     }
   });
-
-test('framed export rejects absent or stale topology before composing and keeps the destination intact on unplug', async t => {
-  const dir = tempDir(t), source = path.join(dir, 'source.png'), output = path.join(dir, 'frame.png');
-  fs.writeFileSync(source, png);
-  fs.writeFileSync(output, 'existing file');
-  const monitors = screens('left', 'primary'), engine = fakeDesktop(monitors);
-  const app = openApp(dir, engine, output);
-  const payload = { style: 'fill', monitorId: null, previewDisplayId: 'primary', item: { id: 'source', localPath: source } };
-  for (const topology of [undefined, null, [], monitors.slice(1)]) {
-    // Invalid requests must be refused even before looking up the source.
-    const result = await app.exportFramedWallpaper({ ...payload, item: {}, topology, requireTopology: false });
-    assert.equal(result.code, 'DESKTOP_CHANGED');
-  }
-  assert.deepEqual(engine.compositions, []);
-  const run = engine.run;
-  engine.run = async (action, args) => {
-    const result = await run(action, args);
-    if (action === 'compose') monitors.shift();
-    return result;
-  };
-  const result = await app.exportFramedWallpaper({ ...payload, topology: structuredClone(monitors) });
-  assert.equal(result.code, 'DESKTOP_CHANGED');
-  assert.deepEqual(engine.batches, []);
-  assert.deepEqual(engine.locks, []);
-  assert.equal(fs.readFileSync(output, 'utf8'), 'existing file');
-});
 
 test('saved legacy window dimensions survive state recovery and reopening', t => {
   const dir = tempDir(t);
@@ -1627,88 +1424,15 @@ test('a failed first-page browse refresh reports the failure while load-more con
   assert.equal(h.$('#btn-wallhaven-more').hidden, true);
 });
 
-for (const [mask, key] of [['100', 'initial'], ['101', 'replacement']]) {
-  test('pending directed recall stops before candidate details after access change ' + mask, async t => {
-    const dir = tempDir(t);
-    new Store(path.join(dir, 'data')).setWallhaven('101', 'initial');
-    const pending = Promise.withResolvers();
-    const started = Promise.withResolvers();
-    const pages = [], reads = [];
-    const row = id => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', tags: ['anime'],
-      evidence: { scope: accessScope('101', 'initial') } });
-    const cached = { items: [], sources: [] };
-    const providers = require('../core/providers');
-    const api = openApp(dir, fakeDesktop(screens('left', 'primary')), null, { modules: {
-      './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
-      './core/providers': { ...providers, loadCached: () => cached, loadAll: async () => cached,
-        wallhavenPage: async options => {
-          pages.push(options);
-          if (options.query === 'like:one') return { items: [row('two')] };
-          started.resolve();
-          return pending.promise;
-        },
-        wallhavenTags: async (item, access, signal) => {
-          reads.push({ id: item.id, signal });
-          return [{ id: 3, name: 'Hatsune Miku', category: 'Characters' }];
-        }
-      }
-    } });
-    const result = api.findSimilar(row('one'), [], {});
-    await started.promise;
-    assert.deepEqual(pages.map(p => p.query), ['like:one', 'id:3']);
-    assert.ok(pages.every(p => p.recall && p.signal === reads[0].signal));
-    await api.setWallhaven(mask, key);
-    assert.equal(reads[0].signal.aborted, true);
-    pending.resolve({ items: [row('late')] });
-    assert.deepEqual(await result, []);
-    await new Promise(setImmediate);
-    assert.deepEqual(reads.map(r => r.id), ['wallhaven:one']);
-  });
-}
-
-
-test('the production similar IPC returns independently verified directed hits through the renderer', async t => {
-  const providers = require('../core/providers');
-  const row = (id, tags) => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', tags,
-    title: 'Convention photography', evidence: { tags: [], category: 'anime', scope: accessScope() },
-    width: 1920, height: 1080, ratio: '16:9' });
-  const pages = [];
-  const api = openApp(tempDir(t), fakeDesktop(screens('left', 'primary')), null, { modules: {
-    './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
-    './core/providers': { ...providers,
-      wallhavenPage: async opts => {
-        pages.push(opts);
-        return { items: [opts.query === 'id:3' ? row('match', ['anime']) : row('generic', ['anime', '1girl'])] };
-      },
-      wallhavenTags: async item => item.id.endsWith(':generic') ? [] : { scope: accessScope(), category: 'anime',
-        title: 'Hatsune Miku', tags: [{ id: 3, name: 'Hatsune Miku', category: 'Characters' }] }
-    }
-  } });
-  const h = harness({ findSimilar: api.findSimilar, beginSimilar: api.beginSimilar, similarCurrent: api.similarCurrent, cancelSimilar: api.cancelSimilar });
-  h.open('seed');
-  h.state.current = row('seed', ['anime']);
-  h.state.animeOnly = true;
-  h.state.genre = 'people';
-  const dialog = h.$('#similar-dialog');
-  dialog.showModal = () => { dialog.open = true; };
-  await h.run('openSimilar()');
-  assert.deepEqual(pages.map(p => p.query), ['like:seed', 'id:3']);
-  assert.ok(pages.every(p => p.animeOnly && p.genre === 'people'));
-  const grid = h.$('#similar-grid');
-  assert.equal(grid.children.length, 1);
-  assert.equal(grid.children[0].title, '同为初音未来');
-});
-
 function wallImage(id, tags) {
   return { id, purity: 'sfw', category: 'anime', tags, dimension_x: 1920, dimension_y: 1080,
     path: 'https://w.wallhaven.cc/full/' + id, thumbs: { small: 'https://th.wallhaven.cc/' + id } };
 }
 
 for (const entry of ['sources:search', 'ai:search']) {
-  test(entry + ' character result finds a scoped Wallhaven recommendation directly', async t => {
+  test(entry + ' verifies Wallhaven character tags under the active key', async t => {
     const tag = { id: 3, name: 'Hatsune Miku', category: 'Characters', alias: 'Miku Hatsune' };
     const fromList = entry === 'ai:search';
-    const origin = fromList ? 'wallhaven-list' : 'wallhaven-detail';
     const filters = { genre: 'all', animeOnly: true };
     const api = openApp(tempDir(t), {}, null, {
       fetch: async (url, options) => {
@@ -1726,14 +1450,7 @@ for (const entry of ['sources:search', 'ai:search']) {
       },
       modules: {
         './core/fetch': require('../core/fetch'), './core/ai-search': require('../core/ai-search'),
-        './core/similar': require('../core/similar'),
-        './core/providers': isolatedProviders(async url => {
-          const { pathname, searchParams } = new URL(url);
-          const match = wallImage('match', [tag]);
-          if (pathname.endsWith('/search')) return { data: searchParams.get('q') === 'id:3' ? [match] : [] };
-          // The directed lookup needs the tag from the character search result.
-          return { data: pathname.endsWith('/match') ? match : wallImage('seed', []) };
-        })
+        './core/providers': isolatedProviders(async () => ({ data: [] }))
       }
     });
     async function search(key) {
@@ -1742,454 +1459,13 @@ for (const entry of ['sources:search', 'ai:search']) {
         await api.searchSources(tag.name, filters.genre, filters);
       assert.deepEqual(result.items.map(item => item.id), ['wallhaven:seed']);
       const [seed] = result.items;
-      assert.equal(seed.evidence.scope, accessScope('100', key));
-      assert.deepEqual(seed.evidence.tags, [{ id: 3, name: tag.name, category: tag.category, aliases: [tag.alias], origin }]);
+      assert.ok(seed.tags.includes('wallhaven:id:3'));
       assert.ok(!JSON.stringify(result).includes(key));
-      return seed;
     }
-    const first = await search('fixture-first');
-    const recommend = async (seed, ticket) => (await api.findSimilar(seed, [], filters, ticket)).map(row => row.item.id);
-    assert.deepEqual(await recommend(first, api.beginSimilar()), ['wallhaven:match']);
-    const second = await search('fixture-second');
-    const ticket = api.beginSimilar();
-    assert.equal(api.similarCurrent(ticket), true);
-    assert.deepEqual(await api.findSimilar(first, [], filters, ticket), []);
-    assert.deepEqual(await recommend(second, ticket), ['wallhaven:match']);
+    await search('fixture-first');
+    await search('fixture-second');
   });
 }
-
-test('like reserves its first detail and verifies a seventh hit promoted by catalog evidence', async t => {
-  const reads = [], pages = [];
-  let active = 0, peak = 0;
-  const character = { id: 3, name: 'Hatsune Miku', category: 'Characters' };
-  const providers = isolatedProviders(async url => {
-    const { pathname, searchParams } = new URL(url);
-    if (pathname.endsWith('/search')) {
-      const query = searchParams.get('q');
-      pages.push(query);
-      return { data: query === 'like:seed' ? Array.from({ length: 7 }, (_, i) => wallImage(String(i + 1), [])) : [] };
-    }
-    const id = pathname.split('/').pop();
-    reads.push(id);
-    peak = Math.max(peak, ++active);
-    await new Promise(setImmediate);
-    active--;
-    const tags = id === 'seed' ? [character, 'night'] : id === '7' ? [character] : [];
-    return { data: wallImage(id, tags) };
-  });
-  const api = openApp(tempDir(t), {}, null, {
-    fetch: async () => new Response(null, { status: 404 }),
-    modules: {
-      './core/fetch': require('../core/fetch'), './core/providers': providers, './core/similar': require('../core/similar')
-    }
-  });
-  const item = (id, tags) => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw',
-    evidence: { scope: accessScope(), category: 'anime', tags } });
-  const rows = await api.findSimilar(item('seed', []), [item('7', ['night'])], { animeOnly: true });
-  assert.deepEqual(pages, ['like:seed', 'id:3', 'night']);
-  assert.deepEqual(reads, ['seed', '1', '7', '2', '3', '4', '5']);
-  assert.equal(peak, 2);
-  assert.deepEqual(rows.map(row => row.item.id), ['wallhaven:7']);
-  assert.deepEqual(rows[0].recallSources, ['native', 'catalog']);
-  assert.deepEqual(rows[0].entity.sources, ['wallhaven-detail', 'wallhaven-detail']);
-  assert.deepEqual(rows[0].themes.map(theme => theme.key), ['night']);
-});
-
-for (const method of ['favorite', 'history']) {
-  test(method + ' round trip keeps only currently scoped Wallhaven evidence in similar IPC', async t => {
-    const dir = tempDir(t), data = path.join(dir, 'data');
-    const providers = isolatedProviders(async (url, opts) => {
-      const tags = opts.headers['X-API-Key'] === 'key-a' ? ['Hatsune Miku'] : [];
-      return { data: url.includes('/search?') ? [wallImage('saved', tags)] : wallImage('saved', tags) };
-    });
-    const store = new Store(data);
-    store.setWallhaven('100', 'key-a');
-    const { items: [item] } = await providers.wallhavenPage({ access: providers.wallhavenAccess('100', 'key-a') });
-    const save = row => method === 'favorite' ? store.toggleFavorite(row) : store.pushHistory(row);
-    save(item);
-    const { evidence, ...legacy } = item;
-    save({ ...legacy, id: 'wallhaven:legacy', fullUrl: legacy.fullUrl + 'old' });
-    const field = method === 'favorite' ? 'favorites' : 'history';
-    const reloaded = new Store(data).state[field];
-    assert.deepEqual(reloaded.find(i => i.id === item.id).evidence, evidence);
-    assert.equal(evidence.scope, accessScope('100', 'key-a'));
-
-    const api = openApp(dir, {}, null, { modules: {
-      './core/fetch': require('../core/fetch'), './core/similar': require('../core/similar'),
-      './core/providers': providers
-    } });
-    const ref = { id: 'local:miku', source: 'local', tags: ['Hatsune Miku'] };
-    assert.deepEqual((await api.findSimilar(ref, [], {})).map(r => r.item.id), [item.id]);
-    await api.setWallhaven('100', 'key-b');
-    assert.deepEqual(await api.findSimilar(ref, reloaded, {}), []);
-    assert.deepEqual(await api.findSimilar(item, [ref], {}), []);
-    assert.deepEqual(await api.findSimilar(legacy, [ref], {}), []);
-  });
-}
-
-for (const hide of ['close to tray', 'global shortcut']) {
-  test(hide + ' aborts detail reads and invalidates the panel across hide and show', async t => {
-    const pending = Promise.withResolvers(), next = Promise.withResolvers();
-    const signals = [];
-    const tag = { id: 3, name: 'Hatsune Miku', category: 'Characters' };
-    const providers = isolatedProviders(async (url, { signal }) => {
-      if (url.includes('/search?')) return { data: [] };
-      signals.push(signal);
-      return signals.length === 1 ? pending.promise : next.promise;
-    });
-    const events = { shortcuts: new Map() };
-    const api = openApp(tempDir(t), {}, null, { windowEvents: events, modules: {
-      './core/fetch': require('../core/fetch'), './core/providers': providers, './core/similar': require('../core/similar')
-    } });
-    const h = harness({ on: api.on, findSimilar: api.findSimilar, beginSimilar: api.beginSimilar, similarCurrent: api.similarCurrent, cancelSimilar: api.cancelSimilar });
-    const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
-    dialog.showModal = () => { dialog.open = true; };
-    dialog.close = () => { dialog.open = false; };
-    h.open('seed');
-    h.state.current = { id: 'wallhaven:seed', source: 'wallhaven', purity: 'sfw',
-      evidence: { scope: accessScope(), category: 'anime', tags: [] } };
-    h.state.animeOnly = true;
-    h.state.filtered = [{ id: 'current', title: 'Current', tags: ['Hatsune Miku'] }];
-    const first = h.run('openSimilar()');
-    const version = h.run('similarRequest');
-    const toggle = events.shortcuts.get('CommandOrControl+Alt+W');
-    if (hide === 'global shortcut') toggle();
-    else events.window.emit('close', { preventDefault() {} });
-    assert.equal(signals[0].aborted, true);
-    assert.equal(events.window.isVisible(), false);
-    assert.ok(h.run('similarRequest') > version);
-    assert.equal(dialog.open, false);
-    if (hide === 'close to tray') {
-      pending.resolve({ data: wallImage('seed', ['obsolete']) });
-      await new Promise(setImmediate);
-    }
-    toggle();
-    await first;
-    assert.equal(grid.children.length, 0);
-    const fresh = h.run('openSimilar()');
-    assert.equal(signals.length, 2); // The late detail did not fill the provider cache.
-    pending.resolve({ data: wallImage('seed', ['obsolete']) });
-    dialog.fire('close'); // The previous dialog's queued close event.
-    assert.equal(signals[1].aborted, false);
-    next.resolve({ data: wallImage('seed', [tag]) });
-    await fresh;
-    assert.equal(grid.children.length, 1);
-    assert.equal(grid.children[0].title, '同为初音未来');
-  });
-}
-
-test('a similar reply already returned by IPC cannot repaint after hiding and reopening', async t => {
-  const events = { shortcuts: new Map() };
-  const api = openApp(tempDir(t), {}, null, { windowEvents: events, modules: {
-    './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
-    './core/similar': require('../core/similar')
-  } });
-  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
-  let calls = 0;
-  const h = harness({ on: api.on, beginSimilar: api.beginSimilar, similarCurrent: api.similarCurrent, cancelSimilar: api.cancelSimilar, async findSimilar(...args) {
-    const rows = await api.findSimilar(...args);
-    if (++calls === 1) { arrived.resolve(rows); await release.promise; }
-    return rows;
-  } });
-  const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; };
-  h.open('seed');
-  h.state.current.tags = ['Hatsune Miku'];
-  h.state.animeOnly = true;
-  const item = title => ({ id: title, title, tags: ['Hatsune Miku'] });
-  h.state.filtered = [item('Old')];
-  const old = h.run('openSimilar()');
-  assert.equal((await arrived.promise)[0].item.id, 'Old');
-  await api.hide();
-  assert.equal(dialog.open, false);
-  const toggle = events.shortcuts.get('CommandOrControl+Alt+W');
-  toggle();
-  h.state.filtered = [item('New')];
-  await h.run('openSimilar()');
-  release.resolve();
-  await old;
-  assert.deepEqual(grid.children.map(button => button.children[1].textContent), ['New']);
-});
-
-for (const outcome of ['503', 'timeout', '404', 'shared deadline']) {
-  test('reference thumbnail policy honors the shared IPC deadline for ' + outcome, async t => {
-    const fetchStarted = Promise.withResolvers(), slow = Promise.withResolvers();
-    const deadlines = new Map(), urls = [];
-    t.mock.method(AbortSignal, 'timeout', ms => {
-      const timer = new AbortController();
-      deadlines.set(ms, timer);
-      return timer.signal;
-    });
-    const api = openApp(tempDir(t), {}, null, { modules: {
-      './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
-      './core/similar': require('../core/similar')
-    }, fetch: async url => {
-      urls.push(url);
-      if (url.endsWith('/candidate')) return slow.promise;
-      fetchStarted.resolve();
-      if (outcome === 'timeout' || outcome === 'shared deadline') return new Promise(() => {});
-      return new Response(null, { status: Number(outcome) });
-    } });
-    const item = id => ({ id, tags: ['Hatsune Miku'], thumbUrl: 'https://source-status.test/' + id });
-    const finding = api.findSimilar(item('seed'), [item('candidate')], {});
-    await fetchStarted.promise;
-    if (outcome === 'shared deadline') {
-      deadlines.get(8000).abort();
-      assert.deepEqual(await finding, []);
-      assert.deepEqual(urls, [item('seed').thumbUrl]);
-      return;
-    }
-    if (outcome === 'timeout') deadlines.get(2200).abort();
-    await new Promise(setImmediate);
-    assert.deepEqual(urls, (outcome === '404' ? ['seed', 'candidate'] : ['seed']).map(id => item(id).thumbUrl));
-    if (outcome === '404') slow.resolve(new Response(null, { status: 404 }));
-    const [row] = await finding;
-    assert.equal(row.item.id, 'candidate');
-    assert.equal(row.dimensions.V, 0);
-    assert.equal(deadlines.get(8000).signal.aborted, false);
-  });
-}
-
-test('changing the key during a thumbnail fetch leaves the shared origin available for the new IPC job', async t => {
-  const started = Promise.withResolvers(), late = Promise.withResolvers(), released = Promise.withResolvers();
-  const signals = [];
-  const providers = isolatedProviders(async () => ({ data: [] }));
-  const api = openApp(tempDir(t), {}, null, { modules: {
-    './core/fetch': require('../core/fetch'), './core/providers': providers, './core/similar': require('../core/similar')
-  }, fetch: async (_url, { signal }) => {
-    signals.push(signal);
-    if (signals.length === 1) { started.resolve(); return late.promise; }
-    return new Response(null, { status: 404 });
-  } });
-  const ref = { id: 'ref', tags: ['Hatsune Miku'], thumbUrl: 'https://switch-key.test/ref' };
-  const find = () => api.findSimilar(ref, [{ id: 'current', tags: ref.tags }], {});
-  await api.setWallhaven('100', 'key-a');
-  const first = find();
-  await started.promise;
-  await api.setWallhaven('100', 'key-b');
-  assert.equal(signals[0].aborted, true);
-  late.resolve(new Response(new ReadableStream({ cancel() { released.resolve(); } }),
-    { status: 429, headers: { 'retry-after': '180' } }));
-  assert.deepEqual(await first, []);
-  await released.promise;
-  assert.deepEqual((await find()).map(row => row.item.id), ['current']);
-  assert.equal(signals.length, 2);
-});
-
-test('show waits for a painted panel to clear while the hidden notification is delayed', async t => {
-  const events = { shortcuts: new Map() }, delayed = {};
-  const api = openApp(tempDir(t), {}, null, { windowEvents: events, transport: {
-    notify(channel, deliver) { delayed[channel] = deliver; }
-  }, modules: {
-    './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
-    './core/similar': require('../core/similar')
-  } });
-  const h = harness({ ...api, bootstrap: () => new Promise(() => {}) });
-  const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; };
-  h.open('seed');
-  h.state.current.tags = ['Hatsune Miku'];
-  h.state.animeOnly = true;
-  h.state.filtered = [{ id: 'old', title: 'Old', tags: ['Hatsune Miku'] }];
-  await h.run('openSimilar()');
-  assert.equal(grid.children.length, 1);
-  await api.hide();
-  let shown = 0;
-  events.onShow = () => {
-    shown++;
-    assert.equal(dialog.open, false);
-    assert.equal(grid.children.length, 0);
-    assert.equal(h.run('similarTicket'), null);
-  };
-  events.shortcuts.get('CommandOrControl+Alt+W')();
-  assert.equal(events.window.isVisible(), false);
-  delayed['similar:before-show']();
-  assert.equal(shown, 1);
-  assert.equal(events.window.isVisible(), true);
-  delayed['similar:hidden']();
-});
-
-test('delayed window:hide cannot hide the reopened window or abort its new result', async t => {
-  const events = { shortcuts: new Map() };
-  const delayed = Promise.withResolvers(), result = Promise.withResolvers();
-  let signal;
-  const api = openApp(tempDir(t), {}, null, { windowEvents: events, transport: {
-    invoke(channel, deliver) { return channel === 'window:hide' ? delayed.promise.then(deliver) : deliver(); }
-  }, modules: {
-    './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
-    './core/similar': { ...require('../core/similar'), findSimilar(opts) { signal = opts.signal; return result.promise; } }
-  } });
-  const old = api.hide();
-  const toggle = events.shortcuts.get('CommandOrControl+Alt+W');
-  toggle();
-  toggle();
-  const ticket = api.beginSimilar();
-  const fresh = api.findSimilar({ id: 'ref' }, [], {}, ticket);
-  delayed.resolve();
-  assert.equal(await old, false);
-  assert.ok(events.window.isVisible() && api.similarCurrent(ticket));
-  assert.equal(signal.aborted, false);
-  result.resolve([{ item: { id: 'fresh' } }]);
-  assert.equal((await fresh)[0].item.id, 'fresh');
-});
-
-test('late hide, find, completion and cancel stay with the originating window ticket', async t => {
-  const events = { shortcuts: new Map() }, delayed = {}, reads = [];
-  const api = openApp(tempDir(t), {}, null, { windowEvents: events, transport: {
-    notify(channel, deliver) { if (channel === 'similar:hidden') delayed.hide = deliver; else deliver(); },
-    invoke(channel, deliver) {
-      if (channel === 'similar:find' && delayed.queue) {
-        delayed.queue = false;
-        const gate = Promise.withResolvers();
-        delayed.invoke = () => gate.resolve(deliver());
-        return gate.promise;
-      }
-      return deliver();
-    },
-    send(channel, deliver) { if (channel === 'similar:cancel') delayed.cancel = deliver; else deliver(); }
-  }, modules: {
-    './core/fetch': require('../core/fetch'), './core/providers': isolatedProviders(async () => ({ data: [] })),
-    './core/similar': { ...require('../core/similar'), findSimilar(opts) {
-      const gate = Promise.withResolvers();
-      reads.push({ ...gate, ...opts });
-      return gate.promise;
-    } }
-  } });
-  const peer = events.peer();
-  const elsewhere = peer.findSimilar({ id: 'peer' }, [], {});
-  const h = harness({ ...api, bootstrap: () => new Promise(() => {}) });
-  h.open('seed');
-  const dialog = h.$('#similar-dialog'), grid = h.$('#similar-grid');
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; dialog.fire('close'); };
-  const first = h.run('openSimilar()');
-  const old = h.run('similarTicket');
-  dialog.close();
-  delayed.queue = true;
-  const queued = h.run('openSimilar()');
-  const queuedTicket = h.run('similarTicket');
-  await api.hide();
-  assert.ok(reads[1].signal.aborted);
-  assert.equal(api.beginSimilar(), null);
-  assert.deepEqual(await api.findSimilar({ id: 'hidden' }, [], {}, queuedTicket), []);
-  events.shortcuts.get('CommandOrControl+Alt+W')();
-  const fresh = h.run('openSimilar()'); // The old hide notification is still queued.
-  const next = h.run('similarTicket');
-  assert.ok(next.generation > old.generation && next.requestId > queuedTicket.requestId);
-  delayed.hide();
-  delayed.cancel();
-  delayed.invoke();
-  const result = title => [{ item: { id: title, title, medium: 'photo' }, shared: [] }];
-  reads[1].resolve(result('old'));
-  await Promise.all([first, queued]);
-  assert.ok(dialog.open);
-  assert.equal(grid.children.length, 0);
-  assert.equal(reads.length, 3);
-  assert.ok(!reads[0].signal.aborted && !reads[2].signal.aborted);
-  reads[0].resolve(result('peer'));
-  reads[2].resolve(result('new'));
-  assert.equal((await elsewhere)[0].item.title, 'peer');
-  await fresh;
-  assert.deepEqual(grid.children.map(button => button.children[1].textContent), ['new']);
-});
-
-test('unscoped saved IDs recover references and candidates only from current authorized details', async t => {
-  const dir = tempDir(t);
-  const store = new Store(path.join(dir, 'data'));
-  store.setWallhaven('100', 'current-key');
-  const legacy = id => ({ id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw',
-    title: 'obsolete-title', tags: ['Hatsune Miku'], fullUrl: 'https://old.invalid/old-key' });
-  for (const id of ['ok', 'empty', 'denied', 'wrong']) {
-    store.toggleFavorite(legacy(id));
-    store.pushHistory(legacy(id));
-  }
-  const calls = [];
-  const providers = isolatedProviders(async (url, options) => {
-    assert.equal(options.headers['X-API-Key'], 'current-key');
-    assert.ok(url.startsWith('https://wallhaven.cc/api/v1/'));
-    if (url.includes('/search?')) return { data: [] };
-    const id = url.split('/').pop();
-    calls.push(id);
-    return { data: { ...wallImage(id === 'wrong' ? 'other' : id, id === 'empty' ? [] : ['Hatsune Miku']),
-      purity: id === 'denied' ? 'nsfw' : 'sfw' } };
-  });
-  const api = openApp(dir, {}, null, { modules: { './core/fetch': require('../core/fetch'),
-    './core/providers': providers, './core/similar': require('../core/similar') } });
-  const local = { id: 'seed', tags: ['Hatsune Miku'] };
-  const [hit, ...others] = await api.findSimilar(local, [], {});
-  assert.equal(others.length, 0);
-  assert.equal(hit.item.id, 'wallhaven:ok');
-  assert.equal(hit.item.evidence.scope, accessScope('100', 'current-key'));
-  assert.equal(hit.item.fullUrl, wallImage('ok').path);
-  assert.ok(hit.item.title !== 'obsolete-title');
-  assert.deepEqual(calls.sort(), ['denied', 'empty', 'ok', 'wrong']);
-  assert.deepEqual((await api.findSimilar(legacy('ok'), [local], {})).map(r => r.item.id), ['seed']);
-  for (const id of ['empty', 'denied', 'wrong']) assert.deepEqual(await api.findSimilar(legacy(id), [local], {}), []);
-});
-
-test('untagged current index rows matching legacy IDs read fresh authorized details once', async t => {
-  const dir = tempDir(t), store = new Store(path.join(dir, 'data'));
-  store.setWallhaven('100', 'new-key');
-  for (const id of ['current', 'empty']) store.pushHistory({ id: 'wallhaven:' + id, source: 'wallhaven',
-    tags: ['Hatsune Miku', 'obsolete'] });
-  const calls = [];
-  const providers = isolatedProviders(async (url, { headers }) => {
-    if (url.includes('/search?')) return { data: [] };
-    assert.equal(headers['X-API-Key'], 'new-key');
-    const id = url.split('/').pop();
-    calls.push(id);
-    return { data: wallImage(id, id === 'empty' ? [] : ['Hatsune Miku']) };
-  });
-  const scope = accessScope('100', 'new-key');
-  providers.loadCached = () => ({ items: ['current', 'empty'].map(id => ({
-    id: 'wallhaven:' + id, source: 'wallhaven', purity: 'sfw', evidence: { scope, tags: [] }
-  })), sources: [] });
-  const api = openApp(dir, {}, null, { modules: { './core/fetch': require('../core/fetch'),
-    './core/providers': providers, './core/similar': require('../core/similar') } });
-  const index = await api.setWallhaven('100', 'new-key');
-  assert.equal(index.items.length, 2);
-  const rows = await api.findSimilar({ id: 'ref', tags: ['Hatsune Miku'] }, [], {});
-  assert.deepEqual(calls.sort(), ['current', 'empty']);
-  assert.deepEqual(rows.map(row => row.item.id), ['wallhaven:current']);
-  assert.equal(rows[0].item.evidence.scope, scope);
-  assert.equal(rows[0].entity.sources[1], 'wallhaven-detail');
-  assert.ok(!rows[0].item.tags.includes('obsolete'));
-});
-
-test('legacy recovery shares six candidate reads and stops pending recovery on key revocation', async t => {
-  const dir = tempDir(t), store = new Store(path.join(dir, 'data'));
-  store.setWallhaven('100', 'first-key');
-  for (let i = 0; i < 12; i++) store.pushHistory({ id: 'wallhaven:saved' + i, source: 'wallhaven', tags: ['old'] });
-  const calls = [], pending = Promise.withResolvers(), started = Promise.withResolvers();
-  let hold = false;
-  const providers = isolatedProviders(async (url, { headers, signal }) => {
-    if (url.includes('/search?')) return { data: [wallImage('directed', ['Hatsune Miku'])] };
-    const id = url.split('/').pop();
-    calls.push({ id, key: headers['X-API-Key'], signal });
-    if (hold) { started.resolve(); await pending.promise; }
-    return { data: wallImage(id, ['Hatsune Miku']) };
-  });
-  const api = openApp(dir, {}, null, { modules: { './core/fetch': require('../core/fetch'),
-    './core/providers': providers, './core/similar': require('../core/similar') } });
-  const run = () => api.findSimilar({ id: 'seed', tags: ['Hatsune Miku'] }, [], {});
-  assert.equal((await run()).length, 6);
-  assert.equal(new Set(calls.map(c => c.id)).size, 6);
-  assert.equal(calls.length, 6);
-  await api.setWallhaven('100', 'next-key');
-  hold = true;
-  const old = run();
-  await started.promise;
-  await api.setWallhaven('100', 'last-key');
-  const blocked = calls.slice(6);
-  assert.equal(blocked.length, 2);
-  assert.ok(blocked.every(c => c.key === 'next-key' && c.signal.aborted));
-  pending.resolve();
-  assert.deepEqual(await old, []);
-  await new Promise(setImmediate);
-  assert.equal(calls.length, 8);
-});
 
 test('renderer mode switches abort both character IPC directions before late 429 responses', async t => {
   const calls = [];

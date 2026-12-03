@@ -57,7 +57,6 @@ test('damaged bootstrap keeps the gallery and original export usable while deskt
   assert.equal(h.calls.length, 0);
   await h.open('local')[1].onload();
   assert.equal(h.$('#apply-bar').disabled, true);
-  assert.equal(h.$('#btn-export-framed').disabled, false);
   assert.equal(h.$('#btn-undo-wallpaper').hidden, true);
   h.click('apply-bar');
   h.click('btn-undo-wallpaper');

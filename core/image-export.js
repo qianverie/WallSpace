@@ -33,10 +33,10 @@ async function checkDestination(source, target) {
       sameName(await fs.realpath(source), await fs.realpath(target))) throw same();
 }
 
-async function exportImage({ item, source, choose, compose }) {
-  const extension = compose ? '.png' : await originalExtension(source);
+async function exportImage({ item, source, choose }) {
+  const extension = await originalExtension(source);
   const name = String(item.title || 'wallpaper').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
-  const target = await choose(name + (compose ? '-framed' : '') + extension, extension.slice(1));
+  const target = await choose(name + extension, extension.slice(1));
   if (!target) return { ok: false, canceled: true };
   await checkDestination(source, target);
   const normalize = ext => ext.toLowerCase().replace(/^\.jpeg$/, '.jpg');
@@ -45,12 +45,7 @@ async function exportImage({ item, source, choose, compose }) {
   }
   const temp = path.join(path.dirname(target), '.' + randomUUID() + '.tmp');
   try {
-    if (compose) {
-      const result = await compose(temp);
-      if (!result.ok) return result;
-    } else {
-      await fs.copyFile(source, temp, fs.constants.COPYFILE_EXCL);
-    }
+    await fs.copyFile(source, temp, fs.constants.COPYFILE_EXCL);
     const { size } = await fs.stat(temp);
     await checkDestination(source, target);
     await fs.rename(temp, target);

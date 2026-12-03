@@ -17,7 +17,7 @@ const ratioOf = (w, h) => {
 /* ---------------- i18n ---------------- */
 const I18N = {
   zh: {
-    previewDisplay: '预览屏', nextDisplay: '切换预览屏', disconnected: '目标已断开，请重新选择',
+    disconnected: '目标已断开，请重新选择',
     confirmDisplays: '正在确认显示器', measuringSource: '正在读取原图尺寸', measureFailed: '无法读取原图尺寸',
     continueRecovery: '继续恢复', finishRecovery: '保留当前桌面并结束恢复', archiveDamaged: '归档损坏日志并解锁',
     pendingDesktop: '桌面恢复未完成，已暂停应用', damagedDesktop: '桌面恢复日志损坏，已暂停应用',
@@ -26,11 +26,11 @@ const I18N = {
     finishedRecovery: '已保留当前桌面并结束恢复', rollbackComplete: '已恢复原桌面', rollbackPartial: '尚未确认完整恢复',
     screenRestored: '已恢复原壁纸', screenOriginal: '已是原壁纸，无需恢复', screenExternal: '已保留外部修改', screenUnverified: '恢复结果未确认',
     lockSaveFailed: '锁屏设置保存失败', undoSaveFailed: '桌面撤销记录保存失败',
-    exportFramed: '导出当前构图', historyWriteFailed: '壁纸已应用，历史记录保存失败',
+    historyWriteFailed: '壁纸已应用，历史记录保存失败',
     searchLoading: '正在搜索…', searchEmpty: '没有匹配结果', allFailed: '全部图源均失败',
     plannerFallback: 'AI 规划失败，已使用关键词搜索', pauseAuto: '暂停自动加载', resumeAuto: '继续自动加载',
     previewLoading: '正在载入预览…', searchTimeout: '搜索超时', searchCooldown: '图源限流',
-    shortEdge: '短边 px', similar: '找相似壁纸', similarVisual: '配色与明暗布局相近', similarTags: '共同标签', similarLoading: '正在查找相似壁纸…', similarEmpty: '暂无强相关推荐', similarCharacter: '同为{0}', similarArtist: '同一作者 · {0}', similarSeries: '同一作品系列 · {0}', similarTopic: '同为{0}',
+    shortEdge: '短边 px',
     scopeAll: '全部', scopeSaved: '收藏', scopeHistory: '历史',
     animeOnHint: '已开启 · 显示动漫、二次元与插画', animeOffHint: '已关闭 · 真实摄影 / 实拍，排除动漫与 CG 插画', genreAll: '全部题材', genreAnime: '动漫 / 二次元', genreLandscape: '风景', genrePeople: '人物', genreAnimals: '动物',
     genreArchitecture: '城市建筑', genreSpace: '太空', genreAbstract: '抽象极简', genreLabel: '题材',
@@ -41,7 +41,7 @@ const I18N = {
     sortLabel: '排序', sortDefault: '推荐', sortPopular: '热门', sortNewest: '最新',
     popularityFavorites: '收藏', popularityViews: '浏览',
     engineBad: '壁纸引擎不可用', display: '显示器', images: '张图片',
-    close: '关闭', save: '收藏', savedOn: '已收藏 ◆', saveImageAs: '导出原图', sourceLink: '来源 ↗',
+    close: '关闭', save: '收藏', savedOn: '已收藏 ◆', saveImageAs: '导出原图',
     renameFavorite: '重命名', favoriteNameHint: '留空可恢复原名', cancelRename: '取消', confirmRename: '保存名称',
     favoriteNameSaved: '收藏名称已保存', favoriteNameInvalid: '名称最多 60 字，须包含文字或数字',
     favoriteNameMissing: '这张壁纸已取消收藏',
@@ -73,7 +73,7 @@ const I18N = {
     saveDesktopProfile: '保存显示器方案', restoreDesktopProfile: '恢复显示器方案',
     desktopProfileSaved: '已保存当前屏幕方案', desktopProfileRestored: '已恢复屏幕方案',
     allDisplaysToast: '全部显示器',
-    noSourceLink: '没有来源链接', nothingChanged: '没有改动', credentialsSaved: '凭据已保存在本机',
+    nothingChanged: '没有改动', credentialsSaved: '凭据已保存在本机',
     localFolderAdded: '本地文件夹已添加', cacheCleared: '缓存已清理', cacheClearFailed: '缓存清理失败',
     autoStartOn: '开机自启已开', autoStartOff: '开机自启已关', localFolderNone: '没有本地文件夹',
     ratingTitle: 'Wallhaven 内容分级', ratingSfw: '全年龄', ratingSketchy: '敏感', ratingNsfw: '成人',
@@ -112,7 +112,7 @@ const I18N = {
     aiTestOk: '连接成功', aiTestFailed: '连接失败', aiFallbackTag: '免 Key 全网聚合', aiModeOn: '已开启 AI 全网搜图', aiModeOff: '已切回常规搜索'
   },
   en: {
-    previewDisplay: 'Preview display', nextDisplay: 'Switch preview display', disconnected: 'Target disconnected. Select a target.',
+    disconnected: 'Target disconnected. Select a target.',
     confirmDisplays: 'Confirming displays', measuringSource: 'Reading original image dimensions', measureFailed: 'Could not read original image dimensions',
     continueRecovery: 'Continue recovery', finishRecovery: 'Keep current desktop and end recovery', archiveDamaged: 'Archive damaged log and unlock',
     pendingDesktop: 'Desktop recovery pending. Wallpaper changes paused.', damagedDesktop: 'Desktop recovery log damaged. Wallpaper changes paused.',
@@ -121,11 +121,11 @@ const I18N = {
     finishedRecovery: 'Current desktop kept. Recovery ended.', rollbackComplete: 'Original desktop restored', rollbackPartial: 'Full desktop restoration unconfirmed',
     screenRestored: 'Original wallpaper restored', screenOriginal: 'Already on original wallpaper', screenExternal: 'External change preserved', screenUnverified: 'Recovery unverified',
     lockSaveFailed: 'Lock screen settings could not be saved.', undoSaveFailed: 'Desktop undo record could not be saved.',
-    exportFramed: 'Export current frame', historyWriteFailed: 'Wallpaper applied. History could not be saved.',
+    historyWriteFailed: 'Wallpaper applied. History could not be saved.',
     searchLoading: 'Searching…', searchEmpty: 'No matching results', allFailed: 'All sources failed',
     plannerFallback: 'AI planning failed. Using keyword search.', pauseAuto: 'Pause auto-load', resumeAuto: 'Resume auto-load',
     previewLoading: 'Loading preview…', searchTimeout: 'Search timed out', searchCooldown: 'Source rate limit',
-    shortEdge: 'Short edge · px', similar: 'Find similar wallpapers', similarVisual: 'Similar palette and light pattern', similarTags: 'Shared tags', similarLoading: 'Finding similar wallpapers…', similarEmpty: 'No strong matches found', similarCharacter: 'Same character · {0}', similarArtist: 'Same creator · {0}', similarSeries: 'Same series · {0}', similarTopic: 'Shared subject · {0}',
+    shortEdge: 'Short edge · px',
     scopeAll: 'ALL', scopeSaved: 'SAVED', scopeHistory: 'HISTORY',
     animeOnHint: 'On · Anime, manga and illustration', animeOffHint: 'Off · Real photography, excluding anime, illustrations and CGI', genreAll: 'ALL THEMES', genreAnime: 'ANIME', genreLandscape: 'LANDSCAPE', genrePeople: 'PEOPLE', genreAnimals: 'ANIMALS',
     genreArchitecture: 'ARCHITECTURE', genreSpace: 'SPACE', genreAbstract: 'ABSTRACT', genreLabel: 'Themes',
@@ -136,7 +136,7 @@ const I18N = {
     sortLabel: 'SORT', sortDefault: 'RECOMMENDED', sortPopular: 'POPULAR', sortNewest: 'NEWEST',
     popularityFavorites: 'SAVES', popularityViews: 'VIEWS',
     engineBad: 'WALLPAPER ENGINE UNAVAILABLE', display: 'DISPLAY', images: 'IMAGES',
-    close: 'CLOSE', save: 'SAVE', savedOn: 'SAVED ◆', saveImageAs: 'SAVE IMAGE AS', sourceLink: 'SOURCE ↗',
+    close: 'CLOSE', save: 'SAVE', savedOn: 'SAVED ◆', saveImageAs: 'SAVE IMAGE AS',
     renameFavorite: 'RENAME', favoriteNameHint: 'Leave blank to restore the original title.', cancelRename: 'Cancel', confirmRename: 'Save name',
     favoriteNameSaved: 'FAVORITE NAME SAVED', favoriteNameInvalid: 'Use up to 60 characters with at least one letter or number.',
     favoriteNameMissing: 'This wallpaper is no longer a favorite.',
@@ -168,7 +168,7 @@ const I18N = {
     saveDesktopProfile: 'SAVE DISPLAY PROFILE', restoreDesktopProfile: 'RESTORE DISPLAY PROFILE',
     desktopProfileSaved: 'DISPLAY PROFILE SAVED', desktopProfileRestored: 'DISPLAY PROFILE RESTORED',
     allDisplaysToast: 'ALL DISPLAYS',
-    noSourceLink: 'NO SOURCE LINK', nothingChanged: 'NOTHING CHANGED', credentialsSaved: 'CREDENTIALS SAVED LOCALLY',
+    nothingChanged: 'NOTHING CHANGED', credentialsSaved: 'CREDENTIALS SAVED LOCALLY',
     localFolderAdded: 'LOCAL FOLDER ADDED', cacheCleared: 'CACHE CLEARED', cacheClearFailed: 'CACHE CLEAR FAILED',
     autoStartOn: 'AUTO START ON', autoStartOff: 'AUTO START OFF', localFolderNone: 'NO LOCAL FOLDER',
     ratingTitle: 'Wallhaven content ratings', ratingSfw: 'SFW', ratingSketchy: 'Sketchy', ratingNsfw: 'NSFW',
@@ -207,7 +207,7 @@ const I18N = {
     aiTestOk: 'CONNECTED', aiTestFailed: 'CONNECTION FAILED', aiFallbackTag: 'WEB AGGREGATION', aiModeOn: 'AI WEB SEARCH ON', aiModeOff: 'STANDARD SEARCH'
   },
   ja: {
-    previewDisplay: 'プレビュー画面', nextDisplay: 'プレビュー画面を切り替え', disconnected: '対象画面が切断されました。再選択してください',
+    disconnected: '対象画面が切断されました。再選択してください',
     confirmDisplays: 'ディスプレイを確認しています', measuringSource: '元画像のサイズを確認しています', measureFailed: '元画像のサイズを取得できません',
     continueRecovery: '復元を続ける', finishRecovery: '現在のデスクトップを保持して復元を終了', archiveDamaged: '破損したログを保管してロックを解除',
     pendingDesktop: 'デスクトップの復元が未完了のため、適用を停止中', damagedDesktop: '復元ログが破損したため、適用を停止中',
@@ -216,11 +216,11 @@ const I18N = {
     finishedRecovery: '現在のデスクトップを保持して復元を終了しました', rollbackComplete: '元のデスクトップに復元しました', rollbackPartial: '完全な復元は未確認',
     screenRestored: '元の壁紙に復元済み', screenOriginal: '元の壁紙のため復元不要', screenExternal: '外部の変更を保持', screenUnverified: '復元結果未確認',
     lockSaveFailed: 'ロック画面設定を保存できませんでした', undoSaveFailed: 'デスクトップの取り消し記録を保存できませんでした',
-    exportFramed: '現在の構図を書き出す', historyWriteFailed: '壁紙を適用しましたが、履歴を保存できませんでした',
+    historyWriteFailed: '壁紙を適用しましたが、履歴を保存できませんでした',
     searchLoading: '検索中…', searchEmpty: '一致する結果はありません', allFailed: 'すべての画像ソースで検索に失敗しました',
     plannerFallback: 'AI の計画に失敗したためキーワードで検索しました', pauseAuto: '自動読み込みを一時停止', resumeAuto: '自動読み込みを再開',
     previewLoading: 'プレビューを読み込み中…', searchTimeout: '検索タイムアウト', searchCooldown: '画像ソースのレート制限',
-    shortEdge: '短辺 px', similar: '似た壁紙を探す', similarVisual: '配色・明暗の配置が近い', similarTags: '共通タグ', similarLoading: '似た壁紙を検索中…', similarEmpty: '関連性の高い壁紙が見つかりません', similarCharacter: '同じキャラクター · {0}', similarArtist: '同じ作者 · {0}', similarSeries: '同じシリーズ · {0}', similarTopic: '共通の題材 · {0}',
+    shortEdge: '短辺 px',
     scopeAll: 'すべて', scopeSaved: 'お気に入り', scopeHistory: '履歴',
     animeOnHint: 'オン · アニメ・二次元・イラスト', animeOffHint: 'オフ · 写真・実写（アニメ・イラスト・CG を除く）', genreAll: 'すべてのテーマ', genreAnime: 'アニメ', genreLandscape: '風景', genrePeople: '人物', genreAnimals: '動物',
     genreArchitecture: '街・建築', genreSpace: '宇宙', genreAbstract: '抽象・ミニマル', genreLabel: 'テーマ',
@@ -231,7 +231,7 @@ const I18N = {
     sortLabel: '並び順', sortDefault: 'おすすめ', sortPopular: '人気', sortNewest: '新着',
     popularityFavorites: '保存', popularityViews: '閲覧',
     engineBad: '壁紙エンジン利用不可', display: 'ディスプレイ', images: '枚の画像',
-    close: '閉じる', save: '保存', savedOn: '保存済み ◆', saveImageAs: '画像を保存', sourceLink: '出典 ↗',
+    close: '閉じる', save: '保存', savedOn: '保存済み ◆', saveImageAs: '画像を保存',
     renameFavorite: '名前を変更', favoriteNameHint: '空欄にすると元の名前に戻ります。', cancelRename: 'キャンセル', confirmRename: '名前を保存',
     favoriteNameSaved: '名前を保存しました', favoriteNameInvalid: '文字または数字を含む60文字以内の名前を入力してください。',
     favoriteNameMissing: 'この壁紙はお気に入りから削除されています。',
@@ -263,7 +263,7 @@ const I18N = {
     saveDesktopProfile: '画面設定を保存', restoreDesktopProfile: '画面設定を復元',
     desktopProfileSaved: '画面設定を保存しました', desktopProfileRestored: '画面設定を復元しました',
     allDisplaysToast: 'すべてのディスプレイ',
-    noSourceLink: '出典リンクなし', nothingChanged: '変更なし', credentialsSaved: '認証情報を保存しました',
+    nothingChanged: '変更なし', credentialsSaved: '認証情報を保存しました',
     localFolderAdded: 'ローカルフォルダを追加', cacheCleared: 'キャッシュを削除', cacheClearFailed: '削除失敗',
     autoStartOn: '自動起動 オン', autoStartOff: '自動起動 オフ', localFolderNone: 'ローカルフォルダなし',
     ratingTitle: 'Wallhaven コンテンツ区分', ratingSfw: '全年齢', ratingSketchy: 'センシティブ', ratingNsfw: '成人向け',
@@ -389,7 +389,7 @@ let recoveryError = '';
 let desktopRecovery = { kind: 'none' };
 let refreshMotionRecovery = () => {};
 let apiEventsBound = false;
-let previewDisplayId = null, targetDisconnected = false;
+let targetDisconnected = false;
 let removalRevision = 0, selectedRevision = 0;
 let cancelPreviewGesture = () => {};
 let pointerRect = null;
@@ -1533,7 +1533,7 @@ function previewMonitor() {
   const monitors = previewMonitors();
   const primary = monitors.find(m => m.x === 0 && m.y === 0) || monitors[0];
   if (S.lockScreen) return primary;
-  const id = applyMonitorId() ?? previewDisplayId;
+  const id = applyMonitorId();
   return monitors.find(m => m.id === id) || primary;
 }
 
@@ -1545,7 +1545,6 @@ function previewReady() {
 
 function paintApplyControls() {
   $('#apply-bar').disabled = S.busy || S.pendingRecovery || !previewReady();
-  $('#btn-export-framed').disabled = !previewReady() || !previewMonitor();
 }
 
 let importedFrames = new Map();
@@ -1906,79 +1905,19 @@ function detailMetadata(item) {
   return [(item.tags || []).slice(0, 8).join(' · '), sizeLabel(item), ...counts].filter(Boolean).join('  /  ');
 }
 
-let previewSequence = null;
-let similarRequest = 0;
-let similarTicket = null;
 let wallhavenAccessRevision = 0;
-
-function openSimilar() {
-  const dialog = $('#similar-dialog');
-  if (!S.current || dialog.open && api.similarCurrent(similarTicket)) return;
-  if (!dialog.open) dialog.showModal();
-  return refreshSimilar();
-}
-
-async function refreshSimilar(extra = previewSequence || S.filtered) {
-  const reference = S.current;
-  const dialog = $('#similar-dialog');
-  const grid = $('#similar-grid');
-  const status = $('#similar-status');
-  const request = ++similarRequest;
-  const ticket = similarTicket = api.beginSimilar();
-  grid.replaceChildren();
-  if (!ticket) { dialog.close(); return; }
-  const current = () => request === similarRequest && dialog.open && api.similarCurrent(ticket);
-  status.textContent = t('similarLoading');
-  try {
-    const found = await api.findSimilar(reference, extra, onlineFilters(), ticket);
-    if (!current()) return;
-    status.textContent = found.length ? '' : t('similarEmpty');
-    const sequence = found.map(row => row.item);
-    for (const {item, shared = [], entity, themes = []} of found) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      const img = new Image();
-      img.alt = ''; img.loading = 'lazy'; img.src = thumbOf(item);
-      const title = document.createElement('span');
-      title.textContent = customName(item) || item.title;
-      const reason = document.createElement('small');
-      const label = evidence => evidence.labels?.[lang] || evidence.name;
-      const reasonKey = { character: 'similarCharacter', artist: 'similarArtist', series: 'similarSeries' };
-      const topics = themes.length === 1 ? t('similarTopic').replace('{0}', () => label(themes[0])) :
-        themes.map(label).join(lang === 'en' ? ' + ' : '＋');
-      reason.textContent = [entity && t(reasonKey[entity.kind]).replace('{0}', () => label(entity)), topics]
-        .filter(Boolean).join(' · ') || shared.join(' / ');
-      button.title = reason.textContent;
-      button.append(img, title, reason);
-      button.addEventListener('click', () => {
-        if (!current()) return;
-        dialog.close();
-        openDetail(item, cardsById.get(item.id), 0, sequence);
-      });
-      grid.appendChild(button);
-    }
-  } catch {
-    if (current()) status.textContent = t('searchUnavailable');
-  }
-}
 
 function receiveWallhavenAccess(access) {
   if (!access || !(access.revision > wallhavenAccessRevision)) return;
   wallhavenAccessRevision = access.revision;
   S.settings.wallhavenPurity = access.mask;
   S.credentials = access.credentials;
-  similarRequest++;
-  previewSequence = null;
-  $('#similar-grid').replaceChildren();
   if (S.current?.source === 'wallhaven' && !wallhavenRatingAllowed(S.current)) {
     closeDetail();
-  } else if (S.current && $('#similar-dialog').open) {
-    refreshSimilar(S.filtered.filter(item => item.source !== 'wallhaven'));
   }
 }
 
-function openDetail(item, card, direction = 0, sequence = null) {
-  previewSequence = sequence;
+function openDetail(item, card, direction = 0) {
   if (!$('#detail').classList.contains('is-open')) detailReturnFocus = document.activeElement;
   clearTimeout(detailCloseTimer);
   cancelPreviewGesture();
@@ -1996,7 +1935,7 @@ function openDetail(item, card, direction = 0, sequence = null) {
   const d = $('#detail');
   $('#detail-source').textContent = `${item.sourceLabel || SOURCE_NAMES[item.source] || ''} / ${item.license || ''}`;
   $('#detail-author').textContent = item.author || 'UNKNOWN';
-  const list = sequence || S.filtered;
+  const list = S.filtered;
   const idx = list.findIndex(x => x.id === item.id) + 1;
   $('#detail-index').textContent = `${pad(idx)} / ${pad(list.length)}`;
   paintDetailFavorite();
@@ -2074,8 +2013,6 @@ function closeDetail() {
     render(0, true);
   }
   S.previewImage = null;
-  previewSequence = null;
-  if ($('#similar-dialog').open) $('#similar-dialog').close();
   paintApplyControls();
   toast(t('closed'));
   d.classList.add('is-closing');
@@ -2100,15 +2037,6 @@ function finishDetailClose() {
 function paintSide() {
   const monitors = previewMonitors();
   const selected = monitors.find(m => m.id === applyMonitorId());
-  const preview = previewMonitor();
-  const label = $('#preview-monitor');
-  label.hidden = !preview;
-  label.disabled = monitors.length < 2 || S.lockScreen || Boolean(selected) || targetDisconnected;
-  if (preview) {
-    const ratio = formatAspectLabel(preview.width, preview.height);
-    label.textContent = `${t('previewDisplay')} ${pad(preview.index + 1, 2)} · ${preview.width}×${preview.height} · ${ratio}${label.disabled ? '' : ' ›'}`;
-    label.title = label.disabled ? label.textContent : t('nextDisplay');
-  }
   let target;
   if (displayState === 'failed') target = [t(targetDisconnected ? 'disconnected' : 'displayFailed'), S.status?.error].filter(Boolean).join(' · ');
   else if (targetDisconnected) target = t('disconnected');
@@ -2131,13 +2059,13 @@ function paintSide() {
 }
 
 function stepDetail(dir) {
-  const list = previewSequence || S.filtered;
+  const list = S.filtered;
   if (!S.current || list.length < 2 || $('#detail').classList.contains('is-closing')) return;
   const i = list.findIndex(x => x.id === S.current.id);
   const n = i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length;
   const next = list[n];
   const card = document.querySelector(`.card[data-id="${CSS.escape(next.id)}"]`);
-  openDetail(next, card, dir, previewSequence);
+  openDetail(next, card, dir);
   toast(`${dir > 0 ? t('nextItem') : t('prevItem')} · ${pad(n + 1)} / ${pad(list.length)}`);
 }
 
@@ -2254,16 +2182,6 @@ function bindPreviewControls() {
       paintPreview();
     }
   });
-  $('#preview-monitor').addEventListener('click', () => {
-    if ($('#preview-monitor').disabled) return;
-    const monitors = previewMonitors();
-    const index = monitors.findIndex(m => m.id === previewMonitor()?.id);
-    previewDisplayId = monitors[(index + 1) % monitors.length].id;
-    cancelPreviewGesture();
-    flushFraming();
-    paintPreview();
-    paintSide();
-  });
   $('#btn-save-framing').addEventListener('click', () => saveFraming());
   $('#btn-reset-framing').addEventListener('click', () => saveFraming(true));
 }
@@ -2280,21 +2198,6 @@ function framedPayload() {
   const { width, height } = previewLayout;
   return { item: S.current, style: previewStyle(), monitorId: applyMonitorId(), lockScreen: S.lockScreen,
     topology, removalRevision: selectedRevision, framing: { ...S.framing }, viewport: { width, height } };
-}
-
-async function exportFramedWallpaper() {
-  if (!previewReady() || !previewMonitor()) return;
-  const preview = S.previewImage;
-  const displays = S.status;
-  const payload = { ...framedPayload(), previewDisplayId: previewMonitor().id };
-  let result;
-  try { result = await api.exportFramedWallpaper(payload); }
-  catch (error) { result = { error: error.message }; }
-  if (S.previewImage !== preview) return;
-  if (result.code === 'DESKTOP_UNAVAILABLE' && S.status === displays) {
-    receiveDisplays({ ok: false, error: result.error, removalRevision });
-  }
-  toast(result.ok ? t('imageSaved') : result.canceled ? t('cancelled') : [t('saveFailed'), result.error].filter(Boolean).join(' / '));
 }
 
 async function applyCurrent() {
@@ -3008,15 +2911,6 @@ function paintSort() {
 }
 
 function bind() {
-  $('#btn-similar').addEventListener('click', openSimilar);
-  $('#similar-close').addEventListener('click', () => $('#similar-dialog').close());
-  $('#similar-dialog').addEventListener('close', () => {
-    if ($('#similar-dialog').open) return;
-    similarRequest++;
-    api.cancelSimilar(similarTicket);
-    similarTicket = null;
-    $('#similar-grid').replaceChildren();
-  });
   $('#sort-control').addEventListener('click', event => {
     const sort = event.target.closest('[data-sort]')?.dataset.sort;
     if (!SORTS.includes(sort) || sort === S.sort) return;
@@ -3125,11 +3019,6 @@ function bind() {
     if ($('#favorite-name-save').disabled) event.preventDefault();
   });
   $('#btn-save').addEventListener('click', saveImageAs);
-  $('#btn-export-framed').addEventListener('click', exportFramedWallpaper);
-  $('#btn-source').addEventListener('click', () => {
-    if (S.current && S.current.pageUrl) api.openExternal(S.current.pageUrl);
-    else toast(t('noSourceLink'));
-  });
   $('#btn-monitor').addEventListener('click', () => {
     if (S.busy || displayState !== 'ready') return;
     selectedRevision = removalRevision;
@@ -3275,11 +3164,11 @@ function bind() {
     w.addEventListener('click', () => requestWindowMode(w.dataset.mode)));
 
   document.addEventListener('keydown', e => {
-    if (e.repeat && e.key === 'Enter' && ($('#similar-dialog').open || $('#recovery-dialog').open)) {
+    if (e.repeat && e.key === 'Enter' && $('#recovery-dialog').open) {
       e.preventDefault();
       return;
     }
-    if ($('#similar-dialog').open || $('#motion-library').classList.contains('is-open') || $('#favorite-name-dialog').open || $('#recovery-dialog').open ||
+    if ($('#motion-library').classList.contains('is-open') || $('#favorite-name-dialog').open || $('#recovery-dialog').open ||
         composingSearch || e.isComposing || e.keyCode === 229) return;
     const detailOpen = $('#detail').classList.contains('is-open');
     const settingsOpen = $('#settings').classList.contains('is-open');
@@ -3366,14 +3255,6 @@ function bindApiEvents() {
     if (applyingPreview && applyingPreview === S.previewImage && key) $('#receipt').textContent = t(key);
   });
   api.on('wallhaven:updated', updateWallhavenIndex);
-  api.on('similar:hidden', revoked => {
-    if (!similarTicket || similarTicket.generation > revoked.generation) return;
-    similarTicket = null;
-    similarRequest++;
-    $('#similar-grid').replaceChildren();
-    const dialog = $('#similar-dialog');
-    if (dialog.open) dialog.close();
-  });
   api.on('wallhaven:access-changed', receiveWallhavenAccess);
   api.on('bootstrap:ready', d => {
     updateRecovery(d);

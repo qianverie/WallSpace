@@ -1,7 +1,7 @@
 'use strict';
 const {
   app, BrowserWindow, ipcMain, Tray, Menu, globalShortcut, nativeImage,
-  protocol, screen, shell, dialog, session
+  protocol, screen, dialog, session
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -16,7 +16,7 @@ const { createBackup } = require('./core/backup');
 const { exportImage } = require('./core/image-export');
 const { createMotion } = require('./core/motion');
 const aiSearch = require('./core/ai-search');
-const { normalizeGenre, characterQuery, matchesGenre, matchesAnimeStyle } = require('./renderer/search');
+const { normalizeGenre, characterQuery } = require('./renderer/search');
 const { download, searchStatus, within } = require('./core/fetch');
 
 const ROOT = __dirname;
@@ -67,6 +67,7 @@ let displayRead = null;
 let displayRevision = 0;
 let removalRevision = 0;
 let modeController = null;
+const windowVisibility = new WeakMap();
 let windowMode = store.state.settings.windowMode === 'window' ? 'window' : 'immersive';
 // Self-check override: WS_MODE=window proves the regular window renders.
 if (process.env.WS_MODE === 'window' || process.env.WS_MODE === 'immersive') {
@@ -157,13 +158,14 @@ function createWindow() {
     }
   };
   const window = new BrowserWindow(opts);
-  const state = similarState(window.webContents);
+  const state = { hidden: false, generation: 0, showTarget: null };
+  windowVisibility.set(window, state);
   win = window;
   const controller = new WindowMode(window, screen, {
     initialMode: windowMode, saved,
     remember: windowBounds => saveWindowSettings({ windowBounds }),
     getAspect: () => primaryDisplayMetrics().aspect,
-    canRestoreNormal: (atTarget = true) => win === window && !app.isQuitting && !state.pendingClear &&
+    canRestoreNormal: (atTarget = true) => win === window && !app.isQuitting &&
       (!state.hidden || (state.showTarget === 'window' && atTarget)),
     onMode(mode) {
       windowMode = mode;
@@ -172,10 +174,9 @@ function createWindow() {
     onSettled(ok, mode) {
       if (win !== window || window.isDestroyed() || app.isQuitting) return;
       if (mode && !window.webContents.isDestroyed()) window.webContents.send('window:resized', { mode });
-      // A queued mode request owns the next reveal, independently of this result.
-      if (!state.showTarget || state.pendingMode) return;
+      if (!state.showTarget) return;
       if (!ok || state.showTarget !== controller.toggleBase) state.showTarget = null;
-      else if (!state.pendingClear) presentWindow(window, state);
+      else presentWindow(window, state);
     }
   });
   modeController = controller;
@@ -192,14 +193,13 @@ function createWindow() {
     controller.start();
   });
   window.on('hide', () => {
-    if (!window.isVisible()) revokeSimilarWindow(window);
+    if (!window.isVisible()) markWindowHidden(window);
   });
   window.on('close', e => {
     controller.saveNormal();
     if (!app.isQuitting) { e.preventDefault(); hideWindow(window); }
   });
   window.once('closed', () => {
-    finishDeferredMode(state);
     if (win === window) { win = null; modeController = null; }
   });
   window.on('moved', () => controller.saveNormal());
@@ -216,60 +216,30 @@ function setWindowMode(mode) {
   if (app.isQuitting) return { ok: false, mode: windowMode };
   if (!win || win.isDestroyed()) createWindow();
   const next = mode === 'window' ? 'window' : 'immersive';
-  const state = similarState(win.webContents);
-  const changed = next !== (state.pendingMode?.target ?? modeController.toggleBase);
-  // Restoring normal placement can reveal the window through maximize().
-  // Hold the native transition itself until this renderer acknowledges cleanup.
-  let pending;
-  if (state.pendingClear) {
-    state.pendingMode ??= Promise.withResolvers();
-    pending = state.pendingMode;
-    pending.target = next;
-  }
-  if (changed) {
+  const state = windowVisibility.get(win);
+  if (next !== modeController.toggleBase) {
     dragOrigin = null;
     if (modeController.ready && (win.isMinimized() || !win.isVisible())) {
       state.showTarget = next;
-      if (pending) win.webContents.send('similar:before-show', state.pendingClear);
     }
   }
-  return pending ? pending.promise : modeController.request(next);
+  return modeController.request(next);
 }
 
 function toggleWindowMode() {
-  const current = win && !win.isDestroyed()
-    ? similarState(win.webContents).pendingMode?.target ?? modeController.toggleBase : windowMode;
+  const current = modeController?.toggleBase ?? windowMode;
   return setWindowMode(current === 'window' ? 'immersive' : 'window');
 }
 
-function finishDeferredMode(state, controller) {
-  const pending = state.pendingMode;
-  if (!pending) return;
-  state.pendingMode = null;
-  pending.resolve(controller ? controller.request(pending.target) : { ok: false, mode: windowMode });
-}
-
-function revokeSimilarWindow(window) {
-  const sender = window.webContents;
-  const state = similarState(sender);
-  if (state.hidden) return;
+function markWindowHidden(window) {
+  const state = windowVisibility.get(window);
   state.showTarget = null;
+  if (!state.hidden) state.generation++;
   state.hidden = true;
-  const revoked = state.ticket;
-  state.generation++;
-  state.ticket = null;
-  similarJobs.get(sender.id)?.abort();
-  if (revoked) {
-    state.pendingClear = revoked;
-    sender.send('similar:hidden', revoked);
-  }
 }
 
 function hideWindow(window) {
-  const state = similarState(window.webContents);
-  state.showTarget = null;
-  finishDeferredMode(state);
-  revokeSimilarWindow(window);
+  markWindowHidden(window);
   window.hide();
 }
 
@@ -282,12 +252,7 @@ function showWindow() {
 }
 
 function revealWindow(window) {
-  const state = similarState(window.webContents);
-  state.showTarget = state.pendingMode?.target ?? modeController.toggleBase;
-  if (state.pendingClear) {
-    window.webContents.send('similar:before-show', state.pendingClear);
-    return;
-  }
+  windowVisibility.get(window).showTarget = modeController.toggleBase;
   modeController.prepareShow();
 }
 
@@ -825,96 +790,6 @@ ipcMain.on('sources:start', ({ sender }, onlyWallhaven) => {
 });
 ipcMain.handle('wallpaper:startupPaper', () => loadStartupPaper());
 
-const similarJobs = new Map();
-const similarWindows = new WeakMap();
-function similarState(sender) {
-  if (!similarWindows.has(sender)) similarWindows.set(sender, { generation: 0, sequence: 0, ticket: null, hidden: false });
-  return similarWindows.get(sender);
-}
-function similarVisible(sender) {
-  return Boolean(BrowserWindow.fromWebContents(sender)?.isVisible());
-}
-function currentTicket(sender, ticket) {
-  const active = similarState(sender).ticket;
-  return Boolean(active && ticket && active.generation === ticket.generation &&
-    active.requestId === ticket.requestId && active.revision === wallhavenAccessRevision);
-}
-ipcMain.on('similar:begin', event => {
-  const state = similarState(event.sender);
-  if (!similarVisible(event.sender)) { event.returnValue = null; return; }
-  state.hidden = false;
-  similarJobs.get(event.sender.id)?.abort();
-  state.ticket = { generation: state.generation, requestId: ++state.sequence, revision: wallhavenAccessRevision };
-  event.returnValue = state.ticket;
-});
-ipcMain.on('similar:current', (event, ticket) => {
-  event.returnValue = currentTicket(event.sender, ticket) && similarVisible(event.sender);
-});
-ipcMain.on('similar:cancel', ({ sender }, ticket) => {
-  if (!currentTicket(sender, ticket)) return;
-  similarState(sender).ticket = null;
-  similarJobs.get(sender.id)?.abort();
-});
-ipcMain.handle('similar:find', async ({ sender }, { reference, extra = [], filters = {}, ticket }) => {
-  if (!currentTicket(sender, ticket) || !similarVisible(sender)) return [];
-  similarJobs.get(sender.id)?.abort();
-  const job = new AbortController();
-  const id = sender.id;
-  similarJobs.set(id, job);
-  const cancel = () => job.abort();
-  sender.once('destroyed', cancel);
-  const signal = AbortSignal.any([job.signal, AbortSignal.timeout(8000)]);
-  const revision = wallhavenAccessRevision;
-  try {
-    const access = currentWallhavenAccess();
-    const scope = providers.wallhavenScope(access);
-    const current = () => !signal.aborted && currentTicket(sender, ticket) && similarVisible(sender) &&
-      similarJobs.get(id) === job && revision === wallhavenAccessRevision &&
-      scope === providers.wallhavenScope(currentWallhavenAccess());
-    const allowed = item => current() && (item.source !== 'wallhaven' ||
-      item.evidence?.scope === scope && access.mask[['sfw', 'sketchy', 'nsfw'].indexOf(item.purity)] === '1');
-    const saved = [...store.state.favorites, ...store.state.history];
-    const legacyIds = new Set(saved.filter(item => item.source === 'wallhaven' && !item.evidence?.scope &&
-      /^wallhaven:[a-z0-9]+$/.test(item.id)).map(item => item.id));
-    const recover = async id => {
-      if (!current() || access.mask === '000') return null;
-      const item = await providers.recoverWallhavenItem(id, access, signal).catch(() => null);
-      return item && item.id === id && allowed(item) ? item : null;
-    };
-    let recoveredReference = false;
-    if (!allowed(reference)) {
-      if (reference.source !== 'wallhaven' || reference.evidence?.scope || !legacyIds.has(reference.id)) return [];
-      const indexed = items.find(item => item.id === reference.id && item.source === 'wallhaven' && allowed(item));
-      reference = indexed || await within(recover(reference.id), signal);
-      if (!reference || !current()) return [];
-      recoveredReference = !indexed;
-    }
-    const allowedCandidate = item => allowed(item) && matchesAnimeStyle(item, filters.animeOnly, filters.genre) &&
-      matchesGenre(item, filters.genre || 'all');
-    const wh = reference.source === 'wallhaven' && /^wallhaven:([a-z0-9]+)$/.exec(reference.id);
-    const searchPage = async query => {
-      const page = await providers.wallhavenPage({ query, recall: true, access, signal,
-        ratio: filters.ratio, resolution: filters.resolution, genre: filters.genre, animeOnly: filters.animeOnly });
-      return page.items;
-    };
-    const { findSimilar, evidenceProfile } = require('./core/similar');
-    const found = await within(findSimilar({ reference, filters, allowed: allowedCandidate, signal,
-      canRead: allowed, scope, legacyIds, recover, recoveredReference,
-      nativeQuery: wh && 'like:' + wh[1], searchPage: access.mask !== '000' ? searchPage : null,
-      fetch: (url, options) => sender.session.fetch(url, options),
-      readTags: item => providers.wallhavenTags(item, access, signal, undefined, true),
-      catalog: [...extra, ...store.state.favorites, ...items, ...store.state.history] }), signal);
-    if (!current()) return [];
-    return found.filter(row => allowedCandidate(evidenceProfile(row.item).clean));
-  } catch (error) {
-    if (signal.aborted) return [];
-    throw error;
-  } finally {
-    sender.removeListener('destroyed', cancel);
-    if (similarJobs.get(id) === job) similarJobs.delete(id);
-  }
-});
-
 ipcMain.handle('sources:refresh', () => loadSources());
 const sourceJobs = new Map();
 ipcMain.on('sources:cancel', ({ sender }) => sourceJobs.get(sender.id)?.abort());
@@ -998,10 +873,9 @@ ipcMain.handle('backup:import', (_event, kind, framings) => transferBackup(async
 ipcMain.handle('backup:confirm', (_event, token) => transferBackup(async () => ({ ok: true, ...await backup.confirm(token) })));
 ipcMain.handle('backup:cancel', (_event, token) => backup.cancel(token));
 
-async function saveImage(item, framing) {
+async function saveImage(item) {
   try {
-    if (framing) await desktop.framedTarget(framing);
-    const original = !framing && item.originalUrl && item.originalUrl !== item.fullUrl
+    const original = item.originalUrl && item.originalUrl !== item.fullUrl
       ? { ...item, fullUrl: item.originalUrl, ext: undefined } : item;
     const { source } = await findImageSource(original);
     return await exportImage({ item, source,
@@ -1011,8 +885,7 @@ async function saveImage(item, framing) {
           filters: [{ name: 'Images', extensions: [extension] }]
         });
         return !result.canceled && result.filePath;
-      },
-      compose: framing && (output => desktop.exportFramed(item, framing, output))
+      }
     });
   } catch (error) { return { ok: false, code: error.code, error: error.message }; }
 }
@@ -1023,8 +896,6 @@ ipcMain.handle('wallpaper:measure-source', async (_event, item) => {
     return { ok: true, width, height };
   } catch (error) { return { ok: false, code: error.code, error: error.message }; }
 });
-ipcMain.handle('wallpaper:export-framed', (_event, payload) =>
-  saveImage(payload?.item, framedOptions(payload)));
 
 ipcMain.handle('item:favorite', (_e, item) => store.toggleFavorite(item));
 ipcMain.handle('item:framing-asset', async (_event, id, localPath) => {
@@ -1053,7 +924,6 @@ ipcMain.handle('motion:stop', (_e, monitorId) => {
 function wallhavenAccessChanged() {
   wallhavenAccessRevision++;
   wallhavenRevision++;
-  for (const job of similarJobs.values()) job.abort();
   wallhavenFirstPages.clear();
   wallhavenFirstRequests.clear();
   const cached = providers.loadCached(DATA, store.state.credentials, [], currentWallhavenAccess(), true);
@@ -1176,10 +1046,6 @@ ipcMain.handle('folders:pick', async () => {
 });
 
 ipcMain.handle('status:read', (_event, force) => refreshDisplayStatus(force === true));
-ipcMain.handle('shell:open', (_e, url) => {
-  if (/^https?:\/\//.test(url)) shell.openExternal(url);
-  return true;
-});
 /* Native drag fallback. app-region hit-testing inside a transformed stage is
    unreliable, so the masthead drives the frameless window from the main
    process using real screen coordinates. */
@@ -1203,23 +1069,13 @@ ipcMain.on('window:dragMove', () => {
 });
 ipcMain.on('window:dragEnd', () => { dragOrigin = null; });
 
-ipcMain.on('similar:cleared', ({ sender }, ticket) => {
-  const state = similarState(sender);
-  if (!state.pendingClear || state.pendingClear.generation !== ticket?.generation ||
-      state.pendingClear.requestId !== ticket.requestId) return;
-  state.pendingClear = null;
-  const window = BrowserWindow.fromWebContents(sender);
-  if (window && window === win && !window.isDestroyed() && !app.isQuitting) {
-    if (state.pendingMode) finishDeferredMode(state, modeController);
-    else if (state.showTarget) modeController.prepareShow();
-  }
-});
 ipcMain.on('window:generation', event => {
-  event.returnValue = similarVisible(event.sender) ? similarState(event.sender).generation : null;
+  const window = BrowserWindow.fromWebContents(event.sender);
+  event.returnValue = window?.isVisible() ? windowVisibility.get(window)?.generation : null;
 });
 ipcMain.handle('window:hide', ({ sender }, generation) => {
   const window = BrowserWindow.fromWebContents(sender);
-  if (!window || generation !== similarState(sender).generation) return false;
+  if (!window || generation == null || generation !== windowVisibility.get(window)?.generation) return false;
   hideWindow(window);
   return true;
 });
@@ -1414,7 +1270,6 @@ if (!gotLock) {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
-  if (win && !win.isDestroyed()) finishDeferredMode(similarState(win.webContents));
   modeController?.saveNormal();
   modeController?.stop();
   clearTimeout(wallhavenSeedTimer);
