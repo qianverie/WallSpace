@@ -30,6 +30,7 @@ test('untranslated subjects survive genre and style expansion', async () => {
 
 test('unrelated image-engine hits never enter incremental or final results', async () => {
   const fetchFn = async url => {
+    if (new URL(url).hostname === 'danbooru.donmai.us') return Response.json([]);
     if (!url.startsWith('https://image.baidu.com/')) return Response.json({});
     const titles = ['炭治郎', '晚霞风景', '初音岛', '初音未来', '幻璃'];
     return Response.json({ data: titles.map((title, i) => ({
@@ -122,6 +123,8 @@ test('named character lookups stay in their selected subject', async () => {
   const result = await search({ prompt: '初音', context, fetchFn });
   assert.equal(result.total, 0);
   assert.equal(calls.length, 0);
-  await search({ prompt: '莉莉 鸣潮', context, fetchFn });
-  assert.equal(calls.length, 0);
+  const fallback = await search({ prompt: '莉莉 鸣潮', context, fetchFn });
+  assert.ok(calls.some(u => u.pathname === '/wiki_pages.json'));
+  assert.ok(calls.every(u => !['safebooru.org', 'konachan.net'].includes(u.hostname)));
+  assert.deepEqual(fallback.items, []);
 });

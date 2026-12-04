@@ -121,6 +121,10 @@ function cleanState(parsed, defaults) {
     if (k === 'autoStart' || k === 'lockScreenSync' || k === 'animeOnly') return typeof v === 'boolean';
     if (k === 'wallhavenPurity') return string(v) && /^[01]{3}$/.test(v);
     if (['lastWallpaper', 'lastWallpaperPath', 'lastLockWallpaperPath'].includes(k)) return v === null || string(v);
+    if ((k === 'ratio' || k === 'resolution') && Array.isArray(v)) {
+      return v.length >= 2 && v.length < choices[k].length && !v.includes('any') &&
+        new Set(v).size === v.length && v.every(value => choices[k].includes(value));
+    }
     if (Object.hasOwn(choices, k)) return choices[k].includes(v);
     if (Object.hasOwn(defaults.settings, k) || k === 'pendingFeedback') return string(v);
     return true;

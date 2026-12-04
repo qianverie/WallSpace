@@ -7,7 +7,8 @@
 
 const crypto = require('node:crypto');
 const { get, json, sourceCooldown, deadline, within, searchStatus } = require('./fetch');
-const { characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
+const { matchesTone, matchesBucket, resolutionTier, characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
+const { resolveTag } = require('./tag-identity');
 const { searchCharacter } = require('./character-sources');
 const { wallhavenAccess } = require('./providers');
 
@@ -494,16 +495,12 @@ async function searchBingWeb(query, ratio, fetchFn) {
   return items;
 }
 
-async function searchBaiduWeb(query, ratio, fetchFn) {
+async function searchBaiduWeb(query, fetchFn) {
   const params = new URLSearchParams({
     tn: 'resultjson_com', logid: '1', ipn: 'rj', ct: '201326592', fp: 'result',
     word: query, queryWord: query, cl: '2', lm: '-1', ie: 'utf-8', oe: 'utf-8',
     z: '3', pn: '0', rn: '36'
   });
-  if (ratio !== 'portrait' && ratio !== '1:1') {
-    params.set('width', '1920');
-    params.set('height', '1080');
-  }
   const url = `https://image.baidu.com/search/acjson?${params}`;
   const raw = await httpText(url, {
     timeout: 7500,
@@ -631,8 +628,8 @@ async function searchBrave(query, apiKey, ratio, fetchFn) {
 }
 
 async function searchOpenverse(query, ratio, fetchFn) {
-  const aspect = ratio === 'portrait' ? 'tall' : ratio === '1:1' ? 'square' : 'wide';
-  const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=16&aspect_ratio=${aspect}`;
+  const aspect = ratio === 'portrait' ? 'tall' : ratio === '1:1' ? 'square' : ratio === 'any' ? '' : 'wide';
+  const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=16${aspect ? '&aspect_ratio=' + aspect : ''}`;
   const data = await httpJson(url, { timeout: 7000 }, fetchFn);
   const items = [];
   for (const img of data?.results || []) {
@@ -773,14 +770,28 @@ function scopedFetch(fetchFn, signal, cooldown) {
 }
 
 async function search({ prompt, credentials = {}, context = {}, providers = null, access = wallhavenAccess(), fetchFn = null,
-  signal: parent, onProgress, timeoutMs = 20000, clock, cooldown = sourceCooldown }) {
+  signal: parent, onProgress, timeoutMs = 20000, clock, cooldown = sourceCooldown, identityCache, fallbackSearch }) {
   context = { ...context, genre: normalizeGenre(context.genre || 'all') };
   const cleanPrompt = String(prompt || '').trim().slice(0, 200);
   if (!cleanPrompt) return { ok: false, error: 'Empty search prompt', items: [] };
   parent?.throwIfAborted();
   const limit = deadline(timeoutMs, parent, clock);
   try {
-    const intent = characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre);
+    let intent = characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre);
+    const photo = context.animeOnly === false;
+    if (photo && (!intent?.id || intent.pending)) intent = null;
+    const trustedLocal = intent?.id;
+    const discover = !photo && /\p{Script=Han}/u.test(cleanPrompt) && !trustedLocal;
+    if (discover) {
+      const identity = await resolveTag(cleanPrompt, intent, scopedFetch(fetchFn, limit.signal, cooldown), limit.signal, identityCache);
+      if (identity?.unavailable) {
+        const issues = [{ channel: 'Danbooru', code: identity.code, retryAt: identity.retryAt }];
+        return { ok: true, items: [], failed: ['Danbooru'], total: 1, issues, status: searchStatus([], issues, 1),
+          characterStatus: 'characterUnavailable' };
+      }
+      intent = identity ? { ...identity } : intent?.pending ? intent : null;
+    }
+    if (!intent && fallbackSearch) return { ...await fallbackSearch(limit.signal), genericQuery: true };
     if (intent && (intent.id || intent.pending || !credentials.aiApiKey || context.animeOnly === false || isNonPeopleGenre(context.genre))) return await searchCharacter({ intent, context, access, ratioOf, parent, onProgress,
       fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal });
     // Reserve time for channels when a configured planner hangs.
@@ -796,6 +807,8 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
     } finally { planning.close(); }
     if (intent) return await searchCharacter({ intent, context, access, ratioOf, parent, onProgress, planned,
       fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal });
+    if (photo) delete planned.plan.characterIntent;
+    if (discover && !planned.plan.characterIntent) planned.genericQuery = true;
     return await searchChannels({ planned, cleanPrompt, credentials, context, providers, access, parent,
       fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal, onProgress });
   } finally { limit.close(); }
@@ -816,9 +829,11 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   const [whQuery, whQuery2] = outbound(plan.wallhavenQueries);
   const enReady = Boolean(whQuery && !hasCjk(whQuery));
   const activeGenre = plan.genre;
-  const targetRatio = plan.ratio !== 'any' ? plan.ratio : 'any';
+  const targetRatio = Array.isArray(plan.ratio) ? 'any' : plan.ratio;
   const preferredRatio = context.displayRatioBucket || 'any';
 
+  const passesSize = i => matchesBucket(context.ratio, i.width && i.height ? ratioOf(i.width, i.height) : i.ratio) &&
+    matchesBucket(context.resolution, resolutionTier(i));
   const tasks = [];
   const addTask = (label, run) => tasks.push({ label, run });
   if (primaryWebQuery && credentials.serperKey) {
@@ -827,9 +842,9 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   if (primaryWebQuery && credentials.braveKey) {
     addTask('Brave', () => searchBrave(primaryWebQuery, credentials.braveKey, targetRatio, fetchFn));
   }
-  if (zhQuery) addTask('百度', () => searchBaiduWeb(zhQuery, targetRatio, fetchFn));
+  if (zhQuery) addTask('百度', () => searchBaiduWeb(zhQuery, fetchFn));
   if (zhQuery2) {
-    addTask('百度', () => searchBaiduWeb(zhQuery2, targetRatio, fetchFn));
+    addTask('百度', () => searchBaiduWeb(zhQuery2, fetchFn));
   }
   if (primaryWebQuery) addTask('Bing', () => searchBingWeb(primaryWebQuery, targetRatio, fetchFn));
   if (secondaryWebQuery && secondaryWebQuery.toLowerCase() !== primaryWebQuery.toLowerCase()) {
@@ -844,27 +859,37 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     const options = { access, genre: activeGenre, animeOnly: context.animeOnly, useQueryGenre: Boolean(context.genre && context.genre !== 'all'),
       resolution: context.resolution, sort: 'relevance', signal };
     const secondQuery = whQuery2 && !hasCjk(whQuery2) ? whQuery2 : whQuery;
-    const distinctFallback = secondQuery !== whQuery || targetRatio !== 'any';
-    async function readQuery(query, ratio, followEmpty) {
+    const wallRatio = context.ratio && context.ratio !== 'any' ? context.ratio : plan.ratio;
+    const constrained = wallRatio !== 'any' || Boolean(context.resolution && context.resolution !== 'any') ||
+      Boolean(context.tone && context.tone !== 'any');
+    const visible = items => new Set([...buckets.filter(Boolean).flatMap(b => b.items), ...items]
+      .filter(i => eligibleItem(i) && passesSize(i)).map(resourceKey).filter(Boolean)).size;
+    const distinctFallback = secondQuery !== whQuery || wallRatio !== 'any';
+    async function readQuery(query, ratio, followEmpty, retain, previous = []) {
       let page = 1;
+      const items = [];
       for (;;) {
         signal.throwIfAborted();
         const result = await providers.wallhavenPage({ ...options, query, ratio, page });
         signal.throwIfAborted();
         if (result.status === 'retryable') throw Object.assign(new Error('Wallhaven detail unavailable'), { code: result.code });
-        if (!followEmpty || result.items?.some(eligibleItem) || !Number.isSafeInteger(result.nextPage) || result.nextPage <= page) {
-          return result.items || [];
-        }
+        items.push(...(result.items || []));
+        retain(items);
+        if ((constrained ? visible([...previous, ...items]) >= 12 || page >= 3 : !followEmpty || items.some(eligibleItem)) ||
+            !Number.isSafeInteger(result.nextPage) || result.nextPage <= page) return items;
         page = result.nextPage;
         await new Promise(resolve => setImmediate(resolve)); // Let the shared deadline fire between cached pages.
       }
     }
     const followEmpty = context.animeOnly && isNonPeopleGenre(activeGenre);
     let pendingFirst;
-    const first = () => pendingFirst ||= readQuery(whQuery, targetRatio, followEmpty && !distinctFallback);
+    const first = retain => pendingFirst ||= readQuery(whQuery, wallRatio, followEmpty && !distinctFallback, retain);
     addTask('Wallhaven', first);
     if (distinctFallback) {
-      addTask('Wallhaven', async () => (await first()).length >= 12 ? [] : readQuery(secondQuery, 'any', followEmpty));
+      addTask('Wallhaven', async retain => {
+        const previous = await first();
+        return visible(previous) >= 12 ? [] : readQuery(secondQuery, 'any', followEmpty, retain, previous);
+      });
     }
   }
   if (enReady && providers && typeof providers.searchOnline === 'function') {
@@ -879,7 +904,7 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   }
 
   function eligibleItem(item) {
-    if (!matchesAnimeStyle(item, context.animeOnly, context.genre)) return null;
+    if (!matchesTone(item, context.tone) || !matchesAnimeStyle(item, context.animeOnly, context.genre)) return null;
     if (context.genre !== 'anime' && !matchesGenre(item, context.genre)) return null;
     if (requireLiteral && !matchesCharacter(item, { name: literal })) return null;
     return item;
@@ -891,22 +916,22 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
     const seen = new Set();
     const merged = [];
     const countByLabel = new Map();
-    for (const bucket of settled) {
-      for (const entry of bucket.items) {
-        const item = eligibleItem(entry);
-        if (!item) continue;
-        const key = resourceKey(item);
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        merged.push(item);
-        countByLabel.set(bucket.label, (countByLabel.get(bucket.label) || 0) + 1);
-      }
+    const entries = settled.flatMap(bucket => bucket.items.map(item => ({ item, label: bucket.label })));
+    entries.sort((a, b) => Number(passesSize(b.item)) - Number(passesSize(a.item)));
+    for (const { item, label } of entries) {
+      if (!eligibleItem(item)) continue;
+      const key = resourceKey(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+      countByLabel.set(label, (countByLabel.get(label) || 0) + 1);
     }
-    merged.sort((a, b) => scoreItem(b, plan, preferredRatio) - scoreItem(a, plan, preferredRatio));
+    merged.sort((a, b) => Number(passesSize(b)) - Number(passesSize(a)) ||
+      scoreItem(b, plan, preferredRatio) - scoreItem(a, plan, preferredRatio));
     const succeeded = new Set(settled.filter(bucket => bucket.ok).map(bucket => bucket.label));
     const issues = settled.filter(b => !b.ok).map(b => ({ channel: b.label, code: b.code, retryAt: b.retryAt }));
     return {
-      status: searchStatus(merged, issues, tasks.length), issues, planningDegraded: Boolean(planned.aiError),
+      status: searchStatus(merged, issues, tasks.length), issues, genericQuery: planned.genericQuery, planningDegraded: Boolean(planned.aiError),
       planningIssue: planned.planningIssue, ok: true, items: merged.slice(0, 120), plan,
       aiUsed: planned.aiUsed, aiError: planned.aiError,
       model: planned.model || null, provider: planned.provider || null,
@@ -917,12 +942,13 @@ async function searchChannels({ planned, cleanPrompt, credentials, context, prov
   }
 
   await Promise.all(tasks.map(async ({ label, run }, index) => {
+    let received = [];
     try {
       signal.throwIfAborted();
-      const list = await within(Promise.resolve().then(run), signal);
+      const list = await within(Promise.resolve().then(() => run(items => { received = items; })), signal);
       buckets[index] = { label, ok: true, items: Array.isArray(list) ? list : [] };
     } catch (error) {
-      buckets[index] = { label, ok: false, items: [],
+      buckets[index] = { label, ok: false, items: received,
         code: error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'FAILED', retryAt: error.retryAt };
     }
     if (!signal?.aborted) onProgress?.(snapshot());

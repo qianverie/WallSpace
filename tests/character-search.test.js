@@ -106,6 +106,7 @@ test('model generic terms cannot identify a character; typed autocomplete also r
 test('an opaque name with only generic model expansions never reaches image engines', async () => {
   const result = await search({ prompt: '幻璃', context: ctx, credentials: { aiApiKey: 'fixture' },
     fetchFn: async url => {
+      if (new URL(url).hostname === 'danbooru.donmai.us') return Response.json([]);
       assert.equal(new URL(url).hostname, 'api.openai.com');
       return Response.json({ choices: [{ message: { content: JSON.stringify({ webQueries: ['anime girl 4k wallpaper'],
         zhQueries: ['动漫少女高清壁纸'], tags: ['anime', '1girl'] }) } }] });
