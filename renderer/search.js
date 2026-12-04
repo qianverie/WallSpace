@@ -73,7 +73,13 @@ const wallpaperSearch = (() => {
     return pair ? { name: pair[2].trim(), series: pair[1].trim() } : null;
   }
 
+  function standaloneWork(subject) {
+    return subject.match(/^《([^《》]+)》$/u)?.[1].trim();
+  }
+
   function characterQuery(value, genre = 'all') {
+    const subject = cleanSearchSubject(value);
+    if (standaloneWork(subject)) return null;
     const pairIntent = explicitCharacter(value);
     if (pairIntent) {
       const known = catalog.identify(pairIntent.name);
@@ -81,7 +87,7 @@ const wallpaperSearch = (() => {
           known.works.some(w => normalize(w) === normalize(pairIntent.series))) return { ...known, pending: false };
       return { ...pairIntent, aliases: [pairIntent.series] };
     }
-    const query = normalize(cleanSearchSubject(value));
+    const query = normalize(subject);
     const known = catalog.identify(value);
     if (known) return known;
     for (const names of seriesNames) {
@@ -330,7 +336,7 @@ const wallpaperSearch = (() => {
     return 'sd';
   }
 
-  return { matchesTone, cleanSearchSubject, explicitCharacter, favoriteNameMatches, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
+  return { matchesTone, cleanSearchSubject, explicitCharacter, standaloneWork, favoriteNameMatches, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;

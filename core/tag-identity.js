@@ -1,7 +1,7 @@
 'use strict';
 
 const { deadline, within } = require('./fetch');
-const { cleanSearchSubject, explicitCharacter } = require('../renderer/search');
+const { cleanSearchSubject, explicitCharacter, standaloneWork } = require('../renderer/search');
 
 const cache = new Map();
 const token = name => typeof name === 'string' && /^[^\s*~\-][^\s*~]{0,149}$/u.test(name);
@@ -60,11 +60,13 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
   try {
     const subject = cleanSearchSubject(prompt);
     const explicit = explicitCharacter(subject);
+    const title = standaloneWork(subject);
     const parts = explicit ? [explicit.name, explicit.series] : subjectAndWork(subject, hint);
     let qualified = Boolean(explicit) || /中的角色|里的角色|的角色/u.test(subject) || hint?.aliases?.length > 1;
-    let rows = subject && !qualified ? await lookup(parts.length === 1 ? parts[0] : subject) : [];
+    let rows = title ? (await lookup(title)).filter(r => r.category === 3 || r.pending) :
+      subject && !qualified ? await lookup(parts.length === 1 ? parts[0] : subject) : [];
     let work;
-    if (!rows.length && parts.length === 2) {
+    if (!title && !rows.length && parts.length === 2) {
       const [a, b] = await Promise.all(parts.map(word => lookup(word, true)));
       const works = (explicit ? b : [...a, ...b]).filter(r => r.category === 3);
       if (works.length && [...a, ...b].some(r => r.category === 4)) qualified = true;

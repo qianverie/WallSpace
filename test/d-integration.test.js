@@ -2292,6 +2292,33 @@ test('ordinary Enter separates a Wiki miss, a catalog conflict, cross-work homon
   assert.ok(wikiWords.includes('夏星'));
 });
 
+for (const query of ['《原神》', '《原神》的壁纸']) {
+  test('ordinary Enter resolves the work title in ' + query, async t => {
+    const words = [], fallbacks = [];
+    const { type, enter } = reviewSearchApp(t, {
+      fetch: async url => {
+        const u = new URL(url);
+        if (u.pathname === '/wiki_pages.json') {
+          const word = u.searchParams.get('search[other_names_match]');
+          words.push(word);
+          return Response.json(word === '原神' ? [{
+            title: 'genshin_impact', tag: { category: 3 }, other_names: [word]
+          }] : []);
+        }
+        if (u.pathname === '/tag/search') return directoryResponse(u, []);
+        return Response.json([]);
+      },
+      searchOnline: async (_, q) => { fallbacks.push(q); return { items: [], failed: [], issues: [] }; }
+    });
+    type(query);
+    const result = await enter();
+    assert.deepEqual(words, ['原神']);
+    assert.deepEqual(fallbacks, []);
+    assert.equal(result.identity.tag, 'genshin_impact');
+    assert.equal(result.identity.category, 3);
+  });
+}
+
 test('ordinary Enter resolves explicit works before catalog hits and uses only character wiki attribution', async t => {
   const names = {
     明日香: ['souryuu_asuka_langley', 4], 初音未来: ['hatsune_miku', 4], 安柏: ['amber_(genshin_impact)', 4],

@@ -148,7 +148,14 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
           seen.add(row.id);
           const detail = await detailFor(row);
           const characterTags = detail?.tags.filter(t => t.id === id);
-          if (!characterTags?.length || !characterTags.every(t => compatibleWork(t, work)) ||
+          if (characterTags?.some(t => !compatibleWork(t, work))) {
+            // This source queried a single tag ID. Its conflicting qualifier
+            // invalidates earlier pages as well as the rest of this search.
+            delete intent.wallhavenTag;
+            publish([]);
+            return [];
+          }
+          if (!characterTags?.length ||
             detail.tags.some(t => ['photography', 'cosplay', 'photo'].includes(t.name?.toLowerCase()))) continue;
           if (!workMatches(detail)) continue;
           const tags = ['wallhaven:id:' + id, label, ...detail.tags.map(t => t.name).filter(Boolean)];

@@ -420,3 +420,44 @@ test('a foreign character alias excludes Sky City crossover art at discovery and
     assert.deepEqual(result.items, []);
   }
 });
+
+for (const first of ['neutral', 'conflict']) {
+  test('Wallhaven detail revokes the shared tag ID with ' + first + ' first', async () => {
+    const tag = { id: 11, name: 'Blue Archer', category: 'Characters', alias: '' };
+    const token = 'blue_archer_(sky_city)';
+    const frames = [];
+    let conflictFrame;
+    const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(),
+      onProgress: frame => frames.push(frame.items.map(i => i.id)), fetchFn: async url => {
+        const u = new URL(url);
+        if (u.pathname === '/wiki_pages.json') return json([wiki(token, '蓝弓手', 4)]);
+        if (u.pathname === '/tag_aliases.json') return json([]);
+        if (u.pathname === '/tag.json') return json([{ name: token, type: 4 }]);
+        if (u.host !== 'wallhaven.cc') {
+          const safe = u.host === 'safebooru.org';
+          return json([{ id: 1, tags: token, width: 3840, height: 2160,
+            rating: safe ? 'general' : 's', file_url: 'https://' + u.host + '/post.jpg' }]);
+        }
+        if (u.pathname === '/tag/search') return directoryResponse(u, [11]);
+        if (u.pathname === '/api/v1/tag/11') return tagResponse(tag);
+        if (u.pathname === '/api/v1/search') {
+          assert.equal(u.searchParams.get('q'), 'id:11');
+          return json({ data: [first, first === 'neutral' ? 'conflict' : 'neutral'].map(id =>
+            ({ id, category: 'anime', purity: 'sfw' })) });
+        }
+        const id = u.pathname.split('/').at(-1);
+        if (id === 'conflict') conflictFrame = frames.length;
+        return json({ data: { ...wall(id, 11, 3840, 2160), tags: [
+          { ...tag, alias: id === 'conflict' ? 'Blue Archer (Winter)' : '' }, { name: 'Sky City', category: 'Series' }
+        ] } });
+      } });
+    const otherSites = ['konachan:1', 'safebooru:1'];
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(result.items.map(i => i.id).sort(), otherSites);
+    assert.equal(result.identity.wallhavenTag, undefined);
+    assert.ok(Number.isInteger(conflictFrame));
+    assert.equal(frames.slice(0, conflictFrame).some(ids => ids.includes('wallhaven:neutral')), first === 'neutral');
+    assert.ok(frames.slice(conflictFrame).every(ids => ids.every(id => !id.startsWith('wallhaven:'))));
+    assert.deepEqual(frames.at(-1).sort(), otherSites);
+  });
+}
