@@ -317,7 +317,7 @@ class Store {
 
   toggleFavorite(item) {
     const i = this.state.favorites.findIndex(f => f.id === item.id);
-    const favorites = i >= 0 ? this.state.favorites.filter((_, index) => index !== i) : [pick(item, true), ...this.state.favorites];
+    const favorites = i >= 0 ? this.state.favorites.filter((_, index) => index !== i) : [pick(item), ...this.state.favorites];
     this.update({ favorites });
     return { favorited: i < 0, favorites: this.state.favorites };
   }
@@ -343,22 +343,20 @@ class Store {
   favorites() { return this.state.favorites; }
 
   pushHistory(item, settings = {}) {
-    const history = [Object.assign({ at: Date.now() }, pick(item, true))]
+    const history = [Object.assign({ at: Date.now() }, pick(item))]
       .concat(this.state.history.filter(h => h.id !== item.id)).slice(0, 60);
     this.update({ history, settings: { ...this.state.settings, ...settings, lastWallpaper: item.id } });
     return this.state.history;
   }
 }
 
-// Portable backups use the base fields. Only the local library retains access-scoped evidence.
-function pick(i, keepEvidence = false) {
+function pick(i) {
   return {
     id: i.id, source: i.source, ...(i.sourceId ? { sourceId: i.sourceId } : {}), purity: i.purity, title: i.title, author: i.author,
     sourceLabel: i.sourceLabel, description: i.description, license: i.license, tone: i.tone,
     tags: i.tags, tagsCn: i.tagsCn, genres: i.genres, medium: i.medium, date: i.date, stats: i.stats,
     thumbUrl: i.thumbUrl, fullUrl: i.fullUrl, originalUrl: i.originalUrl, localPath: i.localPath,
     pageUrl: i.pageUrl, width: i.width, height: i.height, ratio: i.ratio,
-    ...(keepEvidence && i.source === 'wallhaven' && i.evidence && { evidence: i.evidence }),
     sizeFromThumb: i.sizeFromThumb, ext: i.ext
   };
 }

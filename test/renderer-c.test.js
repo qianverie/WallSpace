@@ -21,22 +21,22 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-test('portrait preview, span crop and export share desktop geometry while Apply still targets all', async () => {
-  const applied = [], exported = [], originals = [];
+test('portrait and spanning previews use the desktop geometry of the current target', async () => {
+  const applied = [], originals = [];
   const h = harness({
     apply: async p => { applied.push(p); return { ok: true, targetCount: 2, style: p.style, history: { ok: false, error: 'disk full' } }; },
-    exportFramedWallpaper: async p => { exported.push(p); return { ok: true }; },
     saveImageAs: async i => { originals.push(i); return { ok: true }; }
   });
   const [, full] = h.open('flower');
   await full.onload();
-  h.$('#preview-monitor').fire('click');
+  h.$('#btn-monitor').fire('click');
+  h.$('#btn-monitor').fire('click');
   for (const style of ['fill', 'span', 'tile']) {
     h.state.style = style;
     h.run('paintPreview(); setTargetFraming({zoom: 1.5, x: .13, y: -.2}); flushFraming();');
     await new Promise(setImmediate);
     const layout = h.run('previewLayout');
-    const m = monitors[1];
+    const m = monitors[style === 'span' ? 0 : 1];
     assert.equal(layout.monitor.id, m.id);
     const bounds = style === 'span' ? geometry.monitorBounds(monitors) : m;
     const expected = geometry.imagePlacement(h.state.previewImage, bounds, style, h.state.framing,
@@ -50,11 +50,7 @@ test('portrait preview, span crop and export share desktop geometry while Apply 
     }
     else assert.equal(layout.element.style.transform, 'translate3d(' + x + 'px, ' + y + 'px, 0) scale(1.5)');
     await h.run('applyCurrent()');
-    h.$('#btn-export-framed').fire('click');
-    assert.equal(applied.at(-1).monitorId, null);
-    assert.equal(exported.at(-1).previewDisplayId, 'portrait');
-    const { previewDisplayId, ...fields } = exported.at(-1);
-    assert.deepEqual(fields, { ...applied.at(-1) });
+    assert.equal(applied.at(-1).monitorId, style === 'span' ? null : 'portrait');
     assert.match(h.$('#receipt').textContent, /历史记录保存失败/);
   }
   h.document.fire('keydown', { key: 'd' });
@@ -340,18 +336,6 @@ test('pause prevents queued jobs and successors of an in-flight page; resume loa
   pending[1].resolve({ items: [], nextPage: null });
   await new Promise(setImmediate);
   assert.equal(toggle.hidden, true);
-});
-
-test('preload exposes the framed export via its dedicated IPC handler', async () => {
-  let exposed, sent;
-  const electron = {
-    contextBridge: { exposeInMainWorld: (_key, value) => { exposed = value; } },
-    ipcRenderer: { invoke: (...args) => { sent = args; return Promise.resolve(1); } }
-  };
-  vm.runInNewContext(source('preload.js'), { require: () => electron });
-  const payload = { previewDisplayId: 'portrait' };
-  assert.equal(await exposed.exportFramedWallpaper(payload), 1);
-  assert.deepEqual(sent, ['wallpaper:export-framed', payload]);
 });
 
 test('turning on reduced motion releases both an in-flight page turn and a closing sheet', async () => {

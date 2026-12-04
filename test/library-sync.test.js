@@ -141,12 +141,11 @@ for (const reason of ['digest mismatch', 'junction outside the installation']) {
   });
 }
 
-test('v2 library merges preserve local Wallhaven evidence and discard foreign scopes', async t => {
+test('v2 library merges keep existing legacy fields local and discard unknown fields from backups', async t => {
   const { root, store, backup } = fixture(t);
   const evidence = { scope: 'current', tags: [{ id: 3, name: 'Hatsune Miku' }] };
   const item = { ...remote('existing'), evidence };
-  store.toggleFavorite(item);
-  store.pushHistory(item);
+  store.update({ favorites: [item], history: [{ ...item, at: Date.now() }] });
   const file = path.join(root, 'library.json');
   await backup.exportTo(file, []);
   const data = JSON.parse(fs.readFileSync(file));

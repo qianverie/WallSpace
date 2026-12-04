@@ -6,26 +6,19 @@ const { setImmediate: turn } = require('node:timers/promises');
 const { harness, monitors, source } = require('../test-support/renderer');
 
 function detail(overrides) {
-  const writes = [], exports = [], originals = [];
+  const writes = [], originals = [];
   const h = harness({
     readStatus: async () => ({ ok: true, monitors }),
     apply: async p => { writes.push(p); return { ok: true, style: p.style, targetCount: 2 }; },
-    exportFramedWallpaper: async p => { exports.push(p); return { ok: true }; },
     saveImageAs: async i => { originals.push(i); return { ok: true }; },
     ...overrides
   });
-  const submit = async () => {
-    await h.run('applyCurrent()');
-    await h.run('exportFramedWallpaper()');
-  };
-  const enabled = ready => {
-    assert.equal(h.$('#apply-bar').disabled, !ready);
-    assert.equal(h.$('#btn-export-framed').disabled, !ready);
-  };
-  return { ...h, writes, exports, originals, submit, enabled };
+  const submit = () => h.run('applyCurrent()');
+  const enabled = ready => assert.equal(h.$('#apply-bar').disabled, !ready);
+  return { ...h, writes, originals, submit, enabled };
 }
 
-test('first display query confirms two physical displays before either submission can leave the renderer', async () => {
+test('first display query confirms two physical displays before apply can leave the renderer', async () => {
   const status = Promise.withResolvers();
   const h = detail({ readStatus: () => status.promise });
   h.state.monitors = [];
@@ -35,7 +28,7 @@ test('first display query confirms two physical displays before either submissio
   assert.match(h.$('#btn-monitor').textContent, /正在确认显示器/);
   assert.equal(h.run('previewLayout'), null);
   await h.submit();
-  assert.equal(h.writes.length + h.exports.length, 0);
+  assert.equal(h.writes.length, 0);
   // A queued success from an earlier read cannot briefly unlock a one-screen crop.
   h.events.get('displays:changed')({ ok: true, monitors: [monitors[0]] });
   h.enabled(false);
@@ -44,9 +37,10 @@ test('first display query confirms two physical displays before either submissio
   status.resolve({ ok: true, monitors });
   await turn();
   h.enabled(true);
-  h.$('#preview-monitor').fire('click');
+  h.$('#btn-monitor').fire('click');
+  h.$('#btn-monitor').fire('click');
   await h.submit();
-  assert.equal(h.exports[0].previewDisplayId, 'portrait');
+  assert.equal(h.writes[0].monitorId, 'portrait');
   assert.deepEqual(Array.from(h.writes[0].topology, m => m.id), ['primary', 'portrait']);
 });
 
@@ -72,7 +66,7 @@ test('new details and native failure events invalidate earlier queries, includin
   await turn();
   h.enabled(false);
   await h.submit();
-  assert.equal(h.writes.length + h.exports.length, 0);
+  assert.equal(h.writes.length, 0);
   h.events.get('displays:changed')({ ok: true, monitors });
   h.enabled(true);
   h.events.get('displays:changed')({ ok: false });
@@ -100,7 +94,7 @@ test('desktop failure retains the decoded original through retry and display cha
     h.document.fire('keydown', { key: 'd' });
     assert.equal(h.originals.at(-1).id, 'portrait-photo');
     await h.submit();
-    assert.equal(h.exports.length + h.writes.length, 0);
+    assert.equal(h.writes.length, 0);
     status = { ok: true, monitors };
     if (recovery === 'retry') h.$('#btn-display-retry').fire('click');
     else h.events.get('displays:changed')(status);
@@ -121,19 +115,18 @@ test('desktop failure retains the decoded original through retry and display cha
   assert.ok(h.$('#btn-monitor').textContent.includes(reason));
 });
 
-test('a new snapshot failure from apply or framed export invalidates the displayed crop', async () => {
+test('a new snapshot failure from apply invalidates the displayed crop', async () => {
   const failure = { ok: false, code: 'DESKTOP_UNAVAILABLE', error: 'GetWallpaper(primary): HRESULT 0x80004005' };
-  const h = detail({ apply: async () => failure, exportFramedWallpaper: async () => failure });
+  const h = detail({ apply: async () => failure });
   const [, full] = h.open('new-snapshot');
   await full.onload();
-  for (const action of ['applyCurrent()', 'exportFramedWallpaper()']) {
-    h.enabled(true);
-    await h.run(action);
-    h.enabled(false);
-    assert.equal(h.$('#detail-preview').children[0], full);
-    assert.ok(h.$('#btn-monitor').textContent.includes(failure.error));
-    h.events.get('displays:changed')({ ok: true, monitors });
-  }
+  h.enabled(true);
+  await h.submit();
+  h.enabled(false);
+  assert.equal(h.$('#detail-preview').children[0], full);
+  assert.ok(h.$('#btn-monitor').textContent.includes(failure.error));
+  h.events.get('displays:changed')({ ok: true, monitors });
+  h.enabled(true);
 });
 
 for (const style of ['center', 'tile']) {
@@ -153,7 +146,7 @@ for (const style of ['center', 'tile']) {
     h.enabled(false);
     assert.match(h.$('#preview-status span').textContent, /读取原图尺寸/);
     await h.submit();
-    assert.equal(h.writes.length + h.exports.length, 0);
+    assert.equal(h.writes.length, 0);
     h.document.fire('keydown', { key: 'd' });
     assert.equal(h.originals[0].id, 'current');
     pending[1].resolve({ ok: true, width: 700, height: 1200 });
@@ -168,7 +161,7 @@ for (const style of ['center', 'tile']) {
     assert.match(h.$('#detail-tags').textContent, /700×1200/);
     await h.submit();
     assert.equal(h.writes[0].style, style);
-    assert.equal(h.exports[0].item.id, 'current');
+    assert.equal(h.writes[0].item.id, 'current');
   });
 }
 

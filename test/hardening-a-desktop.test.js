@@ -86,24 +86,18 @@ test('duplicate operations cannot overlap and identical inputs get independent w
   assert.equal(new Set([...first, ...second]).size, 6);
 });
 
-test('framed export matches desktop placement on selected span tile within one physical pixel', async t => {
-  const { dir, desktop, store, apply, jobs, writes } = fixture(t, 2);
-  const options = { style: 'span', monitorId: null, previewDisplayId: 'device-1',
+test('desktop placement matches the selected span tile within one physical pixel', async t => {
+  const { apply, jobs } = fixture(t, 2);
+  const options = { style: 'span', monitorId: null,
     framing: { zoom: 1.25, x: 0.1, y: -0.2 }, viewport: { width: 800, height: 450 } };
-  const snapshot = store.snapshot();
-  assert.equal((await desktop.exportFramed({}, options, path.join(dir, 'export.png'))).ok, true);
-  const preview = jobs[0];
-  assert.deepEqual(store.snapshot(), snapshot);
-  assert.deepEqual(writes, []);
   assert.equal((await apply(options)).ok, true);
   const applied = jobs.at(-1);
   // 1600x600 desktop, 1600x900 preview viewport, source 1200x500.
   const expected = { x: -840, y: 300 + (-100 / 3 - 300) * 1.25 - 180, imageWidth: 2000, imageHeight: 2500 / 3 };
   for (const k of Object.keys(expected)) {
-    assert.ok(Math.abs(preview[k] - expected[k]) < 1, k + ': ' + preview[k]);
-    assert.equal(preview[k], applied[k]);
+    assert.ok(Math.abs(applied[k] - expected[k]) < 1, k + ': ' + applied[k]);
   }
-  assert.deepEqual([preview.width, preview.height], [800, 600]);
+  assert.deepEqual([applied.width, applied.height], [800, 600]);
 });
 
 function fakeChild() {

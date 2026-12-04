@@ -222,3 +222,169 @@ headlessRendererTest('tile navigation preserves every painted canvas while the n
     assert.equal(sample.emptyDraws, 0);
     assert.deepEqual(sample.outgoing, sample.source);
   });
+
+headlessRendererTest('detail shows two action groups on the loaded wallpaper and follows monitor and undo state',
+  async ({ send, evaluate, waitFor }) => {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      const photo = '../assets/motion/coastal-rain.jpg';
+      const item = { id: 'coastal-rain', title: '海岸雨站', author: 'WALL／SCAPE', source: 'local',
+        sourceLabel: '本地', license: '内置场景', tags: ['海岸', '雨夜'], thumbUrl: photo, fullUrl: photo };
+      const monitors = [{ id: 'main', index: 0, active: true, x: 0, y: 0, width: 1280, height: 800 },
+        { id: 'side', index: 1, active: true, x: 1280, y: 0, width: 900, height: 1600 }];
+      window.events = new EventTarget();
+      window.saved = [];
+      window.applied = [];
+      window.wsp = {
+        on: (channel, fn) => events.addEventListener(channel, e => fn(e.detail)), startSources() {}, readStartupPaper: async () => '',
+        motionLibrary: async () => ({}), readStatus: async () => ({ ok: true, monitors }),
+        bootstrap: async () => ({ settings: { language: 'zh' }, items: [item], undoAvailable: false }),
+        setSettings: async () => ({}),
+        apply: async p => { applied.push(p); return { ok: true, style: p.style, targetCount: 2 }; },
+        saveImageAs: async item => { saved.push(item.fullUrl); return { ok: true }; },
+        undoWallpaper: async () => ({ ok: true, undoAvailable: false })
+      };` });
+    await send('Page.navigate', { url: pathToFileURL(path.resolve(__dirname, '../renderer/index.html')).href });
+    await waitFor(() => evaluate("document.querySelector('#boot-curtain')?.classList.contains('is-done') && !!document.querySelector('.card[data-id=coastal-rain]')"), 'gallery');
+    const click = id => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+    await evaluate("document.querySelector('.card[data-id=coastal-rain]').click()");
+    await waitFor(() => evaluate(`(() => {
+      const image = document.querySelector('#detail-preview img.preview-img');
+      return image?.complete && image.naturalWidth === 540 && !document.querySelector('#apply-bar').disabled;
+    })()`), 'decoded wallpaper and confirmed displays');
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll(
+      '#btn-similar, #similar-dialog, #similar-grid, #btn-export-framed, #btn-source, #preview-monitor, .preview-monitor-tag'
+    )].map(el => el.id)`), []);
+    assert.deepEqual(await evaluate("[...document.querySelector('.detail-top').children].map(el => el.id)"),
+      ['detail-index', 'detail-hint', 'btn-close']);
+    const checkLayout = async (target, { undo = false, retry = false, preview = '01' } = {}) => {
+      const layout = await evaluate(`(() => {
+        const groups = [...document.querySelectorAll('.detail-side > .detail-action-group')]
+          .map(group => [...group.querySelectorAll('button')].filter(b => b.checkVisibility({ opacityProperty: true, visibilityProperty: true })));
+        const controls = [...document.querySelector('.detail-top').children, ...groups.flat()];
+        const boxes = controls.map(el => {
+          const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+          return { id: el.id, left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+            visible: el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+            reachable: el.tagName !== 'BUTTON' || document.elementFromPoint(x,y) === el };
+        });
+        return { boxes, groups: groups.map(group => group.map(b => b.textContent.trim())) };
+      })()`);
+      const lower = [target];
+      if (target === '显示器 / 全部') lower.push('预览 ' + preview);
+      if (retry) lower.push('重试加载');
+      lower.push('保存构图', '重置构图');
+      if (undo) lower.push('撤销上次应用');
+      assert.deepEqual(layout.groups, [['收藏', '导出原图'], lower]);
+      for (const [i, b] of layout.boxes.entries()) {
+        assert.ok(b.visible && b.reachable && b.left >= 0 && b.right <= 1280 && b.right > b.left &&
+          b.top >= 0 && b.bottom <= 800 && b.bottom > b.top, b.id);
+        for (const a of layout.boxes.slice(0, i)) {
+          assert.ok(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom, a.id + ' / ' + b.id);
+        }
+        if (i > 3 && b.id !== 'btn-preview-display') assert.ok(layout.boxes[i - 1].bottom < b.top, b.id + ' action order');
+      }
+    };
+    await checkLayout('显示器 / 全部');
+    await evaluate("events.dispatchEvent(new CustomEvent('wallpaper:changed', { detail: { undoAvailable: true } }))");
+    await checkLayout('显示器 / 全部', { undo: true });
+    async function capture(file) {
+      if (!file) return;
+      await waitFor(() => evaluate("Number(getComputedStyle(document.querySelector('#toast')).opacity) === 0 && !document.querySelector('#toast').classList.contains('is-on')"), 'opening notice to clear');
+      const { data } = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      const png = Buffer.from(data, 'base64');
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1280, 800]);
+      await fsp.writeFile(file, png);
+    }
+    await capture(process.env.WALLSPACE_DETAIL_PNG);
+    const setSideActive = active => evaluate(`monitors[1].active = ${active};
+      events.dispatchEvent(new CustomEvent('displays:changed', { detail: { ok: true, monitors } }))`);
+    await setSideActive(false);
+    await checkLayout('显示器 / 1 台显示器', { undo: true });
+    assert.equal(await evaluate("document.querySelector('#btn-preview-display').getClientRects().length"), 0);
+    await capture(process.env.WALLSPACE_SINGLE_DETAIL_PNG);
+    await setSideActive(true);
+    await click('btn-undo-wallpaper');
+    await checkLayout('显示器 / 全部');
+    await click('btn-save');
+    assert.deepEqual(await evaluate('saved'), ['../assets/motion/coastal-rain.jpg']);
+    for (const target of ['01', '02', '锁屏', '全部']) {
+      await click('btn-monitor');
+      await checkLayout('显示器 / ' + target);
+    }
+    await evaluate("events.dispatchEvent(new CustomEvent('displays:changed', { detail: { ok: false, error: 'offline' } }))");
+    const error = await evaluate("document.querySelector('#btn-monitor').textContent");
+    assert.match(error, /offline/);
+    assert.equal(await evaluate("document.querySelector('#apply-bar').disabled"), true);
+    await checkLayout(error, { retry: true });
+    await click('btn-display-retry');
+    await checkLayout('显示器 / 全部');
+    assert.equal(await evaluate("document.querySelector('#apply-bar').disabled"), false);
+
+    const selectStyle = style => evaluate(`document.querySelector('.mode[data-value="${style}"]').click()`);
+    async function clickApply(style) {
+      const count = await evaluate('applied.length');
+      const point = await evaluate(`(() => {
+        const r = document.querySelector('#apply-bar').getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+      }
+      await waitFor(() => evaluate(`applied.length === ${count + 1}`), 'apply click');
+      const p = await evaluate('applied.at(-1)');
+      assert.equal(p.style, style);
+      assert.equal(p.lockScreen, false);
+      assert.equal(p.monitorId, null);
+      assert.deepEqual(p.topology, [
+        { id: 'main', x: 0, y: 0, width: 1280, height: 800 },
+        { id: 'side', x: 1280, y: 0, width: 900, height: 1600 }
+      ]);
+    }
+    await selectStyle('span');
+    await evaluate("document.querySelector('#btn-monitor').focus()");
+    for (const [key, code] of [['Tab', 9], ['Enter', 13]]) {
+      for (const type of ['keyDown', 'keyUp']) {
+        await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code,
+          text: key === 'Enter' && type === 'keyDown' ? '\r' : '' });
+      }
+      assert.equal(await evaluate('document.activeElement.id'), 'btn-preview-display');
+    }
+    await checkLayout('显示器 / 全部', { preview: '02' });
+    assert.equal(await evaluate('applied.length'), 0);
+    const crop = await evaluate(`(() => {
+      const monitor = document.querySelector('#detail-preview .preview-monitor');
+      const img = monitor.querySelector('img');
+      const m = monitor.getBoundingClientRect(), i = img.getBoundingClientRect();
+      return { x: m.x, y: m.y, width: m.width, height: m.height, dx: i.x - m.x, dy: i.y - m.y,
+        iw: i.width, ih: i.height, nw: img.naturalWidth, nh: img.naturalHeight, clip: getComputedStyle(monitor).overflow };
+    })()`);
+    const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.1, actual + ' vs ' + expected);
+    // The 2180 × 1600 composition is clipped at x=1280 for the right-hand portrait display.
+    const scale = Math.max(2180 / crop.nw, 1600 / crop.nh);
+    assert.equal(crop.clip, 'hidden');
+    near(crop.width, 450);
+    near(crop.height, 800);
+    near(crop.x, 415);
+    near(crop.y, 0);
+    near(crop.iw, crop.nw * scale / 2);
+    near(crop.ih, crop.nh * scale / 2);
+    near(crop.dx, ((2180 - crop.nw * scale) / 2 - 1280) / 2);
+    near(crop.dy, (1600 - crop.nh * scale) / 4);
+    await capture(process.env.WALLSPACE_SIDE_DETAIL_PNG);
+    await clickApply('span');
+    await selectStyle('fill');
+    await click('btn-preview-display');
+    await checkLayout('显示器 / 全部');
+    await click('btn-preview-display');
+    await checkLayout('显示器 / 全部', { preview: '02' });
+    near(await evaluate("document.querySelector('.preview-monitor').getBoundingClientRect().width"), 450);
+    await clickApply('fill');
+    await setSideActive(false);
+    await checkLayout('显示器 / 1 台显示器');
+    near(await evaluate("document.querySelector('.preview-monitor').getBoundingClientRect().width"), 1280);
+    assert.equal(await evaluate("document.querySelector('#apply-bar').disabled"), false);
+    await setSideActive(true);
+    await checkLayout('显示器 / 全部');
+  });

@@ -135,7 +135,7 @@ async function bingCn() {
         out.push({
           id: 'bing:' + (im.startdate || '') + ':' + (im.hsh || base.slice(-12)),
           source: 'bing', sourceLabel: 'BING / 每日',
-          title: im.title || '每日一图', authorRole: 'creator', author: author.trim(), description: copy,
+          title: im.title || '每日一图', author: author.trim(), description: copy,
           tags: [...new Set([...words, '每日', '风景', 'bing'])], tagsCn: ['每日', '风景'],
           width: 1920, height: 1080, ratio: '16:9', tone: toneFrom(words),
           thumbUrl: BING + base + '_640x360.jpg',
@@ -267,7 +267,7 @@ async function nekos() {
         out.push({
           id, source: 'nekos', sourceLabel: 'NEKOS / SFW',
           title: `${cat.toUpperCase()} — ${r.artist_name || 'Unknown'}`,
-          authorRole: 'creator', author: r.artist_name || 'Unknown', description: 'SFW 动漫插画 · nekos.best',
+          author: r.artist_name || 'Unknown', description: 'SFW 动漫插画 · nekos.best',
           tags: [cat, 'anime', '动漫', '二次元', 'sfw'], tagsCn: ['动漫', '二次元'],
           width: dim.width || null, height: dim.height || null,
           ratio: ratioOf(dim.width, dim.height), tone: 'neutral',
@@ -316,7 +316,7 @@ function commonsItems(payload) {
     const words = (`${title} ${description}`.toLowerCase().match(/[a-z]+/g) || []).filter(word => Object.hasOwn(TAG_CN, word));
     items.push({
       id: `commons:${page.pageid}`, source: 'commons', sourceLabel: 'WIKIMEDIA COMMONS', title,
-      authorRole: 'creator', author: commonsText(meta.Artist?.value).slice(0, 160) || 'Wikimedia Commons', description,
+      author: commonsText(meta.Artist?.value).slice(0, 160) || 'Wikimedia Commons', description,
       tags: [...new Set(words)], tagsCn: [...new Set(words.map(word => TAG_CN[word]))],
       width: image.width, height: image.height, ratio: ratioOf(image.width, image.height), tone: toneFrom(words),
       thumbUrl: image.thumburl, fullUrl: image.url, pageUrl: image.descriptionurl,
@@ -367,7 +367,7 @@ async function unsplash(cred, query, _genre, { signal } = {}) {
     { signal, headers: { Authorization: `Client-ID ${cred.unsplash}` } });
   return (d.results || []).map(i => ({
     id: 'unsplash:' + i.id, source: 'unsplash', sourceLabel: 'UNSPLASH',
-    title: i.alt_description || i.description || 'Untitled', authorRole: 'creator', author: (i.user && i.user.name) || 'Unknown',
+    title: i.alt_description || i.description || 'Untitled', author: (i.user && i.user.name) || 'Unknown',
     description: i.description || '', tags: (i.tags || []).map(t => t.title || t).slice(0, 8), tagsCn: [],
     width: i.width, height: i.height, ratio: ratioOf(i.width, i.height), tone: null,
     thumbUrl: i.urls.small, fullUrl: i.urls.regular, originalUrl: i.urls.raw || i.urls.full,
@@ -381,7 +381,7 @@ async function pexels(cred, query, _genre, { signal } = {}) {
     { signal, headers: { Authorization: cred.pexels } });
   return (d.photos || []).map(i => ({
     id: 'pexels:' + i.id, source: 'pexels', sourceLabel: 'PEXELS',
-    title: i.alt || `Photograph ${i.id}`, authorRole: 'creator', author: i.photographer || 'Unknown', description: '',
+    title: i.alt || `Photograph ${i.id}`, author: i.photographer || 'Unknown', description: '',
     tags: (i.alt || '').toLowerCase().split(/\s+/).slice(0, 8), tagsCn: [],
     width: i.width, height: i.height, ratio: ratioOf(i.width, i.height), tone: null,
     thumbUrl: i.src.medium, fullUrl: i.src.large2x || i.src.original, originalUrl: i.src.original,
@@ -417,25 +417,14 @@ function transientDetail(error) {
     error.status === 408 || (error.status >= 500 && error.status < 600);
 }
 
-function wallhavenFields(data, origin) {
-  const tags = (Array.isArray(data.tags) ? data.tags : []).flatMap(tag => {
-    if (typeof tag === 'string') tag = { name: tag };
-    if (typeof tag?.name !== 'string' || !tag.name.trim()) return [];
-    return [{ name: tag.name.trim(), id: /^[1-9]\d*$/.test(tag.id) && Number.isSafeInteger(Number(tag.id)) ? Number(tag.id) : null,
-      category: String(tag.category || ''), aliases: [tag.alias, ...(Array.isArray(tag.aliases) ? tag.aliases : [])]
-        .filter(value => typeof value === 'string').flatMap(value => value.split(',')).map(alias => alias.trim()).filter(Boolean), origin }];
-  });
-  const colors = (Array.isArray(data.colors) ? data.colors : []).filter(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)).slice(0, 8);
-  const sources = Object.fromEntries(['tags', 'category', 'id', 'purity', 'colors', 'width', 'height', 'title', 'description']
-    .map(field => [field, origin]));
-  return { tags, category: data.category, colors, origin, sources, id: data.id, purity: data.purity,
-    title: typeof data.title === 'string' ? data.title : '', description: typeof data.description === 'string' ? data.description : '',
-    width: Number.isSafeInteger(data.dimension_x) && data.dimension_x > 0 ? data.dimension_x : 0,
-    height: Number.isSafeInteger(data.dimension_y) && data.dimension_y > 0 ? data.dimension_y : 0 };
+function wallhavenTagNames(tags) {
+  if (!Array.isArray(tags)) return [];
+  return tags.map(tag => typeof tag === 'string' ? tag : tag?.name)
+    .filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean);
 }
 
 const wallhavenTagCache = new Map();
-async function wallhavenTags(item, access, signal, expectedCategory, withFields = false) {
+async function wallhavenTags(item, access, signal, expectedCategory) {
   const id = /^wallhaven:([a-z0-9]+)$/.exec(item.id)?.[1];
   signal?.throwIfAborted();
   if (!id || item.source !== 'wallhaven') return [];
@@ -446,43 +435,27 @@ async function wallhavenTags(item, access, signal, expectedCategory, withFields 
       { ...wallhavenRequest(access), signal, timeout: expectedCategory === 'anime' ? 4000 : 2200 });
     const { data } = await request().catch(error => {
       signal?.throwIfAborted();
-      if (!expectedCategory || !transientDetail(error)) throw error;
+      if (!transientDetail(error)) throw error;
       return request();
     });
     signal?.throwIfAborted();
-    if (data?.id !== id || access.mask[ratings.indexOf(data.purity)] !== '1') return withFields ? null : [];
-    detail = { ...wallhavenFields(data, 'wallhaven-detail'), scope: wallhavenScope(access),
-      fullUrl: /^https:\/\/w\.wallhaven\.cc\/full\//.test(data.path) ? data.path : '',
-      thumbUrl: [data.thumbs?.original, data.thumbs?.small].find(url => /^https:\/\/th\.wallhaven\.cc\//.test(url)) || '' };
+    if (data?.id !== id || access.mask[ratings.indexOf(data.purity)] !== '1') return [];
+    detail = { category: data.category, purity: data.purity, tags: wallhavenTagNames(data.tags) };
     if (wallhavenTagCache.size >= 256) wallhavenTagCache.delete(wallhavenTagCache.keys().next().value);
     wallhavenTagCache.set(key, detail);
   }
-  if (expectedCategory && (detail.category !== expectedCategory || detail.purity !== item.purity)) return [];
-  if (withFields && (item.purity && item.purity !== detail.purity ||
-      item.evidence?.category && item.evidence.category !== detail.category)) return null;
-  return withFields ? detail : detail.tags;
+  if (detail.category !== expectedCategory || detail.purity !== item.purity) return [];
+  return detail.tags;
 }
 
-async function recoverWallhavenItem(id, access, signal) {
-  const evidence = await wallhavenTags({ id, source: 'wallhaven' }, access, signal, undefined, true);
-  if (signal.aborted || !evidence?.fullUrl || evidence.scope !== wallhavenScope(access) ||
-      id !== 'wallhaven:' + evidence.id || access.mask[ratings.indexOf(evidence.purity)] !== '1') return null;
-  return { id, source: 'wallhaven', sourceLabel: 'WALLHAVEN', purity: evidence.purity, evidence,
-    title: evidence.title || 'Wallhaven · ' + evidence.id, description: evidence.description,
-    tags: [evidence.category, ...evidence.tags.map(tag => tag.name)].filter(Boolean),
-    width: evidence.width, height: evidence.height, ratio: ratioOf(evidence.width, evidence.height),
-    fullUrl: evidence.fullUrl, originalUrl: evidence.fullUrl, thumbUrl: evidence.thumbUrl,
-    pageUrl: 'https://wallhaven.cc/w/' + evidence.id };
-}
-
-async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, recall = false, useQueryGenre = true, ratio, resolution, sort, signal, access = wallhavenAccess() } = {}) {
+async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, useQueryGenre = true, ratio, resolution, sort, signal, access = wallhavenAccess() } = {}) {
   if (!Number.isSafeInteger(page) || page < 1) throw new Error('Invalid Wallhaven page');
   genre = normalizeGenre(genre);
   if (access.mask === '000' || resolution === 'unknown' || (animeOnly === false && genre === 'anime')) return { items: [], total: 0, nextPage: null };
   const anime = animeOnly === true || genre === 'anime';
   const photo = !anime && (animeOnly === false || genre === 'people');
   const subjectGenre = genreIds.includes(genre) && genre !== 'all';
-  const verifyScene = !recall && anime && isNonPeopleGenre(genre);
+  const verifyScene = anime && isNonPeopleGenre(genre);
   const pagesPerList = verifyScene ? WALLHAVEN_PAGE_SIZE / DETAIL_PAGE_SIZE : 1;
   const listPage = Math.ceil(page / pagesPerList);
   const offset = ((page - 1) % pagesPerList) * DETAIL_PAGE_SIZE;
@@ -497,13 +470,13 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, r
     order: 'desc', page: String(listPage) });
   if (minEdge) params.set('atleast', `${minEdge}x${minEdge}`);
   if (Object.hasOwn(WALLHAVEN_RATIOS, ratio)) params.set('ratios', WALLHAVEN_RATIOS[ratio]);
-  const exactTag = !recall && !photo && !verifyScene && characterQuery(query, anime ? 'anime' : genre)?.wallhavenTag;
-  const photoTag = !recall && photo && genre !== 'abstract';
+  const exactTag = !photo && !verifyScene && characterQuery(query, anime ? 'anime' : genre)?.wallhavenTag;
+  const photoTag = photo && genre !== 'abstract';
   const terms = [tag && !(exactTag && genre === 'people') && '+' + tag, exactTag ? 'id:' + exactTag.id : query,
     verifyScene && ANIME_PERSON_EXCLUSIONS, verifyScene && (genre === 'animals' ? '-mask -furry -scenery -backpacks -riding -shoe -architecture -building -tram' : '-viewer'),
     verifyScene && genre === 'space' && '-liminal -negative', photoTag && '+photography',
     photo && categories !== '001' && '-anime -manga', photo && PHOTO_EXCLUSIONS].filter(Boolean).join(' ');
-  if (terms || query) params.set('q', recall ? query : terms);
+  if (terms || query) params.set('q', terms);
   const request = () => json(`https://wallhaven.cc/api/v1/search?${params}`, { timeout: 6000, signal, ...wallhavenRequest(access) });
   // A public list has 24 rows but usually no tags. Keep its order across smaller
   // verified pages so browsing does not skip unchecked rows or burst 24 detail calls.
@@ -512,18 +485,17 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, r
   const cached = (offset || stored?.retryFirstWindow) && stored;
   signal?.throwIfAborted();
   const response = cached && Date.now() - cached.at < WALLHAVEN_TTL ? cached.response : await request().catch(async error => {
-    if (recall || signal?.aborted || error.code !== 'ECONNRESET') throw error;
+    if (signal?.aborted || error.code !== 'ECONNRESET') throw error;
     await new Promise(resolve => setTimeout(resolve, 300));
     return request();
   });
   if (!Array.isArray(response.data)) throw new Error('Unexpected Wallhaven response');
-  const verifyAbstract = !recall && photo && genre === 'abstract';
+  const verifyAbstract = photo && genre === 'abstract';
   if (verifyScene && response !== cached?.response) {
     if (animeListPages.size >= 24) animeListPages.delete(animeListPages.keys().next().value);
     animeListPages.set(listKey, { at: Date.now(), response });
   }
   const rows = verifyScene ? response.data.slice(offset, offset + DETAIL_PAGE_SIZE) : response.data;
-  const scope = wallhavenScope(access);
   const candidates = rows.flatMap(image => {
     const thumbnail = [image.thumbs?.original, image.thumbs?.small]
       .find(url => /^https:\/\/th\.wallhaven\.cc\//.test(url || ''));
@@ -538,14 +510,13 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, r
     const imageRatio = ratioOf(image.dimension_x, image.dimension_y);
     if ((Object.hasOwn(resolutionFloors, resolution) && resolutionTier({ width: image.dimension_x, height: image.dimension_y }) !== resolution) ||
         (ratio && ratio !== 'any' && imageRatio !== ratio)) return [];
-    const tags = [...new Set([image.category, exactTag?.name, ...(image.tags || []).map(tag => typeof tag === 'string' ? tag : tag?.name)].filter(Boolean))];
+    const tags = [...new Set([image.category, exactTag?.name, ...wallhavenTagNames(image.tags)].filter(Boolean))];
     const labels = { anime: '动漫', people: '人物' };
     const categoryGenres = Object.hasOwn(labels, image.category) ? [image.category] : [];
-    const inferGenre = !recall && useQueryGenre && subjectGenre && !verifyAbstract && !verifyScene;
+    const inferGenre = useQueryGenre && subjectGenre && !verifyAbstract && !verifyScene;
     const label = (typeof image.title === 'string' && image.title.trim()) ||
       tags.filter(tag => tag !== image.category).slice(0, 3).join(' / ');
     const item = {
-      evidence: { ...wallhavenFields(image, 'wallhaven-list'), scope }, authorRole: 'uploader',
       id: 'wallhaven:' + image.id, purity: image.purity, source: 'wallhaven', sourceLabel: 'WALLHAVEN',
       title: exactTag ? `${exactTag.name} · ${image.id}` : label || `Wallhaven · ${image.id}`,
       author: image.uploader?.username || 'Wallhaven community', description: typeof image.description === 'string' ? image.description : '',
@@ -562,7 +533,7 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, r
   });
   const eligible = item => matchesAnimeStyle(item, anime ? true : photo ? false : undefined, genre)
     && (!verifyScene || matchesGenre(item, genre));
-  let items = recall ? candidates : candidates.filter(eligible);
+  let items = candidates.filter(eligible);
   if (verifyScene || (verifyAbstract && !items.length)) {
     const missing = candidates.filter(item => {
       if (verifyScene) {
@@ -576,13 +547,12 @@ async function wallhavenPage({ query = '', page = 1, genre = 'all', animeOnly, r
     const verified = await Promise.all(candidates.map(async item => {
       if (!sample.has(item)) return item;
       try {
-        const tags = await wallhavenTags(item, access, signal, verifyScene ? 'anime' : 'general');
-        if (tags.length) {
-          const names = tags.map(tag => tag.name);
+        const names = await wallhavenTags(item, access, signal, verifyScene ? 'anime' : 'general');
+        if (names.length) {
           if (verifyScene && !matchesGenre({ tags: ['anime', ...names] }, genre)) return null;
           const title = item.title === 'Wallhaven · ' + item.id.slice('wallhaven:'.length)
             ? names.slice(0, 3).join(' / ') : item.title;
-          return { ...item, title, tags: [...item.tags, ...names], evidence: { ...item.evidence, tags: [...item.evidence.tags, ...tags] } };
+          return { ...item, title, tags: [...item.tags, ...names] };
         }
       } catch (error) {
         signal?.throwIfAborted();
@@ -774,4 +744,4 @@ async function searchOnline(credentials, query, selectedSource = 'all', genre = 
 // Exported so the anime index can be warmed once, serially, into the local
 // cache; concurrent cold requests are what trip the TLS reset.
 module.exports = { loadAll, loadCached, searchOnline, ratioOf, TAG_CN, animeGithub, commonsCollection,
-  wallhavenPage, wallhavenTags, recoverWallhavenItem, wallhavenAccess, wallhavenScope, wallhavenRequest, wallhavenFields, saveWallhavenIndex, wallhavenGenres: genreIds };
+  wallhavenPage, wallhavenTags, wallhavenAccess, wallhavenScope, wallhavenRequest, saveWallhavenIndex, wallhavenGenres: genreIds };

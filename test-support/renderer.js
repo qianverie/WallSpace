@@ -92,10 +92,7 @@ function harness(overrides = {}, reduced = true) {
   const schedule = map => fn => { map.set(++serial, fn); return serial; };
   const images = [];
   const media = Object.assign(new Surface(), { matches: reduced });
-  let similarId = 0;
   const api = {
-    beginSimilar: () => ({ generation: 0, requestId: ++similarId }),
-    similarCurrent: () => true,
     bootstrap: () => new Promise(() => {}),
     readStatus: async () => ({}),
     on: (name, fn) => events.set(name, fn),

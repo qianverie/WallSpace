@@ -113,43 +113,40 @@
     <div class="detail-chrome">
       <div class="detail-top">
         <span id="detail-index">01 / 000</span>
-        <button class="preview-monitor-tag" id="preview-monitor" type="button" hidden></button>
         <span id="detail-hint" data-i18n="detailPureHint">按住空格纯净预览 · 0 复位构图</span>
-        <span id="btn-close" data-i18n="close">关闭</span>
+        <button id="btn-close" type="button" data-i18n="close">关闭</button>
       </div>
       <div class="detail-copy">
         <div id="detail-source">SOURCE</div>
         <h2 id="detail-title">TITLE</h2>
+        <button id="btn-rename-favorite" type="button" data-i18n="renameFavorite" hidden>重命名</button>
         <div id="detail-author"></div>
         <div id="detail-tags"></div>
       </div>
       <div class="detail-side">
-        <span id="btn-fav" data-i18n="save">收藏</span>
-        <button id="btn-rename-favorite" type="button" data-i18n="renameFavorite" hidden>重命名</button>
-        <span id="btn-save" data-i18n="saveImageAs">导出原图</span>
-        <button id="btn-export-framed" type="button" data-i18n="exportFramed">导出当前构图</button>
-        <button type="button" id="btn-similar" data-i18n="similar">找相似壁纸</button>
-        <span id="btn-source" data-i18n="sourceLink">来源 ↗</span>
-        <span class="side-sep" aria-hidden="true"></span>
-        <button id="btn-monitor" type="button">显示器 / 全部</button>
-        <button id="btn-display-retry" type="button" data-i18n="retryMore" hidden>重试加载</button>
-        <button id="btn-save-framing" type="button" data-i18n="saveFraming">保存构图</button>
-        <button id="btn-reset-framing" type="button" data-i18n="resetFraming">重置构图</button>
-        <button id="btn-undo-wallpaper" type="button" data-i18n="undoWallpaper" hidden>撤销上次应用</button>
-        <button id="btn-finish-recovery" type="button" aria-haspopup="dialog" hidden></button>
+        <div class="detail-action-group">
+          <button id="btn-fav" type="button" data-i18n="save">收藏</button>
+          <button id="btn-save" type="button" data-i18n="saveImageAs">导出原图</button>
+        </div>
+        <div class="detail-action-group">
+          <div class="detail-monitor-row">
+            <button id="btn-monitor" type="button">显示器 / 全部</button>
+            <button id="btn-preview-display" type="button" hidden></button>
+          </div>
+          <button id="btn-display-retry" type="button" data-i18n="retryMore" hidden>重试加载</button>
+          <button id="btn-save-framing" type="button" data-i18n="saveFraming">保存构图</button>
+          <button id="btn-reset-framing" type="button" data-i18n="resetFraming">重置构图</button>
+          <button id="btn-undo-wallpaper" type="button" data-i18n="undoWallpaper" hidden>撤销上次应用</button>
+        </div>
       </div>
       <div id="mode-scale"></div>
       <button type="button" id="apply-bar"><span id="apply-label" data-i18n="apply">应用到桌面</span><span id="apply-arrow" aria-hidden="true">↗</span></button>
       <div id="receipt" role="status"></div>
       <div id="recovery-note" role="status" hidden></div>
+      <button id="btn-finish-recovery" type="button" aria-haspopup="dialog" hidden></button>
     </div>
   </section>
 
-  <dialog id="similar-dialog" aria-labelledby="similar-title">
-    <header><h2 id="similar-title" data-i18n="similar">找相似壁纸</h2><button type="button" id="similar-close" data-i18n="close">关闭</button></header>
-    <p id="similar-status" role="status"></p>
-    <div id="similar-grid"></div>
-  </dialog>
   <section id="settings" aria-hidden="true">
     <div class="settings-inner">
       <div class="settings-head">
