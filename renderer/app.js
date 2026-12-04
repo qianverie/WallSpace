@@ -938,13 +938,21 @@ function paintAiBanner() {
 }
 
 let aiRequestId = 0;
-let aiResultsRequest, detailSearchOrigin;
+let aiResultsRequest, detailSearchRequest;
+const revokedWallhavenTags = new Set();
 
-function revokeSearchDetail(request, tagId) {
-  if (detailSearchOrigin && detailSearchOrigin.request === request && detailSearchOrigin.tagId === tagId) {
+function withdrawSearchResults(request, tagId) {
+  if (!tagId) return;
+  const tag = 'wallhaven:id:' + tagId;
+  if (detailSearchRequest === request && S.current?.source === 'wallhaven' && S.current.tags?.includes(tag)) {
     closeDetail();
     if ($('#detail').classList.contains('is-closing')) finishDetailClose();
   }
+  if (!S.aiResults || aiResultsRequest !== request) return;
+  if (revokedWallhavenTags.has(tag)) return;
+  revokedWallhavenTags.add(tag);
+  // A stopped search still owns its displayed cards, but cannot publish another snapshot.
+  if (!S.aiBusy || request !== aiRequestId) updateAiResults(S.aiMeta, request);
 }
 
 function cancelAiSearch() {
@@ -969,8 +977,17 @@ function exitAiResults() {
   renderSearch();
 }
 
-function updateAiResults(result) {
-  aiResultsRequest = aiRequestId;
+function updateAiResults(result, request = aiRequestId) {
+  if (request !== aiResultsRequest) revokedWallhavenTags.clear();
+  aiResultsRequest = request;
+  if (revokedWallhavenTags.size) {
+    const keep = item => item.source !== 'wallhaven' || !item.tags?.some(tag => revokedWallhavenTags.has(tag));
+    const items = (result.items || []).filter(keep);
+    const excludedBySize = (result.excludedBySize || []).filter(keep);
+    const channels = result.channels?.map(channel => channel.name.toLowerCase() === 'wallhaven'
+      ? { ...channel, count: items.filter(item => item.source === 'wallhaven').length } : channel);
+    result = { ...result, items, excludedBySize, channels };
+  }
   S.aiResults = [...(result.items || []), ...(result.excludedBySize || [])];
   S.aiMeta = result;
   paintAiBanner();
@@ -1008,7 +1025,7 @@ async function submitAiSearch() {
   } catch {
     result = { ok: false };
   }
-  revokeSearchDetail(id, result?.revokedWallhavenTagId);
+  withdrawSearchResults(id, result?.revokedWallhavenTagId);
   if (id !== aiRequestId) return;
   S.aiBusy = false;
   paintAiMode();
@@ -2004,9 +2021,7 @@ function receiveWallhavenAccess(access) {
 }
 
 function openDetail(item, card, direction = 0) {
-  const tagId = S.aiMeta?.identity?.wallhavenTag?.id;
-  detailSearchOrigin = tagId && item.source === 'wallhaven' && item.tags?.includes('wallhaven:id:' + tagId) &&
-    S.aiResults?.includes(item) ? { request: aiResultsRequest, tagId } : null;
+  detailSearchRequest = S.aiResults?.includes(item) ? aiResultsRequest : null;
   if (!$('#detail').classList.contains('is-open')) detailReturnFocus = document.activeElement;
   clearTimeout(detailCloseTimer);
   cancelPreviewGesture();
@@ -2117,7 +2132,7 @@ function finishDetailClose() {
   d.setAttribute('aria-hidden', 'true');
   $('#chrome').inert = $('#grid').inert = false;
   S.current = null;
-  detailSearchOrigin = null;
+  detailSearchRequest = null;
   $('#detail-preview').replaceChildren();
   if (detailReturnFocus?.isConnected) detailReturnFocus.focus({ preventScroll: true });
   detailReturnFocus = null;
@@ -3357,7 +3372,7 @@ function bindApiEvents() {
   if (apiEventsBound) return;
   apiEventsBound = true;
   api.on('ai:progress', ({ id, result }) => {
-    revokeSearchDetail(id, result.revokedWallhavenTagId);
+    withdrawSearchResults(id, result.revokedWallhavenTagId);
     if (S.aiBusy && id === aiRequestId) updateAiResults(result);
   });
   api.on('wallpaper:applyProgress', stage => {

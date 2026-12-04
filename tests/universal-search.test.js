@@ -572,3 +572,91 @@ test('explicit request and tag withdrawal closes streamed detail and invalidates
   save.fire('click');
   assert.deepEqual(calls, { export: 0, apply: 0 });
 });
+
+for (const delivery of ['progress', 'final']) {
+  test('stopped search withdraws retained cards on late ' + delivery, async () => {
+    const requests = [], canceled = [], exported = [], applied = [];
+    const h = harness({
+      aiSearch: id => new Promise(resolve => requests.push({ id, resolve })),
+      aiCancel: id => canceled.push(id),
+      readStatus: async () => ({ ok: true, monitors }),
+      saveImageAs: async item => { exported.push(item); return { ok: true }; },
+      apply: async ({ item }) => { applied.push(item); return { ok: true, style: 'fill', targetCount: 1 }; }
+    }, false);
+    const old = { source: 'wallhaven', id: 'wallhaven:x', tags: ['wallhaven:id:11'], title: 'Archer',
+      medium: 'illustration', fullUrl: 'https://w.wallhaven.cc/x.jpg', width: 3840, height: 2160 };
+    const other = { ...old, source: 'konachan', id: 'konachan:1' };
+    const next = { ...old, fullUrl: 'https://w.wallhaven.cc/next.jpg' };
+    const frame = { ok: true, items: [old, other], identity: { name: 'archer', wallhavenTag: { id: 11 } } };
+    const withdrawal = { ...frame, revokedWallhavenTagId: 11 };
+    const progress = (request, result) => h.events.get('ai:progress')({ id: request.id, result });
+    const cards = h.run('cardsById');
+    const open = async card => {
+      card.fire('click');
+      await h.images.at(-1).onload();
+      await new Promise(setImmediate);
+      assert.equal(h.run('previewReady()'), true);
+    };
+    const act = async () => {
+      h.$('#btn-save').fire('click');
+      h.$('#apply-bar').fire('click');
+      await new Promise(setImmediate);
+    };
+
+    h.state.animeOnly = true;
+    h.$('#search').value = 'Archer';
+    const firstSearch = h.run('submitAiSearch()');
+    const first = requests[0];
+    progress(first, frame);
+    h.$('#btn-ai-cancel').fire('click');
+    assert.deepEqual(canceled, [first.id]);
+    assert.ok(h.run('aiRequestId') > first.id);
+    const oldCard = cards.get(old.id);
+    await open(oldCard);
+    assert.equal(h.state.current, old);
+    if (delivery === 'progress') progress(first, withdrawal);
+    else {
+      first.resolve(withdrawal);
+      await firstSearch;
+    }
+    assert.deepEqual(Array.from(cards.keys()), [other.id]);
+    assert.deepEqual(Array.from(h.state.filtered), [other]);
+    assert.equal(oldCard.isConnected, false);
+    assert.equal(h.state.current, null);
+    oldCard.fire('click');
+    assert.equal(h.state.current, null);
+    await act();
+    assert.deepEqual(exported, []);
+    assert.deepEqual(applied, []);
+
+    await open(cards.get(other.id));
+    progress(first, withdrawal);
+    await act();
+    assert.deepEqual(exported, [other]);
+    assert.deepEqual(applied, [other]);
+    h.$('#btn-close').fire('click');
+    const nextSearch = h.run('submitAiSearch()');
+    const second = requests[1];
+    const nextFrame = { ...frame, items: [next] };
+    progress(second, nextFrame);
+    await open(cards.get(next.id));
+    progress(first, withdrawal);
+    if (delivery === 'progress') {
+      first.resolve(withdrawal);
+      await firstSearch;
+    }
+    assert.equal(h.state.current, next);
+    assert.deepEqual(Array.from(h.state.filtered), [next]);
+    await act();
+    assert.deepEqual(exported, [other, next]);
+    assert.deepEqual(applied, [other, next]);
+
+    const final = { ...nextFrame, excludedBySize: [next] };
+    if (delivery === 'progress') progress(second, { items: [], revokedWallhavenTagId: 11 });
+    else final.revokedWallhavenTagId = 11;
+    second.resolve(final);
+    await nextSearch;
+    assert.equal(cards.has(next.id), false);
+    assert.equal(h.state.aiResults.length, 0);
+  });
+}
