@@ -7,7 +7,7 @@
 
 const crypto = require('node:crypto');
 const { get, json, sourceCooldown, deadline, within, searchStatus } = require('./fetch');
-const { matchesTone, matchesBucket, resolutionTier, characterQuery, discoverIdentity, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
+const { sceneTranslations, matchesTone, matchesBucket, resolutionTier, characterQuery, discoverIdentity, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
 const { resolveTag, verifyProposal, literalSafePair } = require('./tag-identity');
 const { searchCharacter } = require('./character-sources');
 const { wallhavenAccess } = require('./providers');
@@ -219,15 +219,7 @@ const CN_EN_LEXICON = [
   ['狐狸', 'fox'], ['雪狐', 'arctic fox'], ['白狼', 'white wolf'], ['狼', 'wolf'], ['老虎', 'tiger'], ['狮子', 'lion'],
   ['熊猫', 'panda'], ['鲸鱼', 'whale'], ['海豚', 'dolphin'], ['水母', 'jellyfish'], ['猫头鹰', 'owl'],
   ['老鹰', 'eagle'], ['蝴蝶', 'butterfly'], ['兔子', 'rabbit'], ['鹿', 'deer'], ['鸟', 'bird'], ['动物', 'animal wildlife'],
-  ['樱花', 'sakura cherry blossom'], ['桃花', 'peach blossom'], ['向日葵', 'sunflower'], ['玫瑰', 'rose'], ['花海', 'flower field'], ['花', 'flower'],
-  ['雪山', 'snow mountain'], ['富士山', 'mount fuji'], ['山脉', 'mountain'], ['森林', 'forest'], ['竹林', 'bamboo forest'],
-  ['大海', 'ocean sea'], ['海边', 'coast beach'], ['海浪', 'ocean wave'], ['海', 'ocean'],
-  ['日落', 'sunset'], ['夕阳', 'sunset'], ['晚霞', 'sunset sky'], ['日出', 'sunrise'], ['云海', 'sea of clouds'], ['云', 'clouds'],
-  ['星空', 'starry night sky'], ['银河', 'milky way galaxy'], ['星云', 'nebula'], ['极光', 'aurora'], ['月亮', 'moon'], ['宇宙', 'space galaxy'], ['太空', 'outer space'],
-  ['雨夜', 'rainy night'], ['下雨', 'rain'], ['下雪', 'snow'], ['雪景', 'winter snow'], ['冬天', 'winter'], ['秋天', 'autumn'], ['枫叶', 'autumn maple'], ['夏天', 'summer'], ['春天', 'spring'],
-  ['东京', 'tokyo'], ['京都', 'kyoto'], ['上海', 'shanghai'], ['香港', 'hong kong'], ['纽约', 'new york'], ['巴黎', 'paris'],
-  ['城市', 'cityscape'], ['夜景', 'night city'], ['街道', 'street'], ['建筑', 'architecture'], ['城堡', 'castle'], ['桥梁', 'bridge'],
-  ['风景', 'landscape scenery'], ['自然', 'nature'], ['沙漠', 'desert'], ['瀑布', 'waterfall'], ['湖泊', 'lake'],
+  ...sceneTranslations,
   ['跑车', 'sports car'], ['汽车', 'car'], ['摩托', 'motorcycle'], ['飞机', 'aircraft'], ['火车', 'train'], ['电车', 'train'],
   ['动漫', 'anime'], ['少女', 'girl'], ['美女', 'portrait woman'], ['明星', 'celebrity portrait'], ['人物', 'portrait']
 ];

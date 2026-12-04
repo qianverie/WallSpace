@@ -25,7 +25,7 @@ function reader(fetchFn, signal) {
           const response = await fetchFn(url, { ...options, headers: { 'User-Agent': 'WallSpace/2.1 (https://github.com/qianverie/WallSpace)', ...options.headers },
             redirect: 'error', signal: timer.signal });
           if (!response.ok) throw Object.assign(Error('HTTP ' + response.status), { code: 'HTTP_' + response.status });
-          if (response.status === 206 || /rel="next"/u.test(response.headers?.get?.('link') || '')) throw Object.assign(Error('Partial page'), { code: 'INCOMPLETE' });
+          if (response.status === 206 || /;\s*rel\s*=\s*(?:"next"|next)(?=\s*[,;]|\s*$)/iu.test(response.headers?.get?.('link') || '')) throw Object.assign(Error('Partial page'), { code: 'INCOMPLETE' });
           return JSON.parse(await response.text());
         })(), timer.signal);
       } catch (error) {
@@ -154,6 +154,10 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
   }
   const workFor = async words => workResult(await Promise.all(unique(words).map(word => lookup(word, 3))));
   function unresolvedWork(result) {
+    if (result.overflow && result.row) {
+      incomplete = true;
+      return { ...waiting('unconfirmed'), workTag: result.row.title };
+    }
     if (result.status === 'incomplete') { incomplete = true; return waiting('unconfirmed'); }
     if (result.status === 'ambiguous_work') return waiting(result.status);
   }
@@ -171,27 +175,31 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
         code: error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'FAILED', retryAt: error.retryAt });
     });
     const pages = results.filter(r => r.status === 'fulfilled').map(r => r.value);
-    return { records: pages.flatMap(p => p.records), complete: pages.every(p => p.complete),
+    return { records: pages.flatMap(p => p.records), complete: pages.every(p => p.complete) &&
+      !results.some(r => r.status === 'rejected' && r.reason?.code === 'INCOMPLETE'),
       unavailable: pages.length !== results.length };
   };
   async function mappedWork(words, requireAll) {
     const pages = [];
     const spellings = [];
+    let overflow = false;
     for (const word of unique(words).slice(0, 2)) {
       const directory = await records(word, 'subjects');
       if (!directory.complete || requireAll && directory.unavailable) return { status: 'incomplete' };
       for (const r of directory.records.filter(r => r.exact)) {
         const aliases = r.names.filter(n => key(n) !== key(word));
-        spellings.push(...aliases);
-        if (aliases.length > 4) return { status: 'incomplete' };
-        for (const alias of aliases) {
+        if (aliases.length > 4) overflow = true;
+        for (const alias of aliases.slice(0, 4)) {
+          spellings.push(alias);
           const page = await lookup(alias, 3);
           pages.push(page);
           if (page.rows.length) sources.push(r.source + ':' + r.id);
         }
       }
     }
-    return { ...workResult(pages), spellings };
+    const result = workResult(pages);
+    if (overflow && !result.row) return { status: 'incomplete' };
+    return { ...result, spellings, overflow };
   }
   async function findWork(labels, aliases, requireAll = false) {
     // Check every spelling supplied by the user. Generated translations are
@@ -206,7 +214,8 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
     const blocked = checked.find(r => r.status === 'incomplete') || checked.find(r => r.status === 'ambiguous_work');
     if (blocked) return blocked;
     const hits = checked.filter(r => r.row);
-    if (hits.length) return { ...uniqueWork(hits.map(r => r.row)), spellings: hits.flatMap(r => r.spellings || []) };
+    if (hits.length) return { ...uniqueWork(hits.map(r => r.row)), spellings: hits.flatMap(r => r.spellings || []),
+      overflow: hits.some(r => r.overflow) };
     const other = await workFor(aliases.filter(w => !labels.includes(w)).slice(0, 6));
     return other.status === 'empty' ? mappedWork(aliases, requireAll || labels.length > 1) : other;
   }
@@ -235,8 +244,14 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
           sources.push(r.source + ':' + r.id);
           let originalAlias = true;
           if (r.needsOriginalAlias) {
-            const page = await api('wiki_pages/' + encodeURIComponent(c.tag), { only: 'title,other_names' });
-            originalAlias = page?.title === c.tag && Array.isArray(page.other_names) && page.other_names.some(n => key(n) === key(name));
+            try {
+              const page = await api('wiki_pages/' + encodeURIComponent(c.tag), { only: 'title,other_names' });
+              originalAlias = page?.title === c.tag && Array.isArray(page.other_names) && page.other_names.some(n => key(n) === key(name));
+            } catch {
+              parent?.throwIfAborted();
+              incomplete = true;
+              continue;
+            }
           }
           if (r.exact && r.complete && originalAlias) hits.push(c);
           else if (work) suggested.push(c);
@@ -316,6 +331,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
       if (matches.length > 1 || results.some(r => r.status === 'ambiguous_work')) return waiting('ambiguous_work');
       if (matches.length) {
         const direction = matches[0];
+        incomplete ||= Boolean(direction.overflow);
         work = direction.row;
         name = direction.name;
         workName = direction.series;
@@ -325,7 +341,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
     if (!work) return waiting('unconfirmed');
     const labels = unique([workName, work.title, ...works]);
     qualifiers = labels.slice(0, 5);
-    incomplete = labels.length > qualifiers.length;
+    incomplete ||= labels.length > qualifiers.length;
     candidates = await characterMatches(name);
     return await mappedCharacters() || fallback();
   }

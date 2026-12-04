@@ -109,12 +109,41 @@ const wallpaperSearch = (() => {
     return match && (match[1].trim() + (match[2] ? '(' + match[2] + ')' : ''));
   }
 
+  const sceneTranslations = [
+    ['樱花', 'sakura cherry blossom'], ['桃花', 'peach blossom'], ['向日葵', 'sunflower'], ['玫瑰', 'rose'], ['花海', 'flower field'], ['花', 'flower'],
+    ['雪山', 'snow mountain'], ['富士山', 'mount fuji'], ['山脉', 'mountain'], ['森林', 'forest'], ['竹林', 'bamboo forest'],
+    ['大海', 'ocean sea'], ['海边', 'coast beach'], ['海浪', 'ocean wave'], ['海', 'ocean'],
+    ['日落', 'sunset'], ['夕阳', 'sunset'], ['晚霞', 'sunset sky'], ['日出', 'sunrise'], ['云海', 'sea of clouds'], ['云', 'clouds'],
+    ['星空', 'starry night sky'], ['银河', 'milky way galaxy'], ['星云', 'nebula'], ['极光', 'aurora'], ['月亮', 'moon'], ['宇宙', 'space galaxy'], ['太空', 'outer space'],
+    ['雨夜', 'rainy night'], ['下雨', 'rain'], ['下雪', 'snow'], ['雪景', 'winter snow'], ['冬天', 'winter'], ['秋天', 'autumn'], ['枫叶', 'autumn maple'], ['夏天', 'summer'], ['春天', 'spring'],
+    ['东京', 'tokyo'], ['京都', 'kyoto'], ['上海', 'shanghai'], ['香港', 'hong kong'], ['纽约', 'new york'], ['巴黎', 'paris'],
+    ['城市', 'cityscape'], ['夜景', 'night city'], ['街道', 'street'], ['建筑', 'architecture'], ['城堡', 'castle'], ['桥梁', 'bridge'],
+    ['风景', 'landscape scenery'], ['自然', 'nature'], ['沙漠', 'desert'], ['瀑布', 'waterfall'], ['湖泊', 'lake']
+  ];
+  const sceneTerms = new Set(sceneTranslations.map(([term]) => term));
   const genreTerm = '(?:' + Object.values(genres).map(pattern => pattern.source).join('|') + ')';
-  const themeExpression = new RegExp('^(?:[春夏秋冬][日季天] ?)?' + genreTerm + '(?: ?' + genreTerm + ')*$', 'u');
+  const genreToken = new RegExp('^' + genreTerm + '$', 'u');
+  function entirelyThematic(text) {
+    if (!text) return false;
+    const starts = new Set([0]);
+    const season = text.match(/^[春夏秋冬][日季天] ?/u);
+    if (season && season[0].length < text.length) starts.add(season[0].length);
+    // Keep every valid boundary, since a short scene word can begin a longer one.
+    for (const start of starts) {
+      for (let end = start + 1; end <= text.length; end++) {
+        if (/\w/u.test(text[end - 1]) && end < text.length && /\w/u.test(text[end])) continue;
+        const token = text.slice(start, end);
+        if (!sceneTerms.has(token) && !genreToken.test(token)) continue;
+        if (end === text.length) return true;
+        starts.add(text[end] === ' ' ? end + 1 : end);
+      }
+    }
+    return false;
+  }
   function genericSubject(value, genre) {
     const text = normalize(value);
     if (genre !== 'anime') return Object.values(genres).some(pattern => pattern.test(text));
-    return themeExpression.test(text);
+    return entirelyThematic(text);
   }
 
   function characterQuery(value, genre = 'all') {
@@ -140,7 +169,7 @@ const wallpaperSearch = (() => {
     }
     if (known?.names?.some(n => normalize(n) === normalize(subject)) || known?.pending) return known;
     const words = subject.split(/\s+/u);
-    if (genre === 'anime' && words.length === 2 && !genericSubject(subject) &&
+    if (genre === 'anime' && words.length === 2 && !genericSubject(subject) && !genericSubject(subject, genre) &&
         words.every(part => /^[\p{Script=Han}]{1,16}$/u.test(part))) return workPair(words[0], words[1], true);
     if (/(?:动漫|動畫|アニメ|游戏|遊戲)?角色|キャラクター|\b(?:anime|game) character\b/iu.test(subject) &&
         !/^(?:动漫|動畫|游戏|遊戲)?角色$|^(?:anime|game) character$/iu.test(subject)) return { pending: true };
@@ -378,7 +407,7 @@ const wallpaperSearch = (() => {
     return 'sd';
   }
 
-  return { matchesTone, cleanSearchSubject, explicitCharacter, standaloneWork, workHints, discoverIdentity, favoriteNameMatches, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
+  return { sceneTranslations, matchesTone, cleanSearchSubject, explicitCharacter, standaloneWork, workHints, discoverIdentity, favoriteNameMatches, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;

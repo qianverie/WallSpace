@@ -20,7 +20,7 @@ async function run(t, prompt, fixture) {
   const { identity } = await search({ prompt, fetchFn, context, identityCache: new Map() });
   const images = imageCount(calls);
   t.diagnostic(JSON.stringify({ prompt, status: identity.status, work: identity.workTag, incomplete: identity.incomplete,
-    candidates: identity.candidates?.map(c => c.tag), images }));
+    tag: identity.tag, candidates: identity.candidates?.map(c => c.tag), requests: calls.length, images }));
   return { identity, calls, images };
 }
 
@@ -113,7 +113,71 @@ for (const category of [undefined, 0, 3]) {
   });
 }
 
-for (const query of ['星空凛', '星空', '动物', '风景', '城市建筑']) {
+const tideEntity = { Q1: { id: 'Q1', labels: { zh: { value: '星汐' }, en: { value: 'Tide' } } } };
+for (const variant of ['206', 'next']) {
+  test('partial Bangumi character HTTP page ' + variant, async t => {
+    const { identity, images } = await run(t, '《镜城》星汐', {
+      pages: { 镜城: [work('镜城', 'mirror')], Tide: [character('Tide', 'tide_(mirror)')] },
+      articles: { 'tide_(mirror)': ['星汐'] }, entities: tideEntity,
+      serve(u) {
+        if (u.pathname === '/v0/search/characters') return Response.json({ total: 0, data: [] },
+          variant === '206' ? { status: 206 } : { headers: { Link: '<https://api.bgm.tv/next>; rel="next"' } });
+      }
+    });
+    assert.equal(images, 0);
+    assert.equal(identity.incomplete, true);
+    assert.notEqual(identity.status, 'exact_character');
+    assert.deepEqual(identity.candidates.map(c => c.tag), ['tide_(mirror)']);
+  });
+}
+
+test('translated work examines bounded prefix of overflowing aliases', async t => {
+  const { identity, calls, images } = await run(t, '《镜城》星汐', {
+    pages: { Mirror: [work('Mirror', 'mirror_city')], 星汐: [character('星汐', 'tide_(mirror_city)')] },
+    bangumi: { '/v0/search/subjects/镜城': [{ id: 1, name_cn: '镜城', name: 'Mirror',
+      infobox: [{ key: '别名', value: 'A、B、C、Overflow' }] }] }
+  });
+  const words = calls.map(({ u }) => u.searchParams.get('search[other_names_match]')).filter(Boolean);
+  t.diagnostic(JSON.stringify({ words }));
+  for (const word of ['Mirror', 'A', 'B', 'C']) assert.ok(words.includes(word));
+  assert.ok(!calls.some(({ u }) => decodeURIComponent(u.search).toLowerCase().includes('overflow')));
+  assert.equal(identity.workTag, 'mirror_city');
+  assert.deepEqual(identity.candidates.map(c => c.tag), ['tide_(mirror_city)']);
+  assert.equal(identity.incomplete, true);
+  assert.equal(images, 0);
+});
+
+test('later Wikidata detail timeout preserves both Bangumi matches', async t => {
+  const { identity, images, calls } = await run(t, '《镜城》星汐', {
+    pages: { 镜城: [work('镜城', 'mirror')], Wave: [character('Wave', 'a_(mirror)')],
+      'Wave(镜城)': [character('Wave(镜城)', 'b_(mirror)')], Tide: [character('Tide', 'c_(mirror)')] },
+    bangumi: { '/v0/search/characters/星汐': [{ id: 1, name_cn: '星汐', name: 'Wave' }] },
+    relations: { 1: [{ name: '镜城' }] }, entities: tideEntity,
+    serve(u) {
+      if (u.pathname === '/wiki_pages/c_(mirror).json') throw new DOMException('fixture', 'TimeoutError');
+    }
+  });
+  assert.ok(calls.some(({ u }) => u.pathname === '/wiki_pages/c_(mirror).json'));
+  assert.deepEqual(identity.candidates.map(c => c.tag).sort(), ['a_(mirror)', 'b_(mirror)']);
+  assert.equal(identity.incomplete, true);
+  assert.equal(images, 0);
+});
+
+test('user cancellation during original alias verification propagates', async () => {
+  const controller = new AbortController();
+  const { fetchFn, calls } = identityIndex({
+    pages: { 镜城: [work('镜城', 'mirror')], Tide: [character('Tide', 'c_(mirror)')] },
+    entities: tideEntity,
+    serve(u) {
+      if (u.pathname === '/wiki_pages/c_(mirror).json') controller.abort();
+    }
+  });
+  await assert.rejects(search({ prompt: '《镜城》星汐', fetchFn, signal: controller.signal,
+    context, identityCache: new Map() }), { name: 'AbortError' });
+  assert.equal(imageCount(calls), 0);
+});
+
+for (const query of ['星空凛', '星空', '动物', '风景', '城市建筑', '城市夜景', '晚霞风景']) {
   test('ordinary Enter routes complete anime query ' + query, async t => {
     const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wsp-route-'));
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -135,7 +199,8 @@ for (const query of ['星空凛', '星空', '动物', '风景', '城市建筑'])
     h.document.fire('keydown', { key: 'Enter' });
     await new Promise(setImmediate);
     const id = h.run('onlineMeta')?.identity;
-    t.diagnostic(JSON.stringify({ ipc, generic, identity: id?.tag, images: imageCount(calls) + generic.length }));
+    t.diagnostic(JSON.stringify({ ipc, generic, identity: id?.tag, indexRequests: calls.length - imageCount(calls),
+      images: imageCount(calls) }));
     assert.deepEqual(ipc, [query]);
     if (query === '星空凛') {
       assert.deepEqual(generic, []);
