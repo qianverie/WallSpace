@@ -52,6 +52,16 @@ function within(promise, signal) {
   });
 }
 
+// Keep failures local to each lookup, but let cancellation reject a batch
+// without waiting for the remaining lookups.
+async function probe(promise) {
+  try { return { value: await promise }; }
+  catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    return { error };
+  }
+}
+
 function searchStatus(items, errors, total) {
   if (errors.some(e => e.code === 'TIMEOUT')) return 'timeout';
   if (total && errors.length === total) return errors.every(e => e.code === 'COOLDOWN') ? 'cooldown' : 'failed';
@@ -189,4 +199,4 @@ async function download(url, dest, fetchImage) {
   }
 }
 
-module.exports = { get, json, download, UA, createCooldown, sourceCooldown, deadline, within, searchStatus };
+module.exports = { get, json, download, UA, createCooldown, sourceCooldown, deadline, within, probe, searchStatus };

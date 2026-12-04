@@ -749,7 +749,8 @@ function scopedFetch(fetchFn, signal, cooldown) {
     const req = { ...options, signal: combined };
     if (!fetchFn) {
       const r = await get(url, options.redirect === 'error' ? { ...req, followRedirects: 0 } : req);
-      return { ok: r.status >= 200 && r.status < 300, status: r.status, text: async () => r.body.toString('utf8') };
+      return { ok: r.status >= 200 && r.status < 300, status: r.status, headers: new Headers(r.headers),
+        text: async () => r.body.toString('utf8') };
     }
     const response = await fetchFn(url, req);
     combined.throwIfAborted();

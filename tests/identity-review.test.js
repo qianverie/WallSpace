@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { search } = require('../core/ai-search');
 const { resolveTag } = require('../core/tag-identity');
+const { bangumi, wikidata } = require('../core/multilingual-names');
 const { identityIndex } = require('../test-support/identity-index');
 const { openApp } = require('../test-support/main-ipc');
 const { harness } = require('../test-support/renderer');
@@ -124,7 +125,13 @@ for (const [link, partial] of [
   ['</prev>; rel=prev, </more>; REL = "alternate  NeXt last"', true],
   ['</more>; rel="next-page alternate"; title="next"', false],
   ['</more>; title="details, ; rel=next;"; rel=alternate', false],
-  ['</more;rel=next;>; rel=prev; rel=next', false]
+  ['</more;rel=next;>; rel=prev; rel=next', false],
+  ['</other/p2>; rel="alternate next"; anchor="/other"', false],
+  ['</other/p2>; anchor="/other"; rel=next, </last>; rel=last', false],
+  ['</other/p2>; anchor="/other"; rel=next, </more>; rel=next', true],
+  ['</more>; title="info, ; anchor=/other"; ANCHOR="?limit=4&offset=0"; rel="alternate next"', true],
+  ['</more>; rel=next; anchor="/v0/search/characters"', false],
+  ['</more>; rel=next; anchor=""; title="last"', true]
 ]) {
   test('Link relation words ' + link, async t => {
     const { identity, images } = await run(t, '《镜城》星汐', {
@@ -138,6 +145,146 @@ for (const [link, partial] of [
     assert.equal(images > 0, !partial);
   });
 }
+
+test('the built-in HTTP transport forwards the directory Link to the identity reader', async t => {
+  const { Readable } = require('node:stream');
+  const { EventEmitter } = require('node:events');
+  const { calls, fetchFn } = identityIndex({
+    pages: { 镜城: [work('镜城', 'mirror')], 星汐: [character('星汐', 'a_(mirror)')] },
+    serve(u) {
+      if (u.pathname === '/v0/search/characters') return Response.json({ total: 0, data: [] },
+        { headers: { Link: '</p2>; rel=next; anchor="?limit=4&offset=0"' } });
+    }
+  });
+  t.mock.method(require('node:https'), 'request', (url, options, respond) => {
+    const request = new EventEmitter();
+    request.write = body => { options.body = body; };
+    request.end = () => fetchFn(url, options).then(async response => {
+      const stream = Readable.from([Buffer.from(await response.arrayBuffer())]);
+      respond(Object.assign(stream, { statusCode: response.status, headers: Object.fromEntries(response.headers) }));
+    }).catch(error => request.emit('error', error));
+    return request;
+  });
+  const { identity } = await search({ prompt: '《镜城》星汐', context, identityCache: new Map() });
+  assert.equal(identity.status, 'work_fallback');
+  assert.ok(identity.pending && identity.incomplete);
+  assert.equal(imageCount(calls), 0);
+});
+
+function partialWikidata(word, timeout) {
+  return {
+    serve(u) {
+      const q = u.searchParams;
+      if (q.get('action') === 'wbsearchentities' && q.get('search') === word) {
+        return Response.json({ search: [{ id: 'Q7' }], 'search-continue': 1 });
+      }
+      if (q.get('action') === 'wbgetentities' && q.get('ids') === 'Q7') throw timeout;
+    }
+  };
+}
+
+test('Wikidata directory retains the continuation and the original detail exception', async () => {
+  const timeout = new DOMException('Q7 detail timed out', 'TimeoutError');
+  const { fetchFn } = identityIndex(partialWikidata('镜城', timeout));
+  const result = await wikidata('镜城', 'subjects', async url => (await fetchFn(url)).json());
+  assert.equal(result.complete, false);
+  assert.equal(result.error, timeout);
+});
+
+for (const [prompt, word, status] of [
+  ['镜城', '镜城', 'unconfirmed'],
+  ['《镜城》星汐', '星汐', 'work_fallback']
+]) {
+  test('Wikidata continuation survives a detail timeout for ' + prompt, async t => {
+    const timeout = new DOMException('Q7 detail timed out', 'TimeoutError');
+    const { identity, images, calls } = await run(t, prompt, {
+      ...partialWikidata(word, timeout),
+      bangumi: { '/v0/search/subjects/镜城': [{ id: 1, name_cn: '镜城', name: 'Mirror' }] },
+      pages: { Mirror: [work('Mirror', 'mirror')], 星汐: [character('星汐', 'a_(mirror)')] }
+    });
+    const issue = identity.directoryIssues?.find(i => i.channel === 'Wikidata');
+    t.diagnostic(JSON.stringify({ code: issue?.code, originalError: issue?.cause === timeout }));
+    assert.equal(calls.filter(({ u }) => u.searchParams.get('ids') === 'Q7').length, 1);
+    assert.equal(identity.status, status);
+    assert.equal(identity.workTag, 'mirror');
+    assert.ok(identity.incomplete && identity.pending);
+    assert.equal(images, 0);
+    assert.equal(issue?.code, 'TIMEOUT');
+    assert.equal(issue.cause, timeout);
+  });
+}
+
+function castFixture(first, second) {
+  return {
+    pages: { 镜城: [work('镜城', 'mirror')] },
+    bangumi: { '/v0/search/subjects/镜城': [1, 2].map(id => ({ id, name: '镜城' })) },
+    serve(u) {
+      if (u.pathname === '/v0/search/characters') return Response.json({ total: 5,
+        data: [1, 2, 3, 4].map(id => ({ id, name_cn: '星汐', name: 'Cast ' + id })) });
+      if (u.pathname === '/v0/subjects/1/characters') return first();
+      if (u.pathname === '/v0/subjects/2/characters') return second();
+    }
+  };
+}
+
+test('Bangumi cast aggregation rejects while its sibling is still pending', async t => {
+  const held = Promise.withResolvers(), started = Promise.withResolvers();
+  const abort = new DOMException('second cast canceled', 'AbortError');
+  const { fetchFn } = identityIndex(castFixture(() => held.promise, () => { started.resolve(); throw abort; }));
+  const result = bangumi('星汐', 'characters', async (url, options) => (await fetchFn(url, options)).json(), '镜城');
+  let reason;
+  result.catch(error => { reason = error; });
+  try {
+    await started.promise;
+    await new Promise(setImmediate);
+    t.diagnostic(JSON.stringify({ rejectedBeforeSibling: reason === abort }));
+    assert.equal(reason, abort);
+  } finally {
+    held.resolve(Response.json([]));
+    await result.catch(() => {});
+  }
+});
+
+for (const holdSibling of [false, true]) {
+  test('Bangumi child abort leaves the identity cache unwritten, held sibling ' + holdSibling, async t => {
+    const first = Promise.withResolvers(), second = Promise.withResolvers(), started = Promise.withResolvers();
+    const abort = new DOMException('second cast canceled', 'AbortError');
+    const fixture = castFixture(() => first.promise, () => { started.resolve(); return second.promise; });
+    const { fetchFn, calls } = identityIndex(fixture);
+    const parent = new AbortController(), cache = new Map(), write = t.mock.method(cache, 'set');
+    let reason, status;
+    const job = search({ prompt: '《镜城》星汐', context, fetchFn, signal: parent.signal, identityCache: cache })
+      .then(value => { status = value.identity.status; }, error => { reason = error; });
+    try {
+      await started.promise;
+      if (!holdSibling) first.resolve(Response.json([]));
+      await new Promise(setImmediate);
+      second.reject(abort);
+      await new Promise(setImmediate);
+      t.diagnostic(JSON.stringify({ originalAbort: reason === abort, status, writes: write.mock.callCount() }));
+      assert.equal(parent.signal.aborted, false);
+      assert.equal(reason, abort);
+    } finally {
+      first.resolve(Response.json([]));
+      await job;
+    }
+    assert.equal(write.mock.callCount(), 0);
+    assert.equal(cache.size, 0);
+    assert.equal(imageCount(calls), 0);
+  });
+}
+
+test('cancellation while recording a lookup failure prevents cache eviction and insertion', async t => {
+  const parent = new AbortController(), abort = new DOMException('search canceled', 'AbortError');
+  const cache = new Map(Array.from({ length: 256 }, (_, i) => [i, null]));
+  const write = t.mock.method(cache, 'set'), evict = t.mock.method(cache, 'delete');
+  const failure = Object.defineProperty(new Error('fixture cooldown'), 'retryAt', {
+    get() { parent.abort(abort); return 20000; }
+  });
+  await assert.rejects(resolveTag('镜城', null, async () => { throw failure; }, parent.signal, cache), e => e === abort);
+  assert.equal(evict.mock.callCount(), 0);
+  assert.equal(write.mock.callCount(), 0);
+});
 
 for (const variant of ['206', 'next']) {
   test('partial subject directory keeps Wikidata translations ' + variant, async t => {

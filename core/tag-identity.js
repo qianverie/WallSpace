@@ -1,6 +1,6 @@
 'use strict';
 
-const { deadline, within } = require('./fetch');
+const { deadline, within, probe } = require('./fetch');
 const { cleanSearchSubject, characterQuery, standaloneWork, workHints } = require('../renderer/search');
 const { bangumi, wikidata, key } = require('./multilingual-names');
 
@@ -12,36 +12,32 @@ const titlePart = s => s.replace(/_\(.+\)$/u, '').replace(/_/gu, ' ');
 const distinct = rows => [...new Map(rows.map(row => [row.title, row])).values()];
 const unique = values => [...new Set(values.filter(Boolean))];
 
-function hasNextLink(header) {
+function hasNextLink(header, url) {
+  if (!header) return false;
   // Consume whole URI references and quoted parameter values before reading
-  // delimiters. Only the first rel parameter of each link applies (RFC 8288).
+  // delimiters. A later anchor in the same link can change the rel's context.
   const parts = /<[^>]*>|,|;\s*([^=;,\s]+)(?:\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^,;\s]+)))?/gu;
-  let seenRel = true;
+  const current = new URL(url);
+  let inLink = false, rel, anchor;
+  const nextForCurrent = () => rel?.toLowerCase().split(/ +/u).includes('next') &&
+    (anchor === undefined || URL.parse(anchor, current)?.href === current.href);
   for (const [part, name, quoted, bare] of header.matchAll(parts)) {
-    if (part.startsWith('<')) seenRel = false;
-    else if (part === ',') seenRel = true;
-    else if (!seenRel && name.toLowerCase() === 'rel') {
-      seenRel = true;
+    if (part === ',' || part.startsWith('<')) {
+      if (nextForCurrent()) return true;
+      inLink = part !== ',';
+      rel = anchor = undefined;
+    } else if (inLink) {
       const value = quoted?.replace(/\\(.)/gu, '$1') ?? bare ?? '';
-      if (value.toLowerCase().split(/ +/u).includes('next')) return true;
+      if (name.toLowerCase() === 'rel') rel ??= value;
+      if (name.toLowerCase() === 'anchor') anchor ??= value;
     }
   }
-  return false;
+  return Boolean(nextForCurrent());
 }
 
 function throwIfCancelled(signal, error) {
   if (signal?.aborted && signal.reason?.name !== 'TimeoutError') signal.throwIfAborted();
   if (error?.name === 'AbortError') throw error;
-}
-
-// Keep failures local to each lookup, but let cancellation reject a batch
-// without waiting for the remaining lookups.
-async function probe(promise) {
-  try { return { value: await promise }; }
-  catch (error) {
-    if (error?.name === 'AbortError') throw error;
-    return { error };
-  }
 }
 
 async function collect(promises) {
@@ -65,7 +61,7 @@ function reader(fetchFn, parent) {
           const response = await fetchFn(url, { ...options, headers: { 'User-Agent': 'WallSpace/2.1 (https://github.com/qianverie/WallSpace)', ...options.headers },
             redirect: 'error', signal: timer.signal });
           if (!response.ok) throw Object.assign(Error('HTTP ' + response.status), { code: 'HTTP_' + response.status });
-          if (response.status === 206 || hasNextLink(response.headers?.get?.('link') || '')) throw Object.assign(Error('Partial page'), { code: 'INCOMPLETE' });
+          if (response.status === 206 || hasNextLink(response.headers?.get?.('link'), url)) throw Object.assign(Error('Partial page'), { code: 'INCOMPLETE' });
           return JSON.parse(await response.text());
         })(), timer.signal);
       } catch (error) {
@@ -75,12 +71,13 @@ function reader(fetchFn, parent) {
       } finally { timer.close(); }
     }
   }
-  return (url, options = {}) => {
+  function read(url, options = {}) {
     if (signal.aborted) return Promise.reject(signal.reason);
     const id = url + (options.body || '');
     if (!requests.has(id)) requests.set(id, fetchJson(url, options));
     return requests.get(id);
-  };
+  }
+  return { read, signal };
 }
 
 function booruIndex(read) {
@@ -177,7 +174,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
   const cached = store.get(prompt);
   if (cached?.until > Date.now()) return cached.value;
   const budget = deadline(9500, parent);
-  const read = reader(fetchFn, budget.signal);
+  const { read, signal } = reader(fetchFn, budget.signal);
   const { api, lookup, candidate } = booruIndex(read);
   const subject = cleanSearchSubject(prompt), title = standaloneWork(subject);
   let pair = hint?.series ? hint : characterQuery(subject, 'anime');
@@ -241,7 +238,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
       const issue = error || value?.error || membershipError;
       throwIfCancelled(parent, issue);
       if (issue) directoryIssues.push({ channel, code: issue.name === 'TimeoutError' ? 'TIMEOUT' : issue.code || 'FAILED',
-        retryAt: issue.retryAt });
+        retryAt: issue.retryAt, cause: issue });
       return { records: value?.records || [], complete: value ? value.complete && !membershipError : error.code !== 'INCOMPLETE',
         unavailable: !value };
     }
@@ -420,7 +417,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
     return await mappedCharacters() || fallback();
   }
   let value;
-  try { value = await run(); throwIfCancelled(parent); }
+  try { value = await run(); }
   catch (error) {
     throwIfCancelled(parent, error);
     incomplete = true;
@@ -433,6 +430,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
     if (directoryIssues.length) value.directoryIssues = directoryIssues;
   }
   const ttl = value?.id && value.status !== 'work_fallback' ? 600000 : 15000;
+  throwIfCancelled(parent, signal.reason);
   if (store.size >= 256) store.delete(store.keys().next().value);
   store.set(prompt, { value, until: Math.max(Date.now() + ttl, value?.retryAt || 0) });
   return value;
@@ -447,7 +445,8 @@ async function verifyProposal(prompt, hint, prior, proposal, fetchFn, parent) {
   const name = prior?.characterName || hint?.name || cleanSearchSubject(prompt);
   const series = prior?.workName || hint?.series;
   const timer = deadline(3200, parent);
-  const index = booruIndex(reader(fetchFn, timer.signal));
+  const { read } = reader(fetchFn, timer.signal);
+  const index = booruIndex(read);
   async function verify(title, category, labels) {
     const row = await index.typed(title);
     if (row?.category !== category) return;

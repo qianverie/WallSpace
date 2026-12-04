@@ -1,5 +1,7 @@
 'use strict';
 
+const { probe } = require('./fetch');
+
 // These directories propose alternate spellings. Only values attached to the
 // same record as the input name can be passed on to tag verification.
 const key = s => String(s || '').normalize('NFKC').trim().replace(/[_\s]+/gu, ' ').toLowerCase();
@@ -35,6 +37,14 @@ function bangumiNames(row) {
   return uniqueNames(names);
 }
 
+async function preservePartialPage(complete, details) {
+  try { return await details; }
+  catch (error) {
+    if (complete || error?.name === 'AbortError') throw error;
+    return { records: [], complete, error };
+  }
+}
+
 async function bangumi(word, type, read, work) {
   const result = await read('https://api.bgm.tv/v0/search/' + type + '?limit=4&offset=0', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -43,12 +53,7 @@ async function bangumi(word, type, read, work) {
   if (!Array.isArray(result?.data) || !Number.isSafeInteger(result.total)) throw Error('Invalid Bangumi search page');
   const rows = result.data.slice(0, 4);
   const complete = result.total === rows.length && result.data.length === rows.length;
-  try {
-    return await bangumiRecords(rows, complete, word, type, read, work);
-  } catch (error) {
-    if (!complete) return { records: [], complete, error };
-    throw error;
-  }
+  return preservePartialPage(complete, bangumiRecords(rows, complete, word, type, read, work));
 }
 
 async function bangumiRecords(rows, complete, word, type, read, work) {
@@ -57,10 +62,10 @@ async function bangumiRecords(rows, complete, word, type, read, work) {
     const subjects = await bangumi(work, 'subjects', read);
     const exact = subjects.records.filter(s => s.exact);
     if (exact.length && exact.length <= 2) {
-      const lists = await Promise.allSettled(exact.map(s => read('https://api.bgm.tv/v0/subjects/' + s.id + '/characters')));
-      const reachable = lists.filter(r => r.status === 'fulfilled' && Array.isArray(r.value));
-      if (!reachable.length) throw lists.find(r => r.status === 'rejected')?.reason || Error('Invalid Bangumi cast');
-      const cast = reachable.flatMap(r => r.value);
+      const lists = await Promise.all(exact.map(s => probe(read('https://api.bgm.tv/v0/subjects/' + s.id + '/characters'))));
+      const reachable = lists.map(r => r.value).filter(Array.isArray);
+      if (!reachable.length) throw lists.find(r => r.error)?.error || Error('Invalid Bangumi cast');
+      const cast = reachable.flat();
       const ids = new Set(cast.map(c => c.id));
       rows = rows.filter(row => ids.has(row.id));
       checkedCast = true;
@@ -89,6 +94,10 @@ async function wikidata(word, type, read, work) {
   if (!ids.length) return { records: [], complete };
   const getEntities = (ids, claims = false) => read(url({ action: 'wbgetentities', ids: ids.join('|'),
     props: claims ? 'labels|aliases|claims' : 'labels|aliases', languages: 'zh|zh-hans|zh-hant|ja|en' }));
+  return preservePartialPage(complete, wikidataRecords(ids, complete, word, type, getEntities, work));
+}
+
+async function wikidataRecords(ids, complete, word, type, getEntities, work) {
   const result = await getEntities(ids, true);
   if (!result?.entities) throw Error('Invalid Wikidata entities');
   const labels = entity => [...Object.values(entity.labels || {}), ...Object.values(entity.aliases || {}).flat()].map(field => field.value);
