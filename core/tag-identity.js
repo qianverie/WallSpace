@@ -132,12 +132,12 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
   const subject = cleanSearchSubject(prompt), title = standaloneWork(subject);
   let pair = hint?.series ? hint : characterQuery(subject, 'anime');
   let name = pair?.series ? pair.name : subject;
-  let work, workName, incomplete = false;
+  let work, workName, incomplete = false, qualifiers = [];
   let candidates = [], sources = [], directoryIssues = [];
   const waiting = status => ({ status, name: prompt, characterName: name, pending: true, candidates, sources, incomplete });
   function fallback() {
     return resolved(prompt, work, { status: 'work_fallback', scope: 'work', characterName: name,
-      workTag: work.title, workName, candidates, sources, incomplete });
+      workTag: work.title, workName, candidates, sources, incomplete, pending: incomplete || candidates.length > 1 });
   }
   function exact(c) {
     return resolved(prompt, { title: c.tag, category: 4 }, { characterName: name, scope: 'character',
@@ -158,24 +158,31 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
     if (result.status === 'ambiguous_work') return waiting(result.status);
   }
   async function choices(rows, label) {
-    return (await Promise.all(rows.filter(r => r.category === 4).map(r => candidate(r, work?.title, label)))).filter(Boolean);
+    const results = await Promise.allSettled(rows.filter(r => r.category === 4).map(r => candidate(r, work?.title, label)));
+    parent?.throwIfAborted();
+    if (results.some(r => r.status === 'rejected')) incomplete = true;
+    return results.filter(r => r.status === 'fulfilled' && r.value).map(r => r.value);
   }
   const records = async (word, type) => {
     const results = await Promise.allSettled([bangumi(word, type, read, workName), wikidata(word, type, read, workName)]);
     results.forEach((r, i) => {
-      if (r.status === 'rejected') directoryIssues.push({ channel: ['Bangumi', 'Wikidata'][i],
-        code: r.reason.name === 'TimeoutError' ? 'TIMEOUT' : r.reason.code || 'FAILED', retryAt: r.reason.retryAt });
+      const error = r.status === 'rejected' ? r.reason : r.value.error;
+      if (error) directoryIssues.push({ channel: ['Bangumi', 'Wikidata'][i],
+        code: error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'FAILED', retryAt: error.retryAt });
     });
     const pages = results.filter(r => r.status === 'fulfilled').map(r => r.value);
-    return { records: pages.flatMap(p => p.records), complete: pages.every(p => p.complete) };
+    return { records: pages.flatMap(p => p.records), complete: pages.every(p => p.complete),
+      unavailable: pages.length !== results.length };
   };
-  async function mappedWork(words) {
+  async function mappedWork(words, requireAll) {
     const pages = [];
+    const spellings = [];
     for (const word of unique(words).slice(0, 2)) {
       const directory = await records(word, 'subjects');
-      if (!directory.complete) return { status: 'incomplete' };
+      if (!directory.complete || requireAll && directory.unavailable) return { status: 'incomplete' };
       for (const r of directory.records.filter(r => r.exact)) {
         const aliases = r.names.filter(n => key(n) !== key(word));
+        spellings.push(...aliases);
         if (aliases.length > 4) return { status: 'incomplete' };
         for (const alias of aliases) {
           const page = await lookup(alias, 3);
@@ -184,24 +191,35 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
         }
       }
     }
-    return workResult(pages);
+    return { ...workResult(pages), spellings };
   }
-  async function findWork(labels, aliases) {
+  async function findWork(labels, aliases, requireAll = false) {
     // Check every spelling supplied by the user. Generated translations are
     // only needed when the explicit labels have no verified copyright.
-    const hits = [];
-    for (const label of labels) {
+    const checks = await Promise.allSettled(labels.map(async label => {
       let result = await workFor([label]);
-      if (labels.length > 1 && result.status === 'empty') result = await mappedWork([label]);
-      if (result.status === 'unique') hits.push(result.row);
-      else if (result.status !== 'empty') return result;
-    }
-    if (hits.length) return uniqueWork(hits);
+      if (labels.length > 1 && result.status === 'empty') result = await mappedWork([label], true);
+      return result;
+    }));
+    parent?.throwIfAborted();
+    const checked = checks.map(check => check.status === 'fulfilled' ? check.value : { status: 'incomplete' });
+    const blocked = checked.find(r => r.status === 'incomplete') || checked.find(r => r.status === 'ambiguous_work');
+    if (blocked) return blocked;
+    const hits = checked.filter(r => r.row);
+    if (hits.length) return { ...uniqueWork(hits.map(r => r.row)), spellings: hits.flatMap(r => r.spellings || []) };
     const other = await workFor(aliases.filter(w => !labels.includes(w)).slice(0, 6));
-    return other.status === 'empty' ? mappedWork(aliases) : other;
+    return other.status === 'empty' ? mappedWork(aliases, requireAll || labels.length > 1) : other;
+  }
+  async function characterMatches(alias, label) {
+    const queries = [alias, ...qualifiers.map(title => alias + '(' + title + ')')];
+    const results = await Promise.allSettled(queries.map(word => lookup(word, 4, work?.title)));
+    parent?.throwIfAborted();
+    const pages = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+    if (pages.length !== results.length || pages.some(p => !p.complete)) incomplete = true;
+    return choices(distinct(pages.flatMap(p => p.rows)), label);
   }
   async function mappedCharacters() {
-    const hits = [], suggested = [];
+    const hits = [...candidates], suggested = [];
     const directory = await records(name, 'characters');
     if (!directory.complete) incomplete = true;
     for (const r of directory.records) {
@@ -211,9 +229,8 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
       if (names.length > aliases.length) incomplete = true;
       const batch = r.exact ? 3 : 1;
       for (let i = 0; i < aliases.length; i += batch) {
-        const pages = await Promise.all(aliases.slice(i, i + batch).map(alias => lookup(alias, 4, work?.title)));
-        if (pages.some(p => !p.complete)) incomplete = true;
-        const verified = await choices(distinct(pages.flatMap(p => p.rows)), r.label);
+        const matches = await Promise.all(aliases.slice(i, i + batch).map(alias => characterMatches(alias, r.label)));
+        const verified = matches.flat();
         for (const c of verified) {
           sources.push(r.source + ':' + r.id);
           let originalAlias = true;
@@ -250,7 +267,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
       if (page.rows.length === 1) {
         const row = page.rows[0];
         const c = row.category === 4 && await candidate(row);
-        if (row.category === 4 && !c && !suffix(row.title)) return waiting('unconfirmed');
+        if (row.category === 4 && !c) return waiting('unconfirmed');
         return resolved(prompt, row, c ? { characterName: subject, workTag: c.workTag, workName: c.workName } : {});
       }
       if (page.rows.length > 1) {
@@ -288,30 +305,28 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
     workName = pair.series;
     let works = unique([...(pair.aliases || []), workName]);
     if (!work) {
-      const forward = await findWork(pair.labels || [workName], works);
-      const blocked = unresolvedWork(forward);
-      if (blocked) return blocked;
-      if (pair.reversible) {
-        const reverse = forward.status === 'empty' ? await findWork([name], [name]) : await workFor([name]);
-        const unresolved = unresolvedWork(reverse);
-        if (unresolved) return unresolved;
-        if (reverse.row && forward.row) return waiting('ambiguous_work');
-        if (reverse.row) { work = reverse.row; [name, workName] = [workName, name]; works = [workName]; }
+      const directions = [{ name, series: workName, aliases: works, labels: pair.labels || [workName] }];
+      if (pair.reversible) directions.push({ name: workName, ...workHints(name) });
+      const results = await Promise.all(directions.map(async direction => ({
+        ...direction, ...await findWork(direction.labels, direction.aliases, pair.reversible)
+      })));
+      const partial = results.find(r => r.status === 'incomplete');
+      if (partial) return unresolvedWork(partial);
+      const matches = results.filter(r => r.row);
+      if (matches.length > 1 || results.some(r => r.status === 'ambiguous_work')) return waiting('ambiguous_work');
+      if (matches.length) {
+        const direction = matches[0];
+        work = direction.row;
+        name = direction.name;
+        workName = direction.series;
+        works = [...direction.aliases, ...(direction.spellings || [])];
       }
-      work ||= forward.row;
     }
     if (!work) return waiting('unconfirmed');
-    const labels = unique([workName, work.title, ...works]).slice(0, 5);
-    const queries = [name, ...labels.map(label => name + '(' + label + ')')];
-    const results = await Promise.allSettled(queries.map(word => lookup(word, 4, work.title)));
-    parent?.throwIfAborted();
-    const pages = results.filter(r => r.status === 'fulfilled').map(r => r.value);
-    incomplete = pages.length !== results.length || pages.some(page => !page.complete);
-    candidates = await choices(distinct(pages.flatMap(page => page.rows)));
-    const failed = results.find(r => r.status === 'rejected');
-    if (failed) throw failed.reason;
-    if (candidates.length === 1 && !incomplete) return exact(candidates[0]);
-    if (candidates.length || incomplete) return fallback();
+    const labels = unique([workName, work.title, ...works]);
+    qualifiers = labels.slice(0, 5);
+    incomplete = labels.length > qualifiers.length;
+    candidates = await characterMatches(name);
     return await mappedCharacters() || fallback();
   }
   let value;

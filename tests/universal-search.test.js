@@ -367,6 +367,8 @@ test('popular Wallhaven results use one verified tag across aliases and pages of
   const nearby = { id: 61, name: 'Nova Archer costume', alias: 'Blue Archer cosplay', category: 'Characters' };
   const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(), fetchFn: async url => {
     const u = new URL(url), q = u.searchParams;
+    const evidence = workEvidence(u, 'blue_archer_(sky_city)', 'sky_city');
+    if (evidence) return evidence;
     if (u.pathname === '/wiki_pages.json') return json([wiki('blue_archer_(sky_city)', '蓝弓手', 4)]);
     if (u.host !== 'wallhaven.cc') return json([]);
     if (u.pathname === '/tag/search') return directoryResponse(u, [61, 51, 51]);
@@ -393,9 +395,11 @@ test('incomplete Wallhaven directory or missing tag metadata never claims the re
     const posts = [];
     const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(), fetchFn: async url => {
       const u = new URL(url);
+      const evidence = workEvidence(u, 'blue_archer_(sky_city)', 'sky_city');
+      if (evidence) return evidence;
       if (u.pathname === '/wiki_pages.json') return json([wiki('blue_archer_(sky_city)', '蓝弓手', 4)]);
       if (u.host === 'safebooru.org') return json([{ id: 23, width: 3840, height: 2160, rating: 'general',
-        tags: 'blue_archer_(sky_city)', file_url: 'https://safebooru.org/post.jpg' }]);
+        tags: 'blue_archer_(sky_city) sky_city', file_url: 'https://safebooru.org/post.jpg' }]);
       if (u.host !== 'wallhaven.cc') return json([]);
       if (u.pathname === '/tag/search') {
         if (problem === 'too many pages') return directoryResponse(u, [51], 4);
@@ -428,6 +432,8 @@ test('a foreign character alias excludes Sky City crossover art at discovery and
     const tag = { id: 11, name: 'Blue Archer', category: 'Characters', alias: 'Blue Archer (Winter)' };
     const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(), fetchFn: async url => {
       const u = new URL(url);
+      const evidence = workEvidence(u, 'blue_archer_(sky_city)', 'sky_city');
+      if (evidence) return evidence;
       if (u.pathname === '/wiki_pages.json') return json([wiki('blue_archer_(sky_city)', '蓝弓手', 4)]);
       if (u.host !== 'wallhaven.cc') return json([]);
       if (u.pathname === '/tag/search') return directoryResponse(u, [11]);
@@ -456,12 +462,14 @@ for (const first of ['neutral', 'conflict']) {
         if (frame.revokedWallhavenTagId) withdrawals.push(frame.revokedWallhavenTagId);
       }, fetchFn: async url => {
         const u = new URL(url);
+        const evidence = workEvidence(u, 'blue_archer_(sky_city)', 'sky_city');
+        if (evidence) return evidence;
         if (u.pathname === '/wiki_pages.json') return json([wiki(token, '蓝弓手', 4)]);
         if (u.pathname === '/tag_aliases.json') return json([]);
-        if (u.pathname === '/tag.json') return json([{ name: token, type: 4 }]);
+        if (u.pathname === '/tag.json') return json([{ name: token, type: 4 }, { name: 'sky_city', type: 3 }]);
         if (u.host !== 'wallhaven.cc') {
           const safe = u.host === 'safebooru.org';
-          return json([{ id: 1, tags: token, width: 3840, height: 2160,
+          return json([{ id: 1, tags: token + ' sky_city', width: 3840, height: 2160,
             rating: safe ? 'general' : 's', file_url: 'https://' + u.host + '/post.jpg' }]);
         }
         if (u.pathname === '/tag/search') return directoryResponse(u, [11]);
@@ -496,6 +504,8 @@ test('Wallhaven checks inline tag evidence past the twelfth result before publis
   const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(),
     onProgress: frame => shown.push(...frame.items), fetchFn: async url => {
       const u = new URL(url);
+      const evidence = workEvidence(u, 'blue_archer_(sky_city)', 'sky_city');
+      if (evidence) return evidence;
       if (u.pathname === '/wiki_pages.json') return json([wiki('blue_archer_(sky_city)', '蓝弓手', 4)]);
       if (u.host !== 'wallhaven.cc') return json([]);
       if (u.pathname === '/tag/search') return directoryResponse(u, [11]);

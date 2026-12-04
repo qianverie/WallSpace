@@ -41,8 +41,17 @@ async function bangumi(word, type, read, work) {
     body: JSON.stringify({ keyword: word })
   });
   if (!Array.isArray(result?.data) || !Number.isSafeInteger(result.total)) throw Error('Invalid Bangumi search page');
-  let rows = result.data.slice(0, 4);
+  const rows = result.data.slice(0, 4);
   const complete = result.total === rows.length && result.data.length === rows.length;
+  try {
+    return await bangumiRecords(rows, complete, word, type, read, work);
+  } catch (error) {
+    if (!complete) return { records: [], complete, error };
+    throw error;
+  }
+}
+
+async function bangumiRecords(rows, complete, word, type, read, work) {
   let checkedCast = false;
   if (type === 'characters' && work && !complete) {
     const subjects = await bangumi(work, 'subjects', read);

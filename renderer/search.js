@@ -109,17 +109,12 @@ const wallpaperSearch = (() => {
     return match && (match[1].trim() + (match[2] ? '(' + match[2] + ')' : ''));
   }
 
-  const genreTerms = Object.values(genres).map(pattern => ({
-    entire: new RegExp('^(?:' + pattern.source + ')$', 'u'),
-    parts: new RegExp(pattern, 'gu')
-  }));
+  const genreTerm = '(?:' + Object.values(genres).map(pattern => pattern.source).join('|') + ')';
+  const themeExpression = new RegExp('^(?:[春夏秋冬][日季天] ?)?' + genreTerm + '(?: ?' + genreTerm + ')*$', 'u');
   function genericSubject(value, genre) {
     const text = normalize(value);
     if (genre !== 'anime') return Object.values(genres).some(pattern => pattern.test(text));
-    // A standalone category word is a theme. A single category character
-    // inside a longer name still needs identity discovery.
-    return text.split(' ').some(word => genreTerms.some(({ entire, parts }) =>
-      entire.test(word) || [...word.matchAll(parts)].some(match => match[0].length > 1)));
+    return themeExpression.test(text);
   }
 
   function characterQuery(value, genre = 'all') {
