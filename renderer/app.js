@@ -814,8 +814,8 @@ function buildFilters() {
           next = values.length > 1 ? values : values[0] || 'any';
         }
         if (S[key] === next) return;
-        const restart = ['scope', 'animeOnly', 'genre', 'ratio', 'resolution'].includes(key);
         const submitted = Boolean(onlineSearchKey || onlineMeta);
+        const restart = ['scope', 'animeOnly', 'genre', 'ratio', 'resolution'].includes(key) || (key === 'tone' && submitted);
         if (restart) resetOnlineSearch();
         if (key === 'animeOnly') illustrationQuery = null;
         S[key] = next;
@@ -938,6 +938,14 @@ function paintAiBanner() {
 }
 
 let aiRequestId = 0;
+let aiResultsRequest, detailSearchOrigin;
+
+function revokeSearchDetail(request, tagId) {
+  if (detailSearchOrigin && detailSearchOrigin.request === request && detailSearchOrigin.tagId === tagId) {
+    closeDetail();
+    if ($('#detail').classList.contains('is-closing')) finishDetailClose();
+  }
+}
 
 function cancelAiSearch() {
   if (!S.aiBusy) return false;
@@ -962,6 +970,7 @@ function exitAiResults() {
 }
 
 function updateAiResults(result) {
+  aiResultsRequest = aiRequestId;
   S.aiResults = [...(result.items || []), ...(result.excludedBySize || [])];
   S.aiMeta = result;
   paintAiBanner();
@@ -999,6 +1008,7 @@ async function submitAiSearch() {
   } catch {
     result = { ok: false };
   }
+  revokeSearchDetail(id, result?.revokedWallhavenTagId);
   if (id !== aiRequestId) return;
   S.aiBusy = false;
   paintAiMode();
@@ -1365,7 +1375,7 @@ function paintVisibleCards(allowStagger = false) {
         '<span class="card-fallback"></span><div class="card-caption"><div class="card-title"></div></div>';
       card.addEventListener('click', () => {
         clearTimeout(hoverPaperTimer);
-        openDetail(cardItems.get(card), card);
+        if (cardsById.get(card.dataset.id) === card) openDetail(cardItems.get(card), card);
       });
       card.addEventListener('pointerenter', () => {
         clearTimeout(hoverPaperTimer);
@@ -1994,6 +2004,9 @@ function receiveWallhavenAccess(access) {
 }
 
 function openDetail(item, card, direction = 0) {
+  const tagId = S.aiMeta?.identity?.wallhavenTag?.id;
+  detailSearchOrigin = tagId && item.source === 'wallhaven' && item.tags?.includes('wallhaven:id:' + tagId) &&
+    S.aiResults?.includes(item) ? { request: aiResultsRequest, tagId } : null;
   if (!$('#detail').classList.contains('is-open')) detailReturnFocus = document.activeElement;
   clearTimeout(detailCloseTimer);
   cancelPreviewGesture();
@@ -2104,6 +2117,7 @@ function finishDetailClose() {
   d.setAttribute('aria-hidden', 'true');
   $('#chrome').inert = $('#grid').inert = false;
   S.current = null;
+  detailSearchOrigin = null;
   $('#detail-preview').replaceChildren();
   if (detailReturnFocus?.isConnected) detailReturnFocus.focus({ preventScroll: true });
   detailReturnFocus = null;
@@ -2721,7 +2735,7 @@ function filteredWallhaven() {
 }
 
 function onlineFilters() {
-  return { animeOnly: characterStyle(), genre: S.genre, ratio: S.ratio, resolution: S.resolution, sort: S.sort };
+  return { animeOnly: characterStyle(), genre: S.genre, tone: S.tone, ratio: S.ratio, resolution: S.resolution, sort: S.sort };
 }
 
 function mergeOnlinePage(result, preserveOrder = true, refreshFirst = false) {
@@ -2889,7 +2903,7 @@ function syncSearchInput() {
 }
 
 function submittedQueryKey() {
-  return JSON.stringify([S.animeOnly, S.genre, S.query.trim(), S.ratio, S.resolution]);
+  return JSON.stringify([S.animeOnly, S.genre, S.query.trim(), S.tone, S.ratio, S.resolution]);
 }
 
 async function submitSearch(userSubmitted = true, force = false) {
@@ -3343,6 +3357,7 @@ function bindApiEvents() {
   if (apiEventsBound) return;
   apiEventsBound = true;
   api.on('ai:progress', ({ id, result }) => {
+    revokeSearchDetail(id, result.revokedWallhavenTagId);
     if (S.aiBusy && id === aiRequestId) updateAiResults(result);
   });
   api.on('wallpaper:applyProgress', stage => {

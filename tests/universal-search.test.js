@@ -7,7 +7,7 @@ const { search } = require('../core/ai-search');
 const { resolveTag } = require('../core/tag-identity');
 const { createCooldown } = require('../core/fetch');
 const { matchesCharacter } = require('../renderer/search');
-const { harness } = require('../test-support/renderer');
+const { harness, monitors } = require('../test-support/renderer');
 
 const context = { animeOnly: true, genre: 'all', ratio: '16:9', resolution: 'uhd' };
 const wiki = (title, name, category) => ({ title, other_names: [name], tag: { category } });
@@ -426,9 +426,13 @@ for (const first of ['neutral', 'conflict']) {
     const tag = { id: 11, name: 'Blue Archer', category: 'Characters', alias: '' };
     const token = 'blue_archer_(sky_city)';
     const frames = [];
+    const withdrawals = [];
     let conflictFrame;
     const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(),
-      onProgress: frame => frames.push(frame.items.map(i => i.id)), fetchFn: async url => {
+      onProgress: frame => {
+        frames.push(frame.items.map(i => i.id));
+        if (frame.revokedWallhavenTagId) withdrawals.push(frame.revokedWallhavenTagId);
+      }, fetchFn: async url => {
         const u = new URL(url);
         if (u.pathname === '/wiki_pages.json') return json([wiki(token, '蓝弓手', 4)]);
         if (u.pathname === '/tag_aliases.json') return json([]);
@@ -459,5 +463,112 @@ for (const first of ['neutral', 'conflict']) {
     assert.equal(frames.slice(0, conflictFrame).some(ids => ids.includes('wallhaven:neutral')), first === 'neutral');
     assert.ok(frames.slice(conflictFrame).every(ids => ids.every(id => !id.startsWith('wallhaven:'))));
     assert.deepEqual(frames.at(-1).sort(), otherSites);
+    assert.deepEqual([...new Set(withdrawals)], [11]);
+    assert.equal(result.revokedWallhavenTagId, 11);
   });
 }
+
+test('Wallhaven checks inline tag evidence past the twelfth result before publishing the batch', async () => {
+  const tag = { id: 11, name: 'Blue Archer', category: 'Characters', alias: '' };
+  const shown = [];
+  const result = await search({ prompt: '蓝弓手', context, identityCache: new Map(),
+    onProgress: frame => shown.push(...frame.items), fetchFn: async url => {
+      const u = new URL(url);
+      if (u.pathname === '/wiki_pages.json') return json([wiki('blue_archer_(sky_city)', '蓝弓手', 4)]);
+      if (u.host !== 'wallhaven.cc') return json([]);
+      if (u.pathname === '/tag/search') return directoryResponse(u, [11]);
+      if (u.pathname === '/api/v1/tag/11') return tagResponse(tag);
+      return json({ data: Array.from({ length: 13 }, (_, i) => ({ ...wall('pic' + i, 11, 3840, 2160),
+        tags: [{ ...tag, alias: i === 12 ? 'Blue Archer (Winter)' : '' }, { name: 'Sky City', category: 'Series' }] })) });
+    } });
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual(shown.map(i => i.id), []);
+  assert.deepEqual(result.items, []);
+  assert.equal(result.revokedWallhavenTagId, 11);
+});
+
+for (const mode of ['ordinary', 'AI']) {
+  test(mode + ' shows warm second-page cards from all three character sources', async () => {
+    const token = 'asagiri_yuki', prompt = '朝雾雪';
+    const tag = { id: 71, name: 'Asagiri Yuki', category: 'Characters' };
+    const pages = new Map(), filters = [];
+    const fetchFn = async url => {
+      const u = new URL(url), q = u.searchParams;
+      if (u.pathname === '/wiki_pages.json') return json([wiki(token, prompt, 4)]);
+      if (u.host === 'danbooru.donmai.us') return json([]);
+      if (u.pathname === '/tag.json') return json([{ name: token, type: 4 }]);
+      if (u.pathname === '/tag/search') return directoryResponse(u, [71]);
+      if (u.pathname === '/api/v1/tag/71') return tagResponse({ ...tag, alias: '' });
+      const safe = u.host === 'safebooru.org', wh = u.host === 'wallhaven.cc';
+      const page = safe ? Number(q.get('pid')) + 1 : Number(q.get('page'));
+      if (!pages.has(u.host)) pages.set(u.host, []);
+      pages.get(u.host).push(page);
+      const rows = Array.from({ length: page === 1 ? (wh ? 24 : 80) : 12 }, (_, i) => {
+        const id = page * 100 + i;
+        const word = page === 1 && i % 2 === 0 ? 'night' : 'sunset';
+        const width = page === 1 && i % 2 === 1 ? 1920 : 3840, height = width * 9 / 16;
+        return wh ? { ...wall(String(id), 71, width, height), tags: [tag, { name: word }] } :
+          { id, width, height, tags: token + ' ' + word, rating: safe ? 'general' : 's',
+            file_url: 'https://' + u.host + '/' + id + '.jpg' };
+      });
+      return json(wh ? { data: rows, meta: { last_page: 3 } } : rows);
+    };
+    const run = (prompt, context) => {
+      filters.push(context.tone);
+      return search({ prompt, context, fetchFn, identityCache: new Map() });
+    };
+    const h = harness({ aiSearch: (_id, prompt, ctx) => run(prompt, ctx),
+      searchSources: (prompt, _genre, ctx) => run(prompt, ctx) });
+    Object.assign(h.state, { ...context, query: prompt, tone: 'warm', aiMode: mode === 'AI' });
+    h.$('#search').value = prompt;
+    await h.run(mode === 'AI' ? 'submitAiSearch()' : 'submitSearch()');
+    assert.deepEqual(filters, ['warm']);
+    for (const host of ['safebooru.org', 'konachan.net', 'wallhaven.cc']) assert.deepEqual(pages.get(host), [1, 2], host);
+    const expected = ['safebooru', 'konachan', 'wallhaven'].flatMap(site =>
+      Array.from({ length: 12 }, (_, i) => site + ':' + (200 + i)));
+    assert.deepEqual(Array.from(h.state.filtered, i => i.id).sort(), expected.sort());
+    for (const site of ['safebooru', 'konachan', 'wallhaven']) {
+      h.$('#grid').scrollTop = h.run('galleryLayout.boxes').get(site + ':200').y;
+      h.run('paintVisibleCards()');
+      assert.ok(h.run('cardsById').has(site + ':200'));
+    }
+  });
+}
+
+test('explicit request and tag withdrawal closes streamed detail and invalidates both registered actions', async () => {
+  const calls = { export: 0, apply: 0 };
+  const h = harness({ readStatus: async () => ({ ok: true, monitors }),
+    saveImageAs: async () => { calls.export++; return { ok: true }; },
+    apply: async () => { calls.apply++; return { ok: false }; } }, false);
+  const item = { source: 'wallhaven', id: 'wallhaven:x', tags: ['wallhaven:id:11'], title: 'Archer',
+    medium: 'illustration', fullUrl: 'https://w.wallhaven.cc/x.jpg', width: 3840, height: 2160 };
+  const identity = { name: 'archer', wallhavenTag: { id: 11 } };
+  Object.assign(h.state, { aiBusy: true, animeOnly: true });
+  const emit = (id, result) => h.events.get('ai:progress')({ id, result });
+  const previous = h.run('aiRequestId');
+  const other = { ...item, source: 'konachan', id: 'konachan:1' };
+  emit(previous, { items: [other], identity });
+  h.run('cardsById').get(other.id).fire('click');
+  emit(previous, { items: [other], revokedWallhavenTagId: 11 });
+  assert.equal(h.state.current, other);
+  const request = h.run('++aiRequestId');
+  emit(request, { items: [item], identity });
+  const card = h.run('cardsById').get(item.id);
+  card.fire('click');
+  await h.images.at(-1).onload();
+  await new Promise(setImmediate);
+  assert.equal(h.run('previewReady()'), true);
+  const save = h.$('#btn-save'), apply = h.$('#apply-bar');
+  emit(previous, { items: [], revokedWallhavenTagId: 11 });
+  emit(request, { items: [], revokedWallhavenTagId: 12 });
+  emit(request, { items: [] });
+  assert.equal(h.state.current, item);
+  emit(request, { items: [], revokedWallhavenTagId: 11 });
+  save.fire('click');
+  apply.fire('click');
+  assert.deepEqual(calls, { export: 0, apply: 0 });
+  assert.ok(h.$('#detail').classList.contains('is-closing') || !h.$('#detail').classList.contains('is-open'));
+  card.fire('click');
+  save.fire('click');
+  assert.deepEqual(calls, { export: 0, apply: 0 });
+});

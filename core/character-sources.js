@@ -1,9 +1,9 @@
 'use strict';
 
-const { resolutionTier, resolutionFloors, selectedBuckets, matchesGenre, matchesAnimeStyle, normalize } = require('../renderer/search');
+const { resolutionTier, resolutionFloors, selectedBuckets, matchesGenre, matchesAnimeStyle, matchesTone, normalize } = require('../renderer/search');
 const { discoverWallhavenTag, tagNames, isSeries, compatibleWork } = require('./wallhaven-identity');
 const { within, searchStatus } = require('./fetch');
-const { upstreamSize, wallhavenRequest } = require('./providers');
+const { upstreamSize, wallhavenRequest, toneFrom } = require('./providers');
 
 function imageUrl(value, host) {
   try {
@@ -18,6 +18,8 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
   const floor = tiers.length ? Math.min(...tiers.map(t => resolutionFloors[t] || 0)) : 0;
   const passesSize = item => (!ratios.length || ratios.includes(item.ratio)) &&
     (!tiers.length || tiers.includes(resolutionTier(item)));
+  const visible = item => passesSize(item) && matchesTone(item, context.tone);
+  let revokedWallhavenTagId;
   const tasks = [];
   const buckets = [];
   const issues = [];
@@ -26,13 +28,14 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     (intent.category === undefined || intent.category === 4) && !['people', 'all', 'anime'].includes(context.genre) ? 'characterEmpty' : '';
   const name = intent.name;
   function snapshot() {
-    const candidates = buckets.flatMap(b => b.items).sort((a, b) =>
+    const candidates = buckets.flatMap(b => b.items).filter(item => matchesTone(item, context.tone)).sort((a, b) =>
       Number(b.width >= 3840 && b.height >= 2160 && b.width > b.height) -
       Number(a.width >= 3840 && a.height >= 2160 && a.width > a.height) ||
       Math.min(b.width, b.height) - Math.min(a.width, a.height));
     const items = candidates.filter(passesSize);
     return { ...planned, identity: intent, excludedBySize: candidates.filter(i => !passesSize(i)), ok: true, items, completed, total: tasks.length, issues: [...issues],
-      channels: buckets.map(b => ({ name: b.label, count: b.items.filter(passesSize).length })),
+      ...(revokedWallhavenTagId && { revokedWallhavenTagId }),
+      channels: buckets.map(b => ({ name: b.label, count: b.items.filter(visible).length })),
       failed: issues.map(i => i.channel), status: searchStatus(items, issues, tasks.length),
       characterStatus: blocked || (candidates.length ? '' : issues.length ? 'characterUnavailable' : resolved ? 'characterEmpty' : 'characterPending') };
   }
@@ -47,12 +50,12 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     const body = await r.text();
     return textOnly ? body : JSON.parse(body);
   }
-  function item(source, row, tags, fullUrl, thumbUrl, pageUrl) {
+  function item(source, row, tags, fullUrl, thumbUrl, pageUrl, sourceTags = tags) {
     const width = Number(row.width), height = Number(row.height);
     if (!fullUrl || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return null;
     const ratio = ratioOf(width, height);
     return { id: source + ':' + row.id, source, sourceLabel: source.toUpperCase(), title: name,
-      purity: 'sfw', tags, genres: ['anime', ...([0, 3].includes(intent.category) ? [] : ['people'])], medium: 'illustration', width, height, ratio,
+      purity: 'sfw', tags, tone: toneFrom(sourceTags), genres: ['anime', ...([0, 3].includes(intent.category) ? [] : ['people'])], medium: 'illustration', width, height, ratio,
       fullUrl, originalUrl: fullUrl, thumbUrl: thumbUrl || fullUrl, pageUrl };
   }
   const eligible = row => (context.genre === 'anime' || matchesGenre(row, context.genre)) &&
@@ -104,10 +107,10 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
         }
         const values = [...found.values()];
         publish(values);
-        if (values.filter(passesSize).length >= 12) return values;
+        if (values.filter(visible).length >= 12) return values;
         if (rows.length < 80) break;
       }
-      if (!ratio && [...found.values()].some(passesSize)) break;
+      if (!ratio && [...found.values()].some(visible)) break;
     }
     return [...found.values()];
   }
@@ -134,6 +137,13 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
       intent.wallhavenTag = tag;
     }
     const { id, name: label } = intent.wallhavenTag;
+    const conflicts = tags => Array.isArray(tags) && tags.some(t => t?.id === id && !compatibleWork(t, work));
+    function revoke() {
+      revokedWallhavenTagId = id;
+      delete intent.wallhavenTag;
+      publish([]);
+      return [];
+    }
     const found = new Map(), seen = new Set();
     const strict = upstreamSize(context.ratio, context.resolution);
     const phases = [strict];
@@ -142,34 +152,30 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     for (const filters of phases) {
       for (let page = 1; page <= 3; page++) {
         const batch = await list({ q: 'id:' + id, ...filters, page });
+        // Inline evidence is already available, including on duplicates and rows beyond the result cap.
+        if (batch.data.some(row => conflicts(row?.tags))) return revoke();
         for (const row of batch.data.filter(valid)) {
           if (seen.has(row.id)) continue;
           seen.add(row.id);
           const detail = await detailFor(row);
-          const characterTags = detail?.tags.filter(t => t.id === id);
-          if (characterTags?.some(t => !compatibleWork(t, work))) {
-            // This source queried a single tag ID. Its conflicting qualifier
-            // invalidates earlier pages as well as the rest of this search.
-            delete intent.wallhavenTag;
-            publish([]);
-            return [];
-          }
-          if (!characterTags?.length ||
+          if (conflicts(detail?.tags)) return revoke();
+          if (!detail?.tags.some(t => t.id === id) ||
             detail.tags.some(t => ['photography', 'cosplay', 'photo'].includes(t.name?.toLowerCase()))) continue;
           if (!workMatches(detail)) continue;
-          const tags = ['wallhaven:id:' + id, label, ...detail.tags.map(t => t.name).filter(Boolean)];
+          const sourceTags = detail.tags.map(t => t.name).filter(Boolean);
+          const tags = ['wallhaven:id:' + id, label, ...sourceTags];
           if (work) tags.push(work); // Confirmed above by a typed series name or alias.
           const result = item('wallhaven', { id: row.id, width: detail.dimension_x, height: detail.dimension_y },
-            tags, imageUrl(detail.path, 'wallhaven.cc'), imageUrl(detail.thumbs?.small, 'wallhaven.cc'), 'https://wallhaven.cc/w/' + row.id);
+            tags, imageUrl(detail.path, 'wallhaven.cc'), imageUrl(detail.thumbs?.small, 'wallhaven.cc'), 'https://wallhaven.cc/w/' + row.id, sourceTags);
           if (result && eligible(result) && !signal.aborted) {
             found.set(result.id, result);
             publish([...found.values()]);
           }
-          if ([...found.values()].filter(passesSize).length >= 12) return [...found.values()];
+          if ([...found.values()].filter(visible).length >= 12) return [...found.values()];
         }
         if (!(page < batch.meta?.last_page)) break;
       }
-      if (!filters.ratios && [...found.values()].some(passesSize)) break;
+      if (!filters.ratios && [...found.values()].some(visible)) break;
     }
     return [...found.values()];
   }
