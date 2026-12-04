@@ -941,7 +941,11 @@ function paintAiBanner() {
           selectedSuggestion = { query, canonical: '《' + choice.workTag + '》' + choice.tag };
           if (art && !S.animeOnly) illustrationQuery = query;
           if (S.aiMode) submitAiSearch();
-          else submitSearch();
+          else {
+            resetOnlineSearch();
+            renderSearch();
+            submitSearch();
+          }
         });
         text.append(button);
       }
@@ -2965,7 +2969,7 @@ function syncSearchInput() {
 }
 
 function submittedQueryKey() {
-  return JSON.stringify([S.animeOnly, S.genre, S.query.trim(), S.tone, S.ratio, S.resolution]);
+  return JSON.stringify([S.animeOnly, S.genre, S.query.trim(), selectedSuggestion?.canonical, S.tone, S.ratio, S.resolution]);
 }
 
 async function submitSearch(userSubmitted = true, force = false) {

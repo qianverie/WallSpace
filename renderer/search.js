@@ -79,7 +79,7 @@ const wallpaperSearch = (() => {
     // abbreviation. Every proposed spelling still needs a typed lookup.
     const family = workFamilies.find(names => labels.some(label => names.some(w => normalize(w) === normalize(label)))) || [];
     const aliases = [...new Set([...labels, family[0], family.find(w => /[A-Za-z]/u.test(w)), ...family].filter(Boolean))];
-    return { series, aliases };
+    return { series, labels, aliases };
   }
   function workPair(name, title, reversible = false) {
     return { name: name.trim(), ...workHints(title), reversible };
@@ -105,11 +105,21 @@ const wallpaperSearch = (() => {
   }
 
   function standaloneWork(subject) {
-    return subject.match(/^《([^《》]+)》$/u)?.[1].trim();
+    const match = subject.match(/^《([^《》]+)》(?:\s*\(([^()]+)\))?$/u);
+    return match && (match[1].trim() + (match[2] ? '(' + match[2] + ')' : ''));
   }
 
-  function genericSubject(value) {
-    return Object.values(genres).some(pattern => pattern.test(normalize(value)));
+  const genreTerms = Object.values(genres).map(pattern => ({
+    entire: new RegExp('^(?:' + pattern.source + ')$', 'u'),
+    parts: new RegExp(pattern, 'gu')
+  }));
+  function genericSubject(value, genre) {
+    const text = normalize(value);
+    if (genre !== 'anime') return Object.values(genres).some(pattern => pattern.test(text));
+    // A standalone category word is a theme. A single category character
+    // inside a longer name still needs identity discovery.
+    return text.split(' ').some(word => genreTerms.some(({ entire, parts }) =>
+      entire.test(word) || [...word.matchAll(parts)].some(match => match[0].length > 1)));
   }
 
   function characterQuery(value, genre = 'all') {
@@ -118,7 +128,7 @@ const wallpaperSearch = (() => {
     const pair = explicitCharacter(subject);
     if (pair) {
       const known = catalog.identify(pair.name);
-      if (known?.names?.some(n => normalize(n) === normalize(pair.name)) &&
+      if (pair.labels.length === 1 && known?.names?.some(n => normalize(n) === normalize(pair.name)) &&
           known.works.some(w => normalize(w) === normalize(pair.series))) return { ...known, pending: false };
       return pair;
     }
@@ -145,7 +155,7 @@ const wallpaperSearch = (() => {
   function discoverIdentity(value, genre) {
     const subject = cleanSearchSubject(value);
     return Boolean(characterQuery(subject, genre) || standaloneWork(subject) ||
-      !genericSubject(subject) && (/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(subject) ||
+      !genericSubject(subject, genre) && (/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(subject) ||
         genre === 'anime' && (/^(?:[A-Z][\p{L}'-]*)(?:\s+[A-Z][\p{L}'-]*){0,5}$/u.test(subject) ||
           /^[A-Za-z][\p{L}'-]*(?:\s+[\p{L}'-]+){2,5}$/u.test(subject))));
   }

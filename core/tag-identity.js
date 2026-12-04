@@ -55,7 +55,7 @@ function booruIndex(read) {
     const active = aliases.filter(a => a.status === 'active' && a.antecedent_name === row.title);
     const target = !active.length ? row : active.length === 1 && await typed(active[0].consequent_name);
     if (!target) throw Error('Unverified alias target');
-    if (body && target.category === 4 && !suffix(target.title) && !Object.hasOwn(target, 'body')) {
+    if (body && target.category === 4 && !suffix(target.title) && typeof target.body !== 'string') {
       try {
         const page = await api('wiki_pages/' + encodeURIComponent(target.title), { only: 'title,body' });
         if (page?.title === target.title) return { ...target, body: page.body };
@@ -79,7 +79,7 @@ function booruIndex(read) {
       if (direct && relevant(direct)) rows.push(direct);
     }
     if (rows.length > 8) return { rows: [], complete: false };
-    rows = distinct(await Promise.all(rows.map(row => canonical(row, body)))).filter(relevant);
+    rows = distinct(await Promise.all(rows.map(row => canonical(row, category !== 3)))).filter(relevant);
     return { rows, complete: true };
   }
   function origin(body) {
@@ -93,16 +93,24 @@ function booruIndex(read) {
     const links = await api('tag_implications', { 'search[antecedent_name]': row.title, 'search[consequent_name]': work });
     return links.some(link => link.status === 'active' && link.antecedent_name === row.title && link.consequent_name === work);
   }
-  async function candidate(row, work, label) {
-    if (!work) {
-      const inferred = suffix(row.title) || slug(origin(row.body) || '');
-      const copyright = inferred && await typed(inferred);
-      if (copyright?.category !== 3) return null;
-      const target = await canonical(copyright);
-      if (target.category !== 3) return null;
-      work = target.title;
+  async function inferredWork(row) {
+    const inferred = suffix(row.title) || slug(origin(row.body) || '');
+    let targets = [inferred];
+    if (!inferred) {
+      const links = await api('tag_implications', { 'search[antecedent_name]': row.title, limit: 20 });
+      if (!Array.isArray(links) || links.length >= 20) return;
+      targets = unique(links.filter(link => link.status === 'active' && link.antecedent_name === row.title)
+        .map(link => link.consequent_name));
+      if (targets.length > 8) return;
     }
-    return await owns(row, work) ? { tag: row.title, workTag: work, name: label || titlePart(row.title), workName: titlePart(work) } : null;
+    const copyrights = (await Promise.all(targets.map(typed))).filter(t => t?.category === 3);
+    const works = distinct(await Promise.all(copyrights.map(t => canonical(t)))).filter(t => t.category === 3);
+    if (works.length === 1) return works[0].title;
+  }
+  async function candidate(row, work, label) {
+    if (work && !await owns(row, work)) return null;
+    const workTag = work || await inferredWork(row);
+    return workTag ? { tag: row.title, workTag, name: label || titlePart(row.title), workName: titlePart(workTag) } : null;
   }
   return { api, typed, canonical, lookup, candidate };
 }
@@ -120,7 +128,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
   if (cached?.until > Date.now()) return cached.value;
   const budget = deadline(9500, parent);
   const read = reader(fetchFn, budget.signal);
-  const { lookup, candidate } = booruIndex(read);
+  const { api, lookup, candidate } = booruIndex(read);
   const subject = cleanSearchSubject(prompt), title = standaloneWork(subject);
   let pair = hint?.series ? hint : characterQuery(subject, 'anime');
   let name = pair?.series ? pair.name : subject;
@@ -135,12 +143,19 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
     return resolved(prompt, { title: c.tag, category: 4 }, { characterName: name, scope: 'character',
       workTag: c.workTag, workName: workName || c.workName, sources });
   }
-  async function workFor(words) {
-    for (const word of unique(words).slice(0, 6)) {
-      const page = await lookup(word, 3);
-      if (!page.complete || page.rows.length > 1) { incomplete = true; return; }
-      if (page.rows.length) return page.rows[0];
-    }
+  function workResult(pages) {
+    if (pages.some(page => !page.complete)) return { status: 'incomplete' };
+    return uniqueWork(pages.flatMap(page => page.rows));
+  }
+  function uniqueWork(matches) {
+    const rows = distinct(matches);
+    if (rows.length > 1) return { status: 'ambiguous_work' };
+    return rows.length ? { status: 'unique', row: rows[0] } : { status: 'empty' };
+  }
+  const workFor = async words => workResult(await Promise.all(unique(words).map(word => lookup(word, 3))));
+  function unresolvedWork(result) {
+    if (result.status === 'incomplete') { incomplete = true; return waiting('unconfirmed'); }
+    if (result.status === 'ambiguous_work') return waiting(result.status);
   }
   async function choices(rows, label) {
     return (await Promise.all(rows.filter(r => r.category === 4).map(r => candidate(r, work?.title, label)))).filter(Boolean);
@@ -151,28 +166,49 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
       if (r.status === 'rejected') directoryIssues.push({ channel: ['Bangumi', 'Wikidata'][i],
         code: r.reason.name === 'TimeoutError' ? 'TIMEOUT' : r.reason.code || 'FAILED', retryAt: r.reason.retryAt });
     });
-    return results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+    const pages = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+    return { records: pages.flatMap(p => p.records), complete: pages.every(p => p.complete) };
   };
   async function mappedWork(words) {
-    const found = [];
+    const pages = [];
     for (const word of unique(words).slice(0, 2)) {
-      for (const r of (await records(word, 'subjects')).filter(r => r.exact && r.complete)) {
-        for (const alias of r.names.filter(n => key(n) !== key(word)).slice(0, 4)) {
+      const directory = await records(word, 'subjects');
+      if (!directory.complete) return { status: 'incomplete' };
+      for (const r of directory.records.filter(r => r.exact)) {
+        const aliases = r.names.filter(n => key(n) !== key(word));
+        if (aliases.length > 4) return { status: 'incomplete' };
+        for (const alias of aliases) {
           const page = await lookup(alias, 3);
-          if (!page.complete) incomplete = true;
-          for (const row of page.rows) { found.push(row); sources.push(r.source + ':' + r.id); }
+          pages.push(page);
+          if (page.rows.length) sources.push(r.source + ':' + r.id);
         }
       }
-      if (found.length) break;
     }
-    if (distinct(found).length > 1) incomplete = true;
-    return !incomplete && distinct(found)[0];
+    return workResult(pages);
+  }
+  async function findWork(labels, aliases) {
+    // Check every spelling supplied by the user. Generated translations are
+    // only needed when the explicit labels have no verified copyright.
+    const hits = [];
+    for (const label of labels) {
+      let result = await workFor([label]);
+      if (labels.length > 1 && result.status === 'empty') result = await mappedWork([label]);
+      if (result.status === 'unique') hits.push(result.row);
+      else if (result.status !== 'empty') return result;
+    }
+    if (hits.length) return uniqueWork(hits);
+    const other = await workFor(aliases.filter(w => !labels.includes(w)).slice(0, 6));
+    return other.status === 'empty' ? mappedWork(aliases) : other;
   }
   async function mappedCharacters() {
     const hits = [], suggested = [];
-    for (const r of await records(name, 'characters')) {
+    const directory = await records(name, 'characters');
+    if (!directory.complete) incomplete = true;
+    for (const r of directory.records) {
       if (!r.exact && !work) continue;
-      const aliases = unique([r.label, ...r.names]).slice(0, 6);
+      const names = unique([r.label, ...r.names]);
+      const aliases = names.slice(0, 6);
+      if (names.length > aliases.length) incomplete = true;
       const batch = r.exact ? 3 : 1;
       for (let i = 0; i < aliases.length; i += batch) {
         const pages = await Promise.all(aliases.slice(i, i + batch).map(alias => lookup(alias, 4, work?.title)));
@@ -180,7 +216,12 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
         const verified = await choices(distinct(pages.flatMap(p => p.rows)), r.label);
         for (const c of verified) {
           sources.push(r.source + ':' + r.id);
-          if (r.exact && r.complete) hits.push(c);
+          let originalAlias = true;
+          if (r.needsOriginalAlias) {
+            const page = await api('wiki_pages/' + encodeURIComponent(c.tag), { only: 'title,other_names' });
+            originalAlias = page?.title === c.tag && Array.isArray(page.other_names) && page.other_names.some(n => key(n) === key(name));
+          }
+          if (r.exact && r.complete && originalAlias) hits.push(c);
           else if (work) suggested.push(c);
         }
         if (!r.exact && verified.length === 1) break;
@@ -196,9 +237,11 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
   }
   async function run() {
     if (title) {
-      const labels = workHints(title).aliases;
-      work = await workFor(labels);
-      if (!work && !incomplete) work = await mappedWork(labels);
+      const { labels, aliases } = workHints(title);
+      const result = await findWork(labels, aliases);
+      const blocked = unresolvedWork(result);
+      if (blocked) return blocked;
+      work = result.row;
       return work ? resolved(prompt, work, { sources }) : waiting('unconfirmed');
     }
     if (!pair?.series) {
@@ -207,9 +250,11 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
       if (page.rows.length === 1) {
         const row = page.rows[0];
         const c = row.category === 4 && await candidate(row);
+        if (row.category === 4 && !c && !suffix(row.title)) return waiting('unconfirmed');
         return resolved(prompt, row, c ? { characterName: subject, workTag: c.workTag, workName: c.workName } : {});
       }
       if (page.rows.length > 1) {
+        if (page.rows.filter(r => r.category === 3).length > 1) return waiting('ambiguous_work');
         candidates = await choices(page.rows);
         return waiting(new Set(candidates.map(c => c.workTag)).size > 1 ? 'ambiguous_character' : 'unconfirmed');
       }
@@ -222,42 +267,49 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
           const a = words.slice(0, i).join(' '), b = words.slice(i).join(' ');
           splits.push([a, b], [b, a]);
         }
-        const hits = (await Promise.all(splits.map(async ([name, series]) => ({ name, series, work: await workFor([series]) })))).filter(h => h.work);
-        if (hits.length > 1 || incomplete) return waiting('unconfirmed');
-        if (hits.length) { pair = hits[0]; name = pair.name; work = pair.work; }
+        const results = await Promise.all(splits.map(async ([name, series]) => ({ name, series, result: await workFor([series]) })));
+        for (const { result } of results) {
+          const blocked = unresolvedWork(result);
+          if (blocked) return blocked;
+        }
+        const hits = results.filter(h => h.result.row);
+        if (hits.length > 1) return waiting('ambiguous_work');
+        if (hits.length) { pair = hits[0]; name = pair.name; work = pair.result.row; }
       }
       if (!pair?.series) {
         const character = await mappedCharacters();
         if (character) return character;
         const mapped = await mappedWork([subject]);
-        return mapped ? resolved(prompt, mapped, { sources }) : hint?.pending || incomplete ? waiting('unconfirmed') : null;
+        const blocked = unresolvedWork(mapped);
+        if (blocked) return blocked;
+        return mapped.row ? resolved(prompt, mapped.row, { sources }) : hint?.pending || incomplete ? waiting('unconfirmed') : null;
       }
     }
     workName = pair.series;
     let works = unique([...(pair.aliases || []), workName]);
-    if (!work) work = await workFor(works);
-    if (pair.reversible) {
-      const reversed = await workFor([name]);
-      if (reversed && work) return waiting('unconfirmed');
-      if (reversed) { work = reversed; [name, workName] = [workName, name]; works = [workName]; }
-    }
-    if (!work && !incomplete) {
-      work = await mappedWork(works);
-      if (pair.reversible && !incomplete) {
-        const reversed = await mappedWork([name]);
-        if (reversed && work) return waiting('unconfirmed');
-        if (reversed) { work = reversed; [name, workName] = [workName, name]; works = [workName]; }
+    if (!work) {
+      const forward = await findWork(pair.labels || [workName], works);
+      const blocked = unresolvedWork(forward);
+      if (blocked) return blocked;
+      if (pair.reversible) {
+        const reverse = forward.status === 'empty' ? await findWork([name], [name]) : await workFor([name]);
+        const unresolved = unresolvedWork(reverse);
+        if (unresolved) return unresolved;
+        if (reverse.row && forward.row) return waiting('ambiguous_work');
+        if (reverse.row) { work = reverse.row; [name, workName] = [workName, name]; works = [workName]; }
       }
+      work ||= forward.row;
     }
     if (!work) return waiting('unconfirmed');
-    const bare = await lookup(name, 4, work.title);
-    if (!bare.complete) incomplete = true;
-    candidates = await choices(bare.rows);
-    if (candidates.length === 1 && !incomplete) return exact(candidates[0]);
-    const labels = unique([workName, ...works, work.title]).slice(0, 5);
-    const qualified = await Promise.all(labels.map(label => lookup(name + '(' + label + ')', 4, work.title)));
-    if (qualified.some(page => !page.complete)) incomplete = true;
-    candidates = await choices(distinct([...bare.rows, ...qualified.flatMap(page => page.rows)]));
+    const labels = unique([workName, work.title, ...works]).slice(0, 5);
+    const queries = [name, ...labels.map(label => name + '(' + label + ')')];
+    const results = await Promise.allSettled(queries.map(word => lookup(word, 4, work.title)));
+    parent?.throwIfAborted();
+    const pages = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+    incomplete = pages.length !== results.length || pages.some(page => !page.complete);
+    candidates = await choices(distinct(pages.flatMap(page => page.rows)));
+    const failed = results.find(r => r.status === 'rejected');
+    if (failed) throw failed.reason;
     if (candidates.length === 1 && !incomplete) return exact(candidates[0]);
     if (candidates.length || incomplete) return fallback();
     return await mappedCharacters() || fallback();
@@ -285,7 +337,7 @@ async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
 // Verify both tokens, the original labels on those pages and copyright ownership.
 async function verifyProposal(prompt, hint, prior, proposal, fetchFn, parent) {
   if (!proposal?.every(token) || proposal.length !== 2 ||
-      prior?.status === 'ambiguous_character' || prior?.candidates?.length || prior?.incomplete) return null;
+      ['ambiguous_work', 'ambiguous_character'].includes(prior?.status) || prior?.candidates?.length || prior?.incomplete) return null;
   const name = prior?.characterName || hint?.name || cleanSearchSubject(prompt);
   const series = prior?.workName || hint?.series;
   const timer = deadline(3200, parent);

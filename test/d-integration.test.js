@@ -12,6 +12,7 @@ const { compileFunction } = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const { fixtureWorker } = require('../test-support/fixture-worker');
 const { harness } = require('../test-support/renderer');
+const { openApp } = require('../test-support/main-ipc');
 const { Store } = require('../core/store');
 
 const root = path.join(__dirname, '..');
@@ -58,67 +59,6 @@ function fakeDesktop(monitors, size = { width: 1, height: 1 }) {
     return { ok: true, desktop: structuredClone(state) };
   }
   return { run, batches, compositions, locks };
-}
-
-function openApp(base, engine, dialogFile, { modules, fetch, onInvoke, screen = new EventEmitter() } = {}) {
-  const handlers = new Map();
-  const ipc = new EventEmitter();
-  const sender = Object.assign(new EventEmitter(), {
-    id: 1, session: { fetch }, isDestroyed: () => false,
-    send(channel, data) { ipc.emit(channel, {}, structuredClone(data)); }
-  });
-  ipc.send = (channel, ...args) => handlers.get(channel)({ sender }, ...structuredClone(args));
-  ipc.invoke = async (channel, ...args) => {
-    const payload = structuredClone(args);
-    onInvoke?.(channel, ...payload);
-    return structuredClone(await handlers.get(channel)({ sender }, ...payload));
-  };
-  let bridge;
-  const electron = {
-    // Main registers IPC before taking its single-instance lock. Stop before
-    // window creation, tray registration, timers and provider warmup.
-    app: { requestSingleInstanceLock: () => false, quit() {}, on() {}, setAppUserModelId() {}, getPath: () => base },
-    protocol: { registerSchemesAsPrivileged() {} },
-    session: { defaultSession: { fetch } },
-    contextBridge: { exposeInMainWorld(_name, value) { bridge = value; } },
-    ipcMain: { on: (channel, fn) => handlers.set(channel, fn), handle: (channel, fn) => handlers.set(channel, fn) },
-    ipcRenderer: ipc,
-    screen: Object.assign(screen, { getPrimaryDisplay: () => ({
-      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
-      workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1
-    }) }),
-    dialog: {
-      showSaveDialog: async () => ({ filePath: dialogFile }),
-      showOpenDialog: async () => ({ filePaths: [dialogFile] })
-    }
-  };
-  const doubles = {
-    electron,
-    './renderer/search': require('../renderer/search'),
-    './core/wallpaper': engine,
-    './core/providers': { wallhavenAccess: require('../core/providers').wallhavenAccess,
-      loadCached: () => ({ items: [], sources: [] }) },
-    './core/ai-search': {},
-    './core/fetch': {},
-    './core/motion': { createMotion: () => ({ stop() {}, displaysChanged() {} }) },
-    ...modules
-  };
-  function load(id) {
-    if (Object.hasOwn(doubles, id)) return doubles[id];
-    if (id.startsWith('node:') || ['./core/store', './core/desktop', './core/backup', './core/window-mode', './core/image-export'].includes(id)) {
-      return fromMain(id);
-    }
-    throw new Error('Unexpected main-process dependency: ' + id);
-  }
-  const fakeProcess = { env: { WSP_BASE: base }, platform: 'win32', versions: process.versions };
-  for (const name of ['main.js', 'preload.js']) {
-    const filename = path.join(root, name);
-    const attachWindow = name === 'main.js' ? '\nwin = windowDouble; bindDisplayEvents();' : '';
-    compileFunction(fs.readFileSync(filename, 'utf8') + attachWindow, ['require', '__dirname', 'process', 'windowDouble'], { filename })(
-      load, root, fakeProcess, { isDestroyed: () => false, webContents: sender }
-    );
-  }
-  return bridge;
 }
 
 test('native display removal locks the old single-screen target across a reconnect inside 250 ms', async t => {
@@ -1754,7 +1694,7 @@ test('qualified natural-language Enter checks ownership, skips conflicting Wallh
   type('《福音战士》中的角色明日香的高清壁纸');
   assert.equal((await enter()).identity.tag, 'asuka');
   assert.deepEqual(Array.from(h.state.filtered, i => i.source).sort(), ['konachan', 'safebooru']);
-  assert.deepEqual(lookups, ['福音战士', '明日香']);
+  assert.deepEqual(lookups, ['福音战士', '明日香', '明日香(福音战士)', '明日香(eva)']);
   assert.deepEqual(wall, ['/tag/search', '/tag/search', '/api/v1/tag/11', '/api/v1/tag/22']);
   assert.deepEqual(searches.filter(([host]) => host === 'konachan.net').map(([, tags]) => tags.includes('ratio:16:9')), [true, false]);
   assert.ok(searches.filter(([host]) => host === 'safebooru.org').every(([, tags]) =>

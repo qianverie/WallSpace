@@ -15,12 +15,22 @@ const signal = new AbortController().signal;
 const { identityIndex } = require('../test-support/identity-index');
 const json = Response.json.bind(Response);
 
+// The character and the work are independently typed, including for unsuffixed names.
+function workEvidence(u, character, work) {
+  if (u.hostname !== 'danbooru.donmai.us') return;
+  if (u.pathname === '/wiki_pages/' + character + '.json') return json({ title: character, body: 'Character from [[' + work + ']].' });
+  if (u.pathname === '/tags.json' && u.searchParams.get('search[name]') === work) return json([{ name: work, category: 3 }]);
+}
+const seriesTag = name => ({ name, category: 'Series', id: 870 });
+
 test('literal wiki evidence resolves arbitrary characters, series and subjects, merging active aliases', async () => {
   for (const [word, title, category] of [['烟雨', 'misty_rain', 0], ['镜中城', 'mirror_city', 3], ['朝雾雪', 'yuki', 4]]) {
     const calls = [], cache = new Map();
     async function read(url) {
       const u = new URL(url); calls.push(u.pathname);
       assert.equal(u.host, 'danbooru.donmai.us');
+      const evidence = workEvidence(u, title, 'mirror_city');
+      if (evidence) return evidence;
       if (u.pathname === '/wiki_pages.json') {
         assert.equal(u.searchParams.get('only'), 'title,other_names,tag[category]');
         assert.equal(u.searchParams.get('search[other_names_match]'), word);
@@ -32,6 +42,7 @@ test('literal wiki evidence resolves arbitrary characters, series and subjects, 
     const result = await resolveTag(word, null, read, signal, cache);
     assert.equal(result.tag, title);
     assert.equal(result.category, category);
+    if (category === 4) assert.deepEqual(result.safebooru, [title, 'mirror_city']);
     assert.deepEqual(await resolveTag(word, null, assert.fail, signal, cache), result);
   }
 });
@@ -73,15 +84,18 @@ test('timeout retries once, negative cache suppresses repeat requests, Retry-Aft
 });
 
 const wall = (id, tag, width, height) => ({ id, category: 'anime', purity: 'sfw',
-  dimension_x: width, dimension_y: height, tags: [{ id: tag, name: 'Asuka Langley Soryu', category: 'Characters' }],
+  dimension_x: width, dimension_y: height, tags: [{ id: tag, name: 'Asuka Langley Soryu', category: 'Characters' }, seriesTag('evangelion')],
   path: 'https://w.wallhaven.cc/full/' + id + '.jpg' });
 
 test('three sites verify their own tags, refill by passing count and deduplicate across ratio relaxation', async () => {
   const calls = [], prompt = '明日香', tag = 'souryuu_asuka_langley', kona = 'soryu_asuka_langley';
   const fetchFn = async url => {
     const u = new URL(url), q = u.searchParams; calls.push(u);
+    const evidence = workEvidence(u, tag, 'evangelion');
+    if (evidence) return evidence;
     if (u.pathname === '/wiki_pages.json') return json([wiki(tag, prompt, 4)]);
     if (u.pathname === '/tag_aliases.json') return json([]);
+    if (u.pathname === '/tag.json' && q.get('name') === 'evangelion') return json([{ name: 'evangelion', type: 3 }]);
     if (u.pathname === '/tag.json') return json(q.get('name') === kona ? [{ name: kona, type: 4 }] : []);
     if (u.host === 'wallhaven.cc') {
       if (u.pathname === '/tag/search') return directoryResponse(u, [917]);
@@ -103,7 +117,7 @@ test('three sites verify their own tags, refill by passing count and deduplicate
       assert.match(q.get('tags'), /ratio:16:9/);
       return json([]);
     }
-    return json([expected, 'wrong', expected].map((tags, i) => ({ id: i === 2 ? 0 : i, tags, width: 5333, height: 3000,
+    return json([expected, 'wrong', expected].map((tag, i) => ({ id: i === 2 ? 0 : i, tags: tag + ' evangelion', width: 5333, height: 3000,
       rating: safe ? 'general' : 's', file_url: 'https://' + u.host + '/test.jpg' })));
   };
   const result = await search({ prompt, context, fetchFn, identityCache: new Map() });
@@ -224,10 +238,11 @@ test('explicit works use only the verified copyright after a foreign character i
   }
   for (const prompt of ['明日香的壁纸', '明日香高清壁纸']) {
     const identity = await resolveTag(prompt, null, async url => {
-      const q = new URL(url).searchParams.get('search[other_names_match]');
-      return json(q ? [wiki('asuka', '明日香', 4)] : []);
+      const u = new URL(url), q = u.searchParams.get('search[other_names_match]');
+      return workEvidence(u, 'asuka', 'eva') || json(q ? [wiki('asuka', '明日香', 4)] : []);
     }, signal, new Map());
     assert.equal(identity.tag, 'asuka');
+    assert.equal(identity.workTag, 'eva');
     assert.equal(identity.name, prompt);
   }
 });
@@ -237,15 +252,17 @@ test('Wallhaven rejects color homonyms and conflicting character IDs in either d
     const receipts = [];
     const result = await search({ prompt: '琥珀', context, identityCache: new Map(), fetchFn: async url => {
       const u = new URL(url);
+      const evidence = workEvidence(u, 'amber', 'mirror_city');
+      if (evidence) return evidence;
       if (u.pathname === '/wiki_pages.json') return json([wiki('amber', '琥珀', 4)]);
-      if (u.hostname === 'safebooru.org') return json([{ id: 1, rating: 'general', tags: 'amber',
+      if (u.hostname === 'safebooru.org') return json([{ id: 1, rating: 'general', tags: 'amber mirror_city',
         width: 3840, height: 2160, file_url: 'https://safebooru.org/test.jpg' }]);
       if (u.hostname !== 'wallhaven.cc') return json([]);
       const q = u.searchParams.get('q');
       receipts.push(q || u.pathname);
       const data = ids.map(id => ({ ...wall('w' + id, id, 3840, 2160), tags: [{
         id, name: 'Amber', category: ids.length === 1 && id === 11 ? 'Colors' : 'Characters'
-      }] }));
+      }, seriesTag('mirror_city')] }));
       if (u.pathname === '/tag/search') {
         if (ids[0] === 11 && ids.length === 2) {
           const html = await directoryResponse(u, ids).text();
@@ -499,9 +516,11 @@ for (const mode of ['ordinary', 'AI']) {
     const pages = new Map(), filters = [];
     const fetchFn = async url => {
       const u = new URL(url), q = u.searchParams;
+      const evidence = workEvidence(u, token, 'mirror_city');
+      if (evidence) return evidence;
       if (u.pathname === '/wiki_pages.json') return json([wiki(token, prompt, 4)]);
       if (u.host === 'danbooru.donmai.us') return json([]);
-      if (u.pathname === '/tag.json') return json([{ name: token, type: 4 }]);
+      if (u.pathname === '/tag.json') return json(q.get('name') === 'mirror_city' ? [{ name: 'mirror_city', type: 3 }] : [{ name: token, type: 4 }]);
       if (u.pathname === '/tag/search') return directoryResponse(u, [71]);
       if (u.pathname === '/api/v1/tag/71') return tagResponse({ ...tag, alias: '' });
       const safe = u.host === 'safebooru.org', wh = u.host === 'wallhaven.cc';
@@ -512,8 +531,8 @@ for (const mode of ['ordinary', 'AI']) {
         const id = page * 100 + i;
         const word = page === 1 && i % 2 === 0 ? 'night' : 'sunset';
         const width = page === 1 && i % 2 === 1 ? 1920 : 3840, height = width * 9 / 16;
-        return wh ? { ...wall(String(id), 71, width, height), tags: [tag, { name: word }] } :
-          { id, width, height, tags: token + ' ' + word, rating: safe ? 'general' : 's',
+        return wh ? { ...wall(String(id), 71, width, height), tags: [tag, seriesTag('mirror_city'), { name: word }] } :
+          { id, width, height, tags: token + ' mirror_city ' + word, rating: safe ? 'general' : 's',
             file_url: 'https://' + u.host + '/' + id + '.jpg' };
       });
       return json(wh ? { data: rows, meta: { last_page: 3 } } : rows);
@@ -726,6 +745,10 @@ for (const source of ['Bangumi', 'Wikidata']) {
         [{ id: 20 + i, name: alt[i], infobox: [{ key: i ? '简体中文名' : '别名', value: i ? word : [{ v: word }] }] }];
       else entities['Q' + (20 + i)] = { id: 'Q' + (20 + i), labels: { zh: { value: word } }, aliases: { en: [{ value: alt[i] }] } };
     });
+    if (source === 'Wikidata') entities.Q21.claims = {
+      P31: [{ mainsnak: { datavalue: { value: { id: 'Q95074' } } } }],
+      P1441: [{ mainsnak: { datavalue: { value: { id: 'Q20' } } } }]
+    };
     for (const [workType, charType, charTag, expected] of [[3, 4, title, 'exact_character'], [4, 4, title, 'unconfirmed'],
       [3, 0, title, 'work_fallback'], [3, 4, 'red_luna_(foreign)', 'work_fallback']]) {
       const { fetchFn } = identityIndex({ bangumi, entities, relations: { 21: [{ name_cn: '雾灯列车' }] }, pages: { [work]: [wiki('fog_train', work, workType)],
@@ -875,11 +898,13 @@ headlessRendererTest('production status bar, keyboard switch and loaded grid pre
 test('Wallhaven spends at most three image pages across all size phases when it is the only matching site', async () => {
   const id = 32, pages = [], title = 'silver_tide', tag = { id, name: 'Silver Tide', category: 'Characters' };
   const { fetchFn } = identityIndex({ pages: { 银汐: [wiki(title, '银汐', 4)] }, serve: u => {
+    const evidence = workEvidence(u, title, 'mirror_city');
+    if (evidence) return evidence;
     if (u.host !== 'wallhaven.cc') return;
     if (u.pathname === '/tag/search') return directoryResponse(u, [id]);
     if (u.pathname.startsWith('/api/v1/tag/')) return tagResponse(tag);
     pages.push([u.searchParams.get('page'), u.searchParams.get('ratios')]);
-    const post = { ...wall('p' + pages.length, id, 3840, 2159), tags: [tag] };
+    const post = { ...wall('p' + pages.length, id, 3840, 2159), tags: [tag, seriesTag('mirror_city')] };
     return json({ data: [post], meta: { last_page: 2 } });
   } });
   const result = await search({ prompt: '银汐', context, fetchFn, identityCache: new Map() });
@@ -922,3 +947,183 @@ test('one timed-out Bangumi cast leaves a verified same-work choice without auto
   assert.equal(id.status, 'work_fallback');
   assert.deepEqual(id.candidates.map(c => c.tag), ['luna_(frost)']);
 });
+
+function imageRequests(calls) {
+  return calls.filter(({ u }) => u.searchParams.get('s') === 'post' || u.pathname === '/post.json' ||
+    u.pathname === '/api/v1/search' || u.pathname.startsWith('/api/v1/w/'));
+}
+
+for (const variant of ['different', 'full', 'canonical duplicate']) {
+  test('review 1 bare and qualified union: ' + variant, async t => {
+    const name = '星汐', work = '镜城', label = name + '(' + work + ')', tag = 'a_(mirror)';
+    const other = variant === 'canonical duplicate' ? 'old_(mirror)' : 'b_(mirror)';
+    const rows = [wiki(other, label, 4)];
+    const { calls, fetchFn } = identityIndex({ pages: { [work]: [wiki('mirror', work, 3)], [name]: [wiki(tag, name, 4)],
+      [label]: variant === 'full' ? Array(20).fill(rows[0]) : rows }, types: { [tag]: 4 },
+      aliases: { 'old_(mirror)': [{ status: 'active', antecedent_name: 'old_(mirror)', consequent_name: tag }] } });
+    const id = await resolveTag('《镜城》星汐', null, fetchFn, signal, new Map());
+    const words = calls.map(c => c.u.searchParams.get('search[other_names_match]')).filter(Boolean);
+    t.diagnostic(JSON.stringify({ words, status: id.status, candidates: id.candidates }));
+    assert.ok(words.includes(name) && words.includes(label));
+    if (variant === 'canonical duplicate') assert.deepEqual(id.safebooru, [tag, 'mirror']);
+    else {
+      assert.equal(id.status, 'work_fallback');
+      assert.deepEqual(id.candidates.map(c => c.tag).sort(), variant === 'full' ? [tag] : [tag, other]);
+      assert.equal(id.incomplete, variant === 'full');
+    }
+  });
+}
+
+for (const variant of ['ambiguous', 'full', 'complete miss']) {
+  test('review 2 reversible pair with forward ' + variant, async t => {
+    const name = '镜城', work = '星汐', rows = [wiki('w1', work, 3), wiki('w2', work, 3)];
+    const { calls, fetchFn } = identityIndex({ pages: { [name]: [wiki('mirror', name, 3)], [work]:
+      [...(variant === 'full' ? Array(19).fill(rows[0]) : variant === 'ambiguous' ? rows : []), wiki('b_(mirror)', work, 4)] } });
+    const result = await search({ prompt: '镜城（星汐）', context, fetchFn, identityCache: new Map() });
+    const count = imageRequests(calls).length;
+    t.diagnostic(JSON.stringify({ status: result.identity.status, images: count }));
+    if (variant === 'complete miss') assert.deepEqual(result.identity.safebooru, ['b_(mirror)', 'mirror']);
+    else { assert.equal(count, 0); assert.equal(result.identity.pending, true); assert.equal(result.identity.workTag, undefined); }
+  });
+}
+
+for (const variant of ['same', 'conflict']) {
+  test('review 3 verify full title even after abbreviation hit: ' + variant, async t => {
+    const name = '月汐', full = 'The Moon Archive', short = 'MA', tag = 'tide_(moon)';
+    const { calls, fetchFn } = identityIndex({ pages: { [short]: [wiki('moon', short, 3)],
+      [full]: [wiki(variant === 'same' ? 'moon' : 'other', full, 3)], [name]: [wiki(tag, name, 4)] } });
+    const result = await search({ prompt: '《The Moon Archive》（MA）月汐', context, fetchFn, identityCache: new Map() });
+    const words = calls.map(c => c.u.searchParams.get('search[other_names_match]')).filter(Boolean);
+    const count = imageRequests(calls).length;
+    t.diagnostic(JSON.stringify({ words, status: result.identity.status, images: count }));
+    assert.ok(words.includes(full) && words.indexOf(short) >= 0 && words.indexOf(short) < words.indexOf(full));
+    if (variant === 'same') assert.deepEqual(result.identity.safebooru, [tag, 'moon']);
+    else { assert.equal(result.identity.pending, true); assert.equal(count, 0); }
+  });
+}
+
+for (const total of [5, 12]) {
+  test('review 5 successful cast lookup cannot complete a partial alias search, total ' + total, async t => {
+    const name = '雾汐', work = '云城';
+    const cast = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, name: 'Name ' + i }));
+    const { calls, fetchFn } = identityIndex({ pages: { [work]: [wiki('cloud', work, 3)],
+      'Name 0': [wiki('first_(cloud)', 'Name 0', 4)] }, bangumi: { ['/v0/search/subjects/' + work]: [{ id: 70, name: work }] },
+      serve: u => {
+        if (u.pathname === '/v0/search/characters') return json({ total, data: cast.slice(0, 4).map(c => ({ ...c, name_cn: name })) });
+        if (u.pathname === '/v0/subjects/70/characters') return json(cast);
+      } });
+    const id = await resolveTag('《云城》雾汐', null, fetchFn, signal, new Map());
+    t.diagnostic(JSON.stringify({ total, status: id.status, candidates: id.candidates }));
+    assert.ok(calls.some(c => c.u.pathname === '/v0/subjects/70/characters'));
+    assert.equal(id.status, 'work_fallback');
+    assert.equal(id.incomplete, true);
+    assert.deepEqual(id.safebooru, ['cloud']);
+    assert.deepEqual(id.candidates.map(c => c.tag), ['first_(cloud)']);
+  });
+}
+
+for (const [kind, independent, expected] of [['Q5', false, false], ['Q95074', false, false], ['Q95074', true, true]]) {
+  test('review 6 Wikidata without P1441, type ' + kind + ', independent alias ' + independent, async t => {
+    const name = '云汐', alias = 'Ria', work = '雾城', tag = 'ria_(fog)';
+    const { fetchFn, calls } = identityIndex({ pages: { [work]: [wiki('fog', work, 3)], [alias]: [wiki(tag, alias, 4)] },
+      articles: { [tag]: [independent ? name : '莉亚'] }, entities: { Q10: { id: 'Q10', labels: { zh: { value: name }, en: { value: alias } },
+        claims: { P31: [{ mainsnak: { datavalue: { value: { id: kind } } } }] } } } });
+    const id = await resolveTag('《雾城》云汐', null, fetchFn, signal, new Map());
+    t.diagnostic(JSON.stringify({ status: id.status, detail: calls.some(c => decodeURIComponent(c.u.pathname).includes(tag)) }));
+    assert.equal(id.status, expected ? 'exact_character' : 'work_fallback');
+    if (expected) { assert.deepEqual(id.safebooru, [tag, 'fog']); assert.ok(calls.some(c => decodeURIComponent(c.u.pathname).includes(tag))); }
+    if (kind === 'Q5') assert.deepEqual(id.candidates, []);
+  });
+}
+
+for (const variant of ['empty', 'incidental', 'wrong category', 'two works']) {
+  test('review 7 unsuffixed bare character detail: ' + variant, async t => {
+    const name = '汐铃', pair = variant === 'two works';
+    const { calls, fetchFn } = identityIndex({ pages: { [name]: (pair ? ['one', 'two'] : ['one']).map(tag => wiki(tag, name, 4)) },
+      types: { north: variant === 'wrong category' ? 0 : 3, south: 3 }, serve: u => {
+        if (u.pathname === '/wiki_pages/one.json') return json({ title: 'one', body:
+          variant === 'empty' ? '' : variant === 'incidental' ? 'Visited [[North]].' : 'Character from [[North]].' });
+        if (u.pathname === '/wiki_pages/two.json') return json({ title: 'two', body: '[[South]] character.' });
+      } });
+    const result = await search({ prompt: name, context, fetchFn, identityCache: new Map() });
+    const count = imageRequests(calls).length;
+    t.diagnostic(JSON.stringify({ status: result.identity.status, candidates: result.identity.candidates, images: count }));
+    assert.equal(count, 0);
+    assert.ok(calls.some(c => c.u.pathname === '/wiki_pages/one.json'));
+    assert.equal(result.identity.pending, true);
+    if (pair) {
+      assert.equal(result.identity.status, 'ambiguous_character');
+      assert.deepEqual(result.identity.candidates.map(c => [c.tag, c.workTag]), [['one', 'north'], ['two', 'south']]);
+    }
+  });
+}
+
+headlessRendererTest('review 9 clicking a same-text candidate sends one fresh canonical IPC and replaces the grid',
+  async ({ t, send, evaluate, renderer, waitFor }) => {
+    const prompt = '《霜城》雾汐', canonical = '《frost》tide_(frost)';
+    const filters = { animeOnly: true, genre: 'all', tone: 'warm', ratio: '16:9', resolution: 'uhd' };
+    const base = { ok: true, issues: [], failed: [], items: [] };
+    const work = { dynamic: true, status: 'work_fallback', scope: 'work', id: 'danbooru:frost', tag: 'frost',
+      category: 3, characterName: '雾汐', workName: '霜城', workTag: 'frost', safebooru: ['frost'],
+      candidates: [{ name: '雾汐', tag: 'tide_(frost)', workTag: 'frost', workName: '霜城' }] };
+    const item = { source: 'safebooru', title: '雾汐', id: 'safebooru:1', purity: 'sfw', medium: 'illustration',
+      width: 3840, height: 2160, ratio: '16:9', tone: 'warm', tags: ['frost'], thumbUrl: '../assets/motion/cedar-lantern.jpg' };
+    function bridge(settings) {
+      window.receipts = [];
+      window.replies = [];
+      window.wsp = { on() {}, startSources() {}, setSettings() {}, readStatus: async () => ({}), readStartupPaper: async () => '',
+        bootstrap: async () => ({ settings, items: [], sources: [] }), searchSources(q, genre, f) {
+          receipts.push({ q, genre, f });
+          return new Promise(resolve => replies.push(resolve));
+        } };
+    }
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + bridge + ')(' + JSON.stringify(filters) + ')' });
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await send('Page.navigate', { url: renderer });
+    await waitFor(() => evaluate("document.querySelector('#boot-curtain')?.classList.contains('is-done')"), 'bootstrap');
+    async function enter(query) {
+      await evaluate("(()=>{const el=document.querySelector('#search');el.focus();el.value=" + JSON.stringify(query) +
+        ";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+      for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter',
+        windowsVirtualKeyCode: 13, text: type === 'keyDown' ? '\r' : '' });
+    }
+    const reply = (i, response) => evaluate('replies[' + i + '](' + JSON.stringify(response) + ')');
+    async function capture(label) {
+      const dir = process.env.WALLSPACE_SWITCH_EVIDENCE;
+      if (dir) {
+        await waitFor(() => evaluate("Number(getComputedStyle(document.querySelector('#toast')).opacity) === 0 && !document.querySelector('#toast').classList.contains('is-on')"), 'unobstructed gallery');
+        const shot = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+        await require('node:fs/promises').writeFile(require('node:path').join(dir, label + '.png'), Buffer.from(shot.data, 'base64'));
+      }
+    }
+    await enter('《旧城》旧名');
+    await enter(prompt);
+    await reply(1, { ...base, identity: work, items: [item] });
+    const loaded = () => evaluate("!!document.querySelector('#grid .card img.is-loaded')?.naturalWidth");
+    await waitFor(loaded, 'work card');
+    const rect = await evaluate("document.querySelector('.identity-choice').getBoundingClientRect().toJSON()");
+    assert.ok(rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0 && rect.right <= 1600 && rect.bottom <= 900);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+    await capture('before-selection');
+    const previousKey = await evaluate('onlineSearchKey');
+    const click = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, button: 'left', clickCount: 1 };
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { ...click, type });
+    const receipts = await evaluate('receipts');
+    t.diagnostic(JSON.stringify({ rect, requests: receipts.map(r => r.q), cardsAfterClick: await evaluate('S.filtered.map(i=>i.id)') }));
+    assert.deepEqual(receipts.map(r => r.q), ['《旧城》旧名', prompt, canonical]);
+    assert.deepEqual(receipts[1].f, receipts[2].f);
+    for (const key of Object.keys(filters)) assert.deepEqual(receipts[2].f[key], filters[key]);
+    assert.notEqual(previousKey, await evaluate('onlineSearchKey'));
+    const selectedKey = await evaluate('onlineSearchKey');
+    assert.ok(selectedKey.includes(work.candidates[0].tag) && selectedKey.includes('《' + work.workTag + '》'));
+    assert.deepEqual(await evaluate('[S.query,onlineItems.size,S.filtered.length,document.querySelectorAll("#grid .card").length]'), [prompt, 0, 0, 0]);
+    const selected = { ...item, id: 'safebooru:2', tags: ['tide_(frost)', 'frost'], thumbUrl: '../assets/motion/coastal-rain.jpg' };
+    await reply(2, { ...base, identity: { ...work, id: 'danbooru:tide_(frost)', status: 'exact_character', scope: 'character',
+      tag: selected.tags[0], category: 4, safebooru: selected.tags, candidates: [] }, items: [selected] });
+    await waitFor(loaded, 'selected character card');
+    await reply(0, { ...base, identity: work, items: [item] });
+    assert.deepEqual(await evaluate('S.filtered.map(i=>i.id)'), [selected.id]);
+    assert.equal(await evaluate('onlineMeta.identity.tag'), selected.tags[0]);
+    assert.equal(await evaluate("document.querySelector('#fatal').classList.contains('is-on')"), false);
+    await capture('after-selection');
+  });

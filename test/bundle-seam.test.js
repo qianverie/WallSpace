@@ -101,16 +101,18 @@ function characterFixtureFetch() {
     const u = new URL(url), q = u.searchParams;
     if (u.hostname === 'danbooru.donmai.us') {
       if (u.pathname === '/wiki_pages.json') return Response.json([{ title: token, other_names: ['朝雾雪'], tag: { category: 4 } }]);
+      if (u.pathname === '/wiki_pages/' + token + '.json') return Response.json({ title: token, body: 'Character from [[Mirror City]].' });
+      if (u.pathname === '/tags.json' && q.get('search[name]') === 'mirror_city') return Response.json([{ name: 'mirror_city', category: 3 }]);
       return Response.json([]);
     }
     if (u.hostname === 'konachan.net') {
-      if (u.pathname === '/tag.json') return Response.json([{ name: token, type: 4 }]);
-      if (u.pathname === '/post.json') return Response.json([{ id: 301, tags: token, width: 1920, height: 1080, rating: 's',
+      if (u.pathname === '/tag.json') return Response.json(q.get('name') === 'mirror_city' ? [{ name: 'mirror_city', type: 3 }] : [{ name: token, type: 4 }]);
+      if (u.pathname === '/post.json') return Response.json([{ id: 301, tags: token + ' mirror_city', width: 1920, height: 1080, rating: 's',
         file_url: 'https://konachan.net/image/301.png', preview_url: 'https://konachan.net/preview/301.png' }]);
       return new Response(png, { status: 200, headers: { 'Content-Type': 'image/png' } });
     }
     if (u.hostname === 'safebooru.org') {
-      if (u.pathname === '/index.php' && q.get('s') === 'post') return Response.json([{ id: 201, tags: token, width: 1920, height: 1080,
+      if (u.pathname === '/index.php' && q.get('s') === 'post') return Response.json([{ id: 201, tags: token + ' mirror_city', width: 1920, height: 1080,
         rating: 'general', file_url: 'https://safebooru.org/images/201.png', preview_url: 'https://safebooru.org/thumbs/201.png' }]);
       return new Response(png, { status: 200, headers: { 'Content-Type': 'image/png' } });
     }
@@ -119,7 +121,8 @@ function characterFixtureFetch() {
       if (u.pathname === '/api/v1/tag/701') return tagResponse(tag);
       if (u.pathname === '/api/v1/search') return Response.json({
         data: [{ id: 'dyn1', category: 'anime', purity: 'sfw', dimension_x: 1920, dimension_y: 1080,
-          path: 'https://w.wallhaven.cc/full/dyn1.png', thumbs: { small: 'https://th.wallhaven.cc/small/dyn1.png' }, tags: [tag] }],
+          path: 'https://w.wallhaven.cc/full/dyn1.png', thumbs: { small: 'https://th.wallhaven.cc/small/dyn1.png' },
+          tags: [tag, { name: 'Mirror City', category: 'Series' }] }],
         meta: { last_page: 1 }
       });
     }

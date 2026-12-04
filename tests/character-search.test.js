@@ -284,3 +284,65 @@ test('one reachable image source can confirm a filtered empty result when its pe
   assert.equal(out.status, 'partial');
   assert.deepEqual(out.failed, ['konachan']);
 });
+
+function searchIpc(t, fetch, generic, configuredModel = false) {
+  const fs = require('node:fs'), path = require('node:path');
+  const { openApp } = require('../test-support/main-ipc');
+  const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wsp-identity-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const store = new (require('../core/store').Store)(path.join(base, 'data'));
+  if (configuredModel) store.setCredentials({ aiApiKey: 'fixture-only' });
+  const receipts = [];
+  const bridge = openApp(base, {}, null, { fetch, onInvoke: (channel, payload) => receipts.push({ channel, payload }), modules: {
+    './core/ai-search': require('../core/ai-search'), './core/providers': { ...require('../core/providers'), searchOnline: generic }
+  } });
+  return { bridge, receipts };
+}
+
+for (const mode of ['ordinary', 'AI']) {
+  test('review 4 two verified works block a configured character planner in ' + mode + ' IPC', async t => {
+    const word = mode === 'ordinary' ? '镜之环' : '镜之轮', tag = 'rim_(mirror)';
+    const { calls, fetchFn } = identityIndex({ pages: { [word]: ['east', 'west'].map(title =>
+      ({ title, other_names: [word], tag: { category: 3 } })) }, types: { [tag]: 4, mirror: 3 }, articles: { [tag]: [word], mirror: ['镜'] },
+      serve: u => u.host === 'api.openai.com' ? Response.json({ choices: [{ message: { content:
+        JSON.stringify({ character: word, series: '镜', characterTag: tag, workTag: 'mirror' }) } }] }) : undefined });
+    const { bridge } = searchIpc(t, fetchFn, assert.fail, true);
+    const result = mode === 'ordinary' ? await bridge.searchSources(word, 'all', ctx) : await bridge.aiSearch(1, word, ctx);
+    const images = calls.filter(c => c.u.searchParams.has('tags') || c.u.pathname === '/api/v1/search').length;
+    t.diagnostic(JSON.stringify({ status: result.identity.status, images, model: calls.filter(c => c.u.host === 'api.openai.com').length }));
+    assert.equal(images, 0);
+    assert.equal(result.identity.status, 'ambiguous_work');
+    assert.deepEqual(result.items, []);
+  });
+}
+
+test('review 8 Enter routes an anime name containing 鹿 through main and keeps the animal theme route', async t => {
+  const name = '鹿汐', theme = '动物', generic = [];
+  const animal = { id: 'animal', title: '鹿', medium: 'illustration' };
+  const { calls, fetchFn } = identityIndex({ pages: { [name]: ['north', 'south'].map(work =>
+    ({ title: 'tide_(' + work + ')', other_names: [name], tag: { category: 4 } })) }, types: { north: 3, south: 3 } });
+  const app = searchIpc(t, fetchFn, (_, q) => { generic.push(q); return { items: [animal], failed: [] }; });
+  let job;
+  const h = harness({ searchSources: (...args) => job = app.bridge.searchSources(...args), setSettings() {} });
+  Object.assign(h.state, { ...ctx, sources: [{ configured: true, searchable: true }] });
+  const input = h.document.activeElement = h.$('#search');
+  async function enter(q) {
+    input.value = q; input.fire('input');
+    h.document.fire('keydown', { key: 'Enter' });
+    const result = await job;
+    await new Promise(setImmediate);
+    return result;
+  }
+  const conflict = await enter(name);
+  const cards = Array.from(h.state.filtered, i => i.id);
+  const themed = await enter(theme);
+  const words = calls.map(c => c.u.searchParams.get('search[other_names_match]')).filter(Boolean);
+  t.diagnostic(JSON.stringify({ words, generic, cards }));
+  assert.deepEqual(app.receipts.map(r => [r.channel, r.payload.query]), [['sources:search', name], ['sources:search', theme]]);
+  assert.deepEqual(words, [name]);
+  assert.deepEqual(generic, [theme]);
+  assert.equal(conflict.identity.status, 'ambiguous_character');
+  assert.ok(calls.every(c => c.u.host === 'danbooru.donmai.us'));
+  assert.deepEqual(cards, []);
+  assert.deepEqual(themed.items, [animal]);
+});

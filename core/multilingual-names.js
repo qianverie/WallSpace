@@ -42,11 +42,11 @@ async function bangumi(word, type, read, work) {
   });
   if (!Array.isArray(result?.data) || !Number.isSafeInteger(result.total)) throw Error('Invalid Bangumi search page');
   let rows = result.data.slice(0, 4);
-  let complete = result.total === rows.length;
+  const complete = result.total === rows.length && result.data.length === rows.length;
   let checkedCast = false;
   if (type === 'characters' && work && !complete) {
     const subjects = await bangumi(work, 'subjects', read);
-    const exact = subjects.filter(s => s.exact);
+    const exact = subjects.records.filter(s => s.exact);
     if (exact.length && exact.length <= 2) {
       const lists = await Promise.allSettled(exact.map(s => read('https://api.bgm.tv/v0/subjects/' + s.id + '/characters')));
       const reachable = lists.filter(r => r.status === 'fulfilled' && Array.isArray(r.value));
@@ -56,20 +56,18 @@ async function bangumi(word, type, read, work) {
       rows = rows.filter(row => ids.has(row.id));
       checkedCast = true;
       const direct = cast.filter(c => matchRecord('Bangumi', c.id, [c.name], word, true));
-      if (direct.length <= 4) {
-        for (const c of direct) if (!rows.some(row => row.id === c.id)) rows.push(c);
-        complete = reachable.length === lists.length;
-      }
+      for (const c of direct.slice(0, 4)) if (!rows.some(row => row.id === c.id)) rows.push(c);
     }
   }
   const records = rows.flatMap(row => {
     if (!Number.isSafeInteger(row.id) || row.nsfw) return [];
     return matchRecord('Bangumi', row.id, bangumiNames(row), word, complete) || [];
   });
-  if (type !== 'characters' || !work || checkedCast) return records;
+  if (type !== 'characters' || !work || checkedCast) return { records, complete };
   const memberships = await Promise.all(records.map(r => read('https://api.bgm.tv/v0/characters/' + r.id + '/subjects')));
-  return records.filter((_, i) => Array.isArray(memberships[i]) &&
+  const members = records.filter((_, i) => Array.isArray(memberships[i]) &&
     memberships[i].some(s => [s.name, s.name_cn].some(n => key(n) === key(work))));
+  return { records: members, complete };
 }
 
 async function wikidata(word, type, read, work) {
@@ -78,26 +76,34 @@ async function wikidata(word, type, read, work) {
   const hits = await read(url({ action: 'wbsearchentities', search: word, language, type: 'item', limit: 4 }));
   if (!Array.isArray(hits?.search)) throw Error('Invalid Wikidata search page');
   const ids = hits.search.map(row => row.id).filter(id => /^Q[1-9]\d*$/u.test(id)).slice(0, 4);
-  if (!ids.length) return [];
+  const complete = hits['search-continue'] === undefined && ids.length === hits.search.length;
+  if (!ids.length) return { records: [], complete };
   const getEntities = (ids, claims = false) => read(url({ action: 'wbgetentities', ids: ids.join('|'),
     props: claims ? 'labels|aliases|claims' : 'labels|aliases', languages: 'zh|zh-hans|zh-hant|ja|en' }));
-  const result = await getEntities(ids, type === 'characters' && Boolean(work));
+  const result = await getEntities(ids, true);
   if (!result?.entities) throw Error('Invalid Wikidata entities');
   const labels = entity => [...Object.values(entity.labels || {}), ...Object.values(entity.aliases || {}).flat()].map(field => field.value);
+  const claimIds = (entity, property) => (entity.claims?.[property] || []).filter(c => c.rank !== 'deprecated')
+    .map(c => c.mainsnak?.datavalue?.value?.id).filter(id => /^Q[1-9]\d*$/u.test(id));
   const records = ids.flatMap(id => {
     const entity = result.entities[id];
     if (entity?.id !== id || entity.missing !== undefined) return [];
-    return matchRecord('Wikidata', id, labels(entity), word, hits['search-continue'] === undefined) || [];
+    const classes = claimIds(entity, 'P31');
+    if (classes.includes('Q5') || type === 'subjects' && classes.includes('Q95074')) return [];
+    const record = matchRecord('Wikidata', id, labels(entity), word, complete);
+    return record ? [{ ...record, needsOriginalAlias: type === 'characters' }] : [];
   });
-  if (type !== 'characters' || !work) return records;
+  if (type !== 'characters' || !work) return { records, complete };
   const checked = await Promise.all(records.map(async r => {
-    const origins = (result.entities[r.id].claims?.P1441 || []).filter(c => c.rank !== 'deprecated')
-      .map(c => c.mainsnak?.datavalue?.value?.id).filter(id => /^Q[1-9]\d*$/u.test(id));
-    if (!origins.length) return true;
+    const entity = result.entities[r.id];
+    const origins = claimIds(entity, 'P1441');
+    if (!origins.length) return r;
     const works = await getEntities(origins.slice(0, 6));
-    return origins.some(id => works.entities?.[id]?.id === id && labels(works.entities[id]).some(n => key(n) === key(work)));
+    if (origins.some(id => works.entities?.[id]?.id === id && labels(works.entities[id]).some(n => key(n) === key(work)))) {
+      return { ...r, needsOriginalAlias: !claimIds(entity, 'P31').includes('Q95074') };
+    }
   }));
-  return records.filter((_, i) => checked[i]);
+  return { records: checked.filter(Boolean), complete };
 }
 
 module.exports = { bangumi, wikidata, key };
