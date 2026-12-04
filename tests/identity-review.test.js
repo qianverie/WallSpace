@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { search } = require('../core/ai-search');
+const { resolveTag } = require('../core/tag-identity');
 const { identityIndex } = require('../test-support/identity-index');
 const { openApp } = require('../test-support/main-ipc');
 const { harness } = require('../test-support/renderer');
@@ -114,6 +115,184 @@ for (const category of [undefined, 0, 3]) {
 }
 
 const tideEntity = { Q1: { id: 'Q1', labels: { zh: { value: '星汐' }, en: { value: 'Tide' } } } };
+const mirrorEntity = { Q2: { id: 'Q2', labels: { zh: { value: '镜城' }, en: { value: 'Mirror' } } } };
+const partialPage = variant => variant === '206' ? { status: 206 } : { headers: { Link: '</more>; rel=next' } };
+const wikiQueries = calls => calls.map(({ u }) => u.searchParams.get('search[other_names_match]')).filter(Boolean);
+
+for (const [link, partial] of [
+  ['</more>; rel="next alternate"', true],
+  ['</prev>; rel=prev, </more>; REL = "alternate  NeXt last"', true],
+  ['</more>; rel="next-page alternate"; title="next"', false],
+  ['</more>; title="details, ; rel=next;"; rel=alternate', false],
+  ['</more;rel=next;>; rel=prev; rel=next', false]
+]) {
+  test('Link relation words ' + link, async t => {
+    const { identity, images } = await run(t, '《镜城》星汐', {
+      pages: { 镜城: [work('镜城', 'mirror')], 星汐: [character('星汐', 'a_(mirror)')] },
+      serve(u) {
+        if (u.pathname === '/v0/search/characters') return Response.json({ data: [], total: 0 }, { headers: { Link: link } });
+      }
+    });
+    assert.equal(identity.status, partial ? 'work_fallback' : 'exact_character');
+    assert.equal(Boolean(identity.incomplete), partial);
+    assert.equal(images > 0, !partial);
+  });
+}
+
+for (const variant of ['206', 'next']) {
+  test('partial subject directory keeps Wikidata translations ' + variant, async t => {
+    const { identity, calls, images } = await run(t, '《镜城》星汐', {
+      pages: { Mirror: [work('Mirror', 'mirror')], Tide: [character('Tide', 'a_(mirror)')] },
+      articles: { 'a_(mirror)': ['星汐'] }, entities: { ...mirrorEntity, ...tideEntity },
+      serve(u) {
+        if (u.pathname === '/v0/search/subjects') return Response.json({ data: [], total: 0 }, partialPage(variant));
+      }
+    });
+    assert.deepEqual(wikiQueries(calls).filter(word => ['Mirror', 'Tide'].includes(word)), ['Mirror', 'Tide']);
+    assert.ok(identity.sources.includes('Wikidata:Q2') && identity.sources.includes('Wikidata:Q1'));
+    assert.equal(identity.workTag, 'mirror');
+    assert.deepEqual(identity.candidates.map(c => c.tag), ['a_(mirror)']);
+    assert.ok(identity.pending && identity.incomplete);
+    assert.equal(images, 0);
+  });
+
+  test('bare translated work waits for partial character directory ' + variant, async t => {
+    const { identity, images } = await run(t, '镜城', {
+      pages: { Mirror: [work('Mirror', 'mirror')] }, entities: mirrorEntity,
+      serve(u) {
+        if (u.pathname === '/v0/search/characters') return Response.json({ data: [], total: 0 }, partialPage(variant));
+      }
+    });
+    assert.equal(identity.status, 'unconfirmed');
+    assert.equal(identity.workTag, 'mirror');
+    assert.ok(identity.pending && identity.incomplete);
+    assert.equal(images, 0);
+  });
+}
+
+const overflowingWork = {
+  bangumi: { '/v0/search/subjects/镜城': [{ id: 1, name_cn: '镜城', name: 'Mirror',
+    infobox: [{ key: '别名', value: 'A、B、C、Overflow' }] }] },
+  pages: { Mirror: [work('Mirror', 'mirror')], 星汐: [character('星汐', 'a_(mirror)')] }
+};
+test('translated work continues after the third alias exhausts its retry', async t => {
+  const { identity, calls, images } = await run(t, '《镜城》星汐', { ...overflowingWork,
+    serve(u) {
+      if (u.searchParams.get('search[other_names_match]') === 'B') throw new DOMException('fixture', 'TimeoutError');
+    }
+  });
+  const checked = wikiQueries(calls).filter(word => ['Mirror', 'A', 'B', 'C', 'Overflow'].includes(word));
+  t.diagnostic(JSON.stringify({ checked }));
+  assert.deepEqual(checked, ['Mirror', 'A', 'B', 'B', 'C']);
+  assert.ok(calls.length <= 72);
+  assert.equal(identity.workTag, 'mirror');
+  assert.deepEqual(identity.candidates.map(c => c.tag), ['a_(mirror)']);
+  assert.ok(identity.pending && identity.incomplete);
+  assert.equal(images, 0);
+});
+
+test('same Danbooru page retains an independent verified character when a detail times out', async t => {
+  const { identity, calls, images } = await run(t, '《镜城》星汐', {
+    pages: { 镜城: [work('镜城', 'mirror')], 星汐: [character('星汐', 'a_(mirror)'), character('星汐', 'b')] },
+    serve(u) {
+      if (u.pathname === '/wiki_pages/b.json') throw new DOMException('fixture', 'TimeoutError');
+    }
+  });
+  assert.equal(calls.filter(({ u }) => u.pathname === '/wiki_pages/b.json').length, 2);
+  assert.deepEqual(identity.candidates.map(c => c.tag), ['a_(mirror)']);
+  assert.equal(identity.workTag, 'mirror');
+  assert.ok(identity.pending && identity.incomplete);
+  assert.equal(images, 0);
+});
+
+test('canceling a translated alias stops retries, remaining aliases and image requests', async t => {
+  const controller = new AbortController(), identityCache = new Map();
+  let atAbort;
+  const { calls, fetchFn } = identityIndex({ ...overflowingWork, serve(u) {
+    if (u.searchParams.get('search[other_names_match]') === 'B') {
+      atAbort = calls.length;
+      controller.abort();
+    }
+  } });
+  await assert.rejects(search({ prompt: '《镜城》星汐', context, signal: controller.signal, identityCache, fetchFn }),
+    error => error === controller.signal.reason && error.name === 'AbortError');
+  await new Promise(setImmediate);
+  assert.ok(atAbort > 0);
+  t.diagnostic(JSON.stringify({ afterAbort: calls.length - atAbort, images: imageCount(calls) }));
+  assert.equal(calls.length, atAbort);
+  assert.equal(identityCache.size, 0);
+  assert.equal(imageCount(calls), 0);
+});
+
+for (const failed of ['direct spelling', 'other work type']) {
+  test('bare Danbooru match survives incomplete ' + failed, async t => {
+    const name = 'Tide';
+    const { identity, images } = await run(t, name, {
+      pages: { Tide: [character(name, 'river')] }, types: { mirror: 3 },
+      serve(u) {
+        const query = u.searchParams;
+        if (u.pathname === '/tags.json' && query.get('search[name]') === (failed === 'direct spelling' ? 'tide' : 'other')) {
+          throw new DOMException('fixture', 'TimeoutError');
+        }
+        if (u.pathname === '/tag_implications.json') return Response.json(['mirror', 'other'].map(consequent_name =>
+          ({ status: 'active', antecedent_name: 'river', consequent_name })));
+      }
+    });
+    assert.deepEqual(identity.candidates.map(c => [c.tag, c.workTag]), [['river', 'mirror']]);
+    assert.ok(identity.pending && identity.incomplete);
+    assert.equal(images, 0);
+  });
+}
+
+for (const source of ['Bangumi', 'Wikidata']) {
+  test(source + ' membership failure keeps an independently verified record from the same directory', async t => {
+    const claim = id => [{ mainsnak: { datavalue: { value: { id } } } }];
+    const entity = (id, name, origin) => ({ id, labels: { zh: { value: '星汐' }, en: { value: name } },
+      claims: { P31: claim('Q95074'), P1441: claim(origin) } });
+    const { identity, images } = await run(t, '《镜城》星汐', {
+      pages: { 镜城: [work('镜城', 'mirror')], Tide: [character('Tide', 'a_(mirror)')], Wave: [character('Wave', 'b_(mirror)')] },
+      bangumi: source === 'Bangumi' ? { '/v0/search/characters/星汐': [
+        { id: 1, name_cn: '星汐', name: 'Tide' }, { id: 2, name_cn: '星汐', name: 'Wave' }] } : {},
+      relations: { 1: [{ name: '镜城' }] },
+      entities: source === 'Wikidata' ? { Q1: entity('Q1', 'Tide', 'Q3'), Q2: entity('Q2', 'Wave', 'Q4'),
+        Q3: { id: 'Q3', labels: { zh: { value: '镜城' } } } } : {},
+      serve(u) {
+        if (u.pathname === '/v0/characters/2/subjects' || u.searchParams.get('ids') === 'Q4') {
+          throw new DOMException('fixture', 'TimeoutError');
+        }
+      }
+    });
+    assert.deepEqual(identity.candidates.map(c => c.tag), ['a_(mirror)']);
+    assert.ok(identity.directoryIssues.some(issue => issue.channel === source && issue.code === 'TIMEOUT'));
+    assert.ok(identity.pending && identity.incomplete);
+    assert.equal(images, 0);
+  });
+}
+
+test('canceling a Danbooru detail rejects before its sibling returns and starts no further requests', async t => {
+  const controller = new AbortController(), cache = new Map(), held = Promise.withResolvers();
+  let atAbort, sibling;
+  const { calls, fetchFn } = identityIndex({
+    pages: { 镜城: [work('镜城', 'mirror')], 星汐: [character('星汐', 'a_(mirror)'), character('星汐', 'b_(mirror)')] },
+    serve(u, options) {
+      if (u.pathname !== '/tag_aliases.json') return;
+      const title = u.searchParams.get('search[antecedent_name]');
+      if (title === 'a_(mirror)') { sibling = options.signal; return held.promise; }
+      if (title === 'b_(mirror)') { atAbort = calls.length; controller.abort(); }
+    }
+  });
+  try {
+    await assert.rejects(resolveTag('《镜城》星汐', null, fetchFn, controller.signal, cache),
+      error => error === controller.signal.reason && error.name === 'AbortError');
+    assert.equal(sibling.aborted, true);
+  } finally { held.resolve(Response.json([])); }
+  await new Promise(setImmediate);
+  t.diagnostic(JSON.stringify({ afterAbort: calls.length - atAbort, images: imageCount(calls) }));
+  assert.equal(calls.length, atAbort);
+  assert.equal(cache.size, 0);
+  assert.equal(imageCount(calls), 0);
+});
+
 for (const variant of ['206', 'next']) {
   test('partial Bangumi character HTTP page ' + variant, async t => {
     const { identity, images } = await run(t, '《镜城》星汐', {
