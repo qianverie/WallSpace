@@ -88,6 +88,9 @@ test('model generic terms cannot identify a character; typed autocomplete also r
   const calls = [];
   const fake = async url => {
     const u = new URL(url); calls.push(u);
+    if (u.hostname === 'danbooru.donmai.us') return Response.json([]);
+    if (u.hostname === 'api.bgm.tv') return Response.json({ data: [], total: 0 });
+    if (u.hostname === 'www.wikidata.org') return Response.json({ search: [] });
     if (u.hostname === 'api.openai.com') return Response.json({ choices: [{ message: { content: JSON.stringify({
       characterTag: '1girl', workTag: 'anime', tags: ['wallpaper'], webQueries: ['generic landscape']
     }) } }] });
@@ -100,7 +103,7 @@ test('model generic terms cannot identify a character; typed autocomplete also r
   assert.equal(result.items.length, 0);
   assert.equal(result.characterStatus, 'characterPending');
   assert.ok(calls.some(u => u.searchParams.get('q') === 'alice'));
-  assert.ok(calls.every(u => !u.href.includes('1girl')));
+  assert.ok(calls.every(u => !u.searchParams.get('tags')?.includes('1girl')));
 });
 
 test('an opaque name with only generic model expansions never reaches image engines', async () => {
@@ -131,6 +134,9 @@ test('Wallhaven detail must confirm the requested post, safe rating and exact ta
 test('a qualified site suggestion passes only with exact character and copyright tag types and post evidence', async () => {
   const fetchFn = async url => {
     const u = new URL(url);
+    if (u.hostname === 'danbooru.donmai.us') return Response.json([]);
+    if (u.hostname === 'api.bgm.tv') return Response.json({ data: [], total: 0 });
+    if (u.hostname === 'www.wikidata.org') return Response.json({ search: [] });
     if (u.pathname === '/autocomplete.php') return Response.json([{ value: 'alice_(wonderland)' }]);
     if (u.searchParams.get('s') === 'tag') {
       const token = u.searchParams.get('name');
@@ -161,6 +167,9 @@ test('unlisted model identities require whole names and matching character quali
     const frames = [], posts = [];
     const fetchFn = async url => {
       const u = new URL(url);
+      if (u.hostname === 'danbooru.donmai.us') return Response.json([]);
+      if (u.hostname === 'api.bgm.tv') return Response.json({ data: [], total: 0 });
+      if (u.hostname === 'www.wikidata.org') return Response.json({ search: [] });
       if (u.hostname === 'api.openai.com') return Response.json({ choices: [{ message: { content: JSON.stringify({
         character: 'Alice', series: 'Wonderland', characterTag: candidate, workTag: 'wonderland'
       }) } }] });
@@ -199,4 +208,79 @@ test('verified Wallhaven detail is published before the second detail times out 
   const final = await searchJob;
   assert.equal(final.status, 'timeout');
   assert.deepEqual(final.items.map(i => i.id), ['wallhaven:a']);
+});
+
+const { identityIndex } = require('../test-support/identity-index');
+
+test('OpenAI-compatible and Gemini proposals reach the same independent verifier after a pending lookup', async () => {
+  const name = '希澄', series = '群星环', tag = 'kisumi_(star_ring)', work = 'star_ring';
+  for (const provider of ['openai', 'gemini']) {
+    for (const problem of ['none', 'wrong name', 'foreign work', 'wrong category', 'planner timeout']) {
+      let plans = 0;
+      const suggested = problem === 'foreign work' ? 'kisumi_(elsewhere)' : tag;
+      const { calls, fetchFn } = identityIndex({ types: { [suggested]: problem === 'wrong category' ? 0 : 4, [work]: 3 },
+        articles: { [suggested]: [problem === 'wrong name' ? '另一个角色' : name], [work]: [series] },
+        serve: (u, options) => {
+          if (/generativelanguage\.googleapis\.com|api\.openai\.com/u.test(u.hostname)) {
+            plans++;
+            assert.ok(options.signal);
+            if (problem === 'planner timeout') throw new DOMException('Timeout', 'TimeoutError');
+            const text = JSON.stringify({ character: name, series, characterTag: suggested, workTag: work });
+            return Response.json(provider === 'gemini' ? { candidates: [{ content: { parts: [{ text }] } }] } :
+              { choices: [{ message: { content: text } }] });
+          }
+          if (u.host === 'safebooru.org') return Response.json([row(tag + ' ' + work, 9, 'general', u.host)]);
+        } });
+      const result = await search({ prompt: '《群星环》希澄', credentials: { aiProvider: provider, aiApiKey: 'local-fixture' },
+        context: ctx, fetchFn, identityCache: new Map() });
+      assert.equal(plans, 1);
+      assert.equal(result.identity.status, problem === 'none' ? 'exact_character' : 'unconfirmed', problem);
+      assert.deepEqual(result.items.map(i => i.id), problem === 'none' ? ['safebooru:9'] : []);
+      assert.equal(calls.some(c => c.u.searchParams.has('tags')), problem === 'none');
+    }
+  }
+});
+
+test('work scope requires work and general rating before applying short-edge, ratio and tone filters', async () => {
+  const { fetchFn } = identityIndex({ pages: { 镜之都: [{ title: 'mirror_city', tag: { category: 3 }, other_names: ['镜之都'] }] },
+    serve: u => {
+      if (u.host !== 'safebooru.org') return;
+      return Response.json([
+        { id: 1, width: 3840, height: 2160 }, { id: 2, width: 3840, height: 2159 },
+        { id: 3, width: 2160, height: 3840 }, { id: 4, tags: 'mirror_city night' },
+        { id: 5, tags: 'foreign sunset' }, { id: 6, rating: 'q' }
+      ].map(r => ({ width: 3840, height: 2160, tags: 'mirror_city sunset', rating: 'general',
+        file_url: 'https://safebooru.org/image.jpg', ...r })));
+    } });
+  const out = await search({ prompt: '《镜之都》陌生人', context: { ...ctx, resolution: 'uhd', ratio: '16:9', tone: 'warm' },
+    fetchFn, identityCache: new Map() });
+  assert.equal(out.scope, 'work');
+  assert.deepEqual(out.items.map(i => i.id), ['safebooru:1']);
+  assert.deepEqual(out.excludedBySize.map(i => i.id).sort(), ['safebooru:2', 'safebooru:3']);
+});
+
+test('a paired miss cannot dispatch image guesses, while ordinary subject searches retain their provider route', async () => {
+  const { fetchFn, calls } = identityIndex();
+  for (const prompt of ['夜李 辰界', '《未知作品》未知角色']) {
+    const result = await search({ prompt, context: ctx, identityCache: new Map(), fetchFn, fallbackSearch: assert.fail });
+    assert.equal(result.identity.status, 'unconfirmed');
+    assert.deepEqual(result.items, []);
+  }
+  assert.ok(calls.every(c => !c.u.searchParams.has('tags')));
+  const inPhotoMode = await search({ prompt: '《未知作品》未知角色', context: { ...ctx, animeOnly: false },
+    fallbackSearch: assert.fail, fetchFn: assert.fail });
+  assert.equal(inPhotoMode.identity.status, 'unconfirmed');
+  assert.deepEqual(inPhotoMode.items, []);
+  for (const prompt of ['秋日森林', '动物', '城市建筑', 'mountain landscape']) {
+    const result = await search({ prompt, context: ctx, fetchFn: assert.fail, fallbackSearch: () => ({ items: [{ id: prompt }] }) });
+    assert.equal(result.items[0].id, prompt);
+  }
+});
+
+test('one reachable image source can confirm a filtered empty result when its peer is rate limited', async () => {
+  const out = await search({ prompt: 'Frieren', context: ctx, cooldown: createCooldown(), fetchFn: async url =>
+    url.startsWith('https://konachan.net') ? new Response('', { status: 429 }) : Response.json([]) });
+  assert.equal(out.characterStatus, 'characterEmpty');
+  assert.equal(out.status, 'partial');
+  assert.deepEqual(out.failed, ['konachan']);
 });

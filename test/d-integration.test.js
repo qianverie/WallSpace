@@ -1556,7 +1556,7 @@ test('ordinary Enter separates a Wiki miss, a catalog conflict, cross-work homon
     searchOnline: async (_, q) => { fallbacks.push(q); return { items: [], failed: [], issues: [] }; }
   });
   h.state.items = [{ id: 'cached:moon', title: '月霞草地', medium: 'illustration' }];
-  for (const [q, expected] of [['流萤', /补充作品/], ['夏星', /补充作品/], ['月霞', /暂不可达/], ['雨滴声', /没有|未找到|无|暂无/]]) {
+  for (const [q, expected] of [['流萤', /补充作品/], ['夏星', /补充作品/], ['月霞', /暂不可用/], ['雨滴声', /没有|未找到|无|暂无/]]) {
     type(q);
     if (q === '月霞') assert.deepEqual(Array.from(h.state.filtered, i => i.id), ['cached:moon']);
     const result = await enter();
@@ -1606,6 +1606,7 @@ test('ordinary Enter resolves explicit works before catalog hits and uses only c
     if (u.pathname === '/wiki_pages.json') {
       const word = q.get('search[other_names_match]');
       words.push(word);
+      if (!names[word]) return Response.json([]);
       const [title, category] = names[word];
       const body = word === '明日香' ? 'A character from [[Neon Genesis Evangelion]], daughter of [[Souryuu Kyouko Zeppelin]].\n\nAppears in a [[Genshin Impact]] crossover.' : '';
       return Response.json([{ title, tag: { category }, other_names: [word], body }]);
@@ -1625,10 +1626,11 @@ test('ordinary Enter resolves explicit works before catalog hits and uses only c
     words.length = posts.length = 0;
     type((titled ? '《' + work + '》' : work) + '中的角色' + character);
     const result = await enter();
-    assert.deepEqual(words.sort(), [work, character].sort());
-    assert.equal(posts.length > 0, accepted);
-    assert.deepEqual(Array.from(h.state.filtered, i => i.id), accepted ? ['safebooru:7'] : []);
-    if (!accepted) assert.equal(result.characterStatus, 'characterPending');
+    assert.ok(words.includes(work) && words.includes(character));
+    assert.ok(posts.length > 0);
+    assert.deepEqual(Array.from(h.state.filtered, i => i.id), ['safebooru:7']);
+    assert.equal(result.identity.status, accepted ? 'exact_character' : 'work_fallback');
+    if (!accepted) assert.ok(posts.every(url => new URL(url).searchParams.get('tags').startsWith(names[work][0] + ' ')));
   }
 });
 
@@ -1737,6 +1739,7 @@ test('qualified natural-language Enter checks ownership, skips conflicting Wallh
         if (u.pathname === '/tag/search') return directoryResponse(u, [11, 22]);
         return tagResponse({ id: Number(u.pathname.split('/').at(-1)), name: 'Asuka', category: 'Characters' });
       }
+      if (!q.has('tags')) return Response.json([]);
       const tags = q.get('tags'), safe = u.host === 'safebooru.org';
       searches.push([u.host, tags]);
       return Response.json([{ id: 1, tags: 'asuka eva genshin', rating: safe ? 'general' : 's', width: 3840,
@@ -1745,13 +1748,13 @@ test('qualified natural-language Enter checks ownership, skips conflicting Wallh
   });
   Object.assign(h.state, { ratio: '16:9', resolution: 'uhd' });
   type('《原神》中的角色明日香的壁纸');
-  assert.equal((await enter()).characterStatus, 'characterPending');
-  assert.equal(searches.length, 0);
-  assert.equal(wall.length, 0);
+  assert.equal((await enter()).identity.status, 'work_fallback');
+  assert.ok(searches.length && searches.every(([, tags]) => tags.startsWith('genshin ')));
+  searches.length = wall.length = lookups.length = 0;
   type('《福音战士》中的角色明日香的高清壁纸');
   assert.equal((await enter()).identity.tag, 'asuka');
   assert.deepEqual(Array.from(h.state.filtered, i => i.source).sort(), ['konachan', 'safebooru']);
-  assert.deepEqual(lookups, ['明日香', '原神', '明日香', '福音战士']);
+  assert.deepEqual(lookups, ['福音战士', '明日香']);
   assert.deepEqual(wall, ['/tag/search', '/tag/search', '/api/v1/tag/11', '/api/v1/tag/22']);
   assert.deepEqual(searches.filter(([host]) => host === 'konachan.net').map(([, tags]) => tags.includes('ratio:16:9')), [true, false]);
   assert.ok(searches.filter(([host]) => host === 'safebooru.org').every(([, tags]) =>

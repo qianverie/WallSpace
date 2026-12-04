@@ -23,21 +23,25 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
   const tasks = [];
   const buckets = [];
   const issues = [];
-  let completed = 0, resolved = Boolean(intent.id);
-  const blocked = intent.pending ? 'characterPending' : context.animeOnly === false ? 'characterPhoto' :
+  const unmapped = new Set();
+  let completed = 0;
+  const blocked = intent.status === 'ambiguous_character' ? 'characterAmbiguous' : intent.pending ? 'characterPending' : context.animeOnly === false ? 'characterPhoto' :
     (intent.category === undefined || intent.category === 4) && !['people', 'all', 'anime'].includes(context.genre) ? 'characterEmpty' : '';
-  const name = intent.name;
+  const name = (intent.scope === 'work' ? intent.workName : intent.characterName) || intent.name;
   function snapshot() {
     const candidates = buckets.flatMap(b => b.items).filter(item => matchesTone(item, context.tone)).sort((a, b) =>
       Number(b.width >= 3840 && b.height >= 2160 && b.width > b.height) -
       Number(a.width >= 3840 && a.height >= 2160 && a.width > a.height) ||
       Math.min(b.width, b.height) - Math.min(a.width, a.height));
     const items = candidates.filter(passesSize);
-    return { ...planned, identity: intent, excludedBySize: candidates.filter(i => !passesSize(i)), ok: true, items, completed, total: tasks.length, issues: [...issues],
+    const available = tasks.length - unmapped.size;
+    const allFailed = completed === tasks.length && issues.length > 0 && issues.length === available;
+    return { ...planned, identity: intent, scope: intent.scope, excludedBySize: candidates.filter(i => !passesSize(i)), ok: true, items, completed, total: tasks.length, issues: [...issues],
       ...(revokedWallhavenTagId && { revokedWallhavenTagId }),
       channels: buckets.map(b => ({ name: b.label, count: b.items.filter(visible).length })),
-      failed: issues.map(i => i.channel), status: searchStatus(items, issues, tasks.length),
-      characterStatus: blocked || (candidates.length ? '' : issues.length ? 'characterUnavailable' : resolved ? 'characterEmpty' : 'characterPending') };
+      failed: issues.map(i => i.channel), status: searchStatus(items, issues, available),
+      characterStatus: blocked || (candidates.length ? '' : allFailed ? 'characterUnavailable' :
+        intent.category === 4 || intent.status === 'exact_character' ? 'characterEmpty' : 'workEmpty') };
   }
   function issue(channel, error) {
     const code = error.code || error.cause?.code;
@@ -77,7 +81,7 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     const host = safe ? 'safebooru.org' : 'konachan.net';
     if (!safe && intent.dynamic) {
       tokens = await Promise.all(tokens.map((tag, i) => konaTag(tag, i ? 3 : intent.category)));
-      if (tokens.some(t => !t)) return [];
+      if (tokens.some(t => !t)) { unmapped.add(source); return []; }
       intent.konachan = tokens;
     }
     const found = new Map();
@@ -128,12 +132,12 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
       return valid(d) && d.id === row.id && Array.isArray(d.tags) ? d : null;
     };
     const qualifier = intent.tag?.match(/^(.+)_\((.+)\)$/);
-    const work = intent.dynamic && (intent.safebooru[1] || qualifier?.[2]);
+    const work = intent.dynamic && intent.category === 4 && (intent.safebooru[1] || qualifier?.[2]);
     const workMatches = detail => !work || detail.tags.some(t => isSeries(t) &&
       tagNames(t).some(name => normalize(name) === normalize(work)));
     if (!intent.wallhavenTag) {
       const tag = await discoverWallhavenTag(intent, read, options);
-      if (!tag) return [];
+      if (!tag) { unmapped.add('Wallhaven'); return []; }
       intent.wallhavenTag = tag;
     }
     const { id, name: label } = intent.wallhavenTag;
@@ -149,8 +153,10 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
     const phases = [strict];
     if (strict.ratios) phases.push(strict.atleast ? { atleast: strict.atleast } : {});
     if (floor) phases.push({});
+    let pagesRead = 0;
     for (const filters of phases) {
-      for (let page = 1; page <= 3; page++) {
+      for (let page = 1; pagesRead < 3; page++) {
+        pagesRead++;
         const batch = await list({ q: 'id:' + id, ...filters, page });
         // Inline evidence is already available, including on duplicates and rows beyond the result cap.
         if (batch.data.some(row => conflicts(row?.tags))) return revoke();
@@ -161,6 +167,8 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
           if (conflicts(detail?.tags)) return revoke();
           if (!detail?.tags.some(t => t.id === id) ||
             detail.tags.some(t => ['photography', 'cosplay', 'photo'].includes(t.name?.toLowerCase()))) continue;
+          if (intent.category === 3 && !detail.tags.some(t => t.id === id && isSeries(t) &&
+              tagNames(t).some(n => normalize(n) === normalize(intent.tag) || normalize(n) === normalize(label)))) continue;
           if (!workMatches(detail)) continue;
           const sourceTags = detail.tags.map(t => t.name).filter(Boolean);
           const tags = ['wallhaven:id:' + id, label, ...sourceTags];
@@ -185,32 +193,6 @@ async function searchCharacter({ intent, context, access, fetchFn, signal, paren
       if (tokens) tasks.push([source, publish => booru(source, tokens, publish)]);
     }
     if ((intent.wallhavenTag || intent.dynamic) && access.mask[0] === '1') tasks.push(['Wallhaven', wallhaven]);
-    // Unlisted model candidates need literal user identity and typed site tags
-    // for BOTH the character and copyright before any post lookup.
-    if (!intent.id && intent.series) tasks.push(['safebooru', async () => {
-      const slug = s => s.trim().toLowerCase().replace(/\s+/g, '_');
-      const proposed = planned?.plan?.candidateTags || [];
-      const [candidate, copyright] = proposed;
-      const names = [intent.name, ...(intent.names || [])].map(normalize);
-      const works = [intent.series, ...(intent.aliases || [])].map(normalize);
-      const work = copyright && works.includes(normalize(copyright)) ? copyright : slug(intent.series);
-      const qualified = candidate?.match(/^([^()]+)_\(([^()]+)\)$/u);
-      if (qualified && !works.includes(normalize(qualified[2]))) return [];
-      const tag = candidate && names.includes(normalize(qualified?.[1] || candidate)) ? candidate : slug(intent.name);
-      if (![tag, work].every(s => /^[\p{L}\p{N}_:!()-]{2,80}$/u.test(s))) return [];
-      const suggestions = await read('https://safebooru.org/autocomplete.php?q=' + encodeURIComponent(tag));
-      if (!Array.isArray(suggestions) || !suggestions.some(row => row.value === tag || row.value === tag + '_(' + work + ')')) return [];
-      const exact = suggestions.some(row => row.value === tag + '_(' + work + ')') ? tag + '_(' + work + ')' : tag;
-      async function typed(token, type) {
-        const xml = await read('https://safebooru.org/index.php?page=dapi&s=tag&q=index&name=' + encodeURIComponent(token), {}, true);
-        return [...xml.matchAll(/<tag\s+([^>]+)>/g)].some(([, attrs]) =>
-          attrs.match(/\bname="([^"]+)"/)?.[1] === token && attrs.match(/\btype="(\d+)"/)?.[1] === type);
-      }
-      if (!exact.endsWith('_(' + work + ')')) return [];
-      if (!await typed(exact, '4') || !await typed(work, '3')) return [];
-      resolved = true;
-      return booru('safebooru', [exact, work]);
-    }]);
   }
   if (!tasks.length && !signal.aborted) onProgress?.(snapshot());
   await Promise.all(tasks.map(async ([label, run]) => {

@@ -1,109 +1,342 @@
 'use strict';
 
 const { deadline, within } = require('./fetch');
-const { cleanSearchSubject, explicitCharacter, standaloneWork } = require('../renderer/search');
+const { cleanSearchSubject, characterQuery, standaloneWork, workHints } = require('../renderer/search');
+const { bangumi, wikidata, key } = require('./multilingual-names');
 
 const cache = new Map();
-const token = name => typeof name === 'string' && /^[^\s*~\-][^\s*~]{0,149}$/u.test(name);
-const key = s => s.normalize('NFKC').trim().toLowerCase();
+const token = s => typeof s === 'string' && /^[^\s*~\-][^\s*~]{0,149}$/u.test(s);
+const slug = s => key(s).replace(/ /gu, '_');
+const suffix = s => s.match(/_\((.+)\)$/u)?.[1];
+const titlePart = s => s.replace(/_\(.+\)$/u, '').replace(/_/gu, ' ');
+const distinct = rows => [...new Map(rows.map(row => [row.title, row])).values()];
+const unique = values => [...new Set(values.filter(Boolean))];
 
-function subjectAndWork(prompt, hint) {
-  if (hint?.name && hint.series) return [hint.name, hint.series];
-  return prompt.split(/(?:中的角色|中的|里的角色|的角色|[\s「」“”（）()])+/u).filter(Boolean);
-}
-
-async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
-  const cached = store.get(prompt);
-  if (cached?.until > Date.now()) return cached.value;
-  const budget = deadline(4800, parent);
-  let retried = false;
-  async function read(path, params) {
-    const url = 'https://danbooru.donmai.us/' + path + '.json?' + new URLSearchParams(params);
+function reader(fetchFn, signal) {
+  const requests = new Map();
+  let remaining = 72, retried = false;
+  async function fetchJson(url, options) {
     for (;;) {
-      const timer = deadline(1800, budget.signal);
+      signal.throwIfAborted();
+      if (--remaining < 0) throw Object.assign(Error('Identity request limit'), { code: 'BUDGET' });
+      const timer = deadline(2400, signal);
       try {
-        const pending = async () => {
-          const r = await fetchFn(url, { redirect: 'error', signal: timer.signal });
-          if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { code: 'HTTP_' + r.status });
-          return JSON.parse(await r.text());
-        };
-        return await within(pending(), timer.signal);
+        return await within((async () => {
+          const response = await fetchFn(url, { ...options, headers: { 'User-Agent': 'WallSpace/2.1 (https://github.com/qianverie/WallSpace)', ...options.headers },
+            redirect: 'error', signal: timer.signal });
+          if (!response.ok) throw Object.assign(Error('HTTP ' + response.status), { code: 'HTTP_' + response.status });
+          if (response.status === 206 || /rel="next"/u.test(response.headers?.get?.('link') || '')) throw Object.assign(Error('Partial page'), { code: 'INCOMPLETE' });
+          return JSON.parse(await response.text());
+        })(), timer.signal);
       } catch (error) {
-        if (retried || budget.signal.aborted || !(timer.signal.aborted || error.name === 'TimeoutError')) throw error;
+        if (retried || signal.aborted || error.name !== 'TimeoutError' || new URL(url).hostname !== 'danbooru.donmai.us') throw error;
         retried = true;
       } finally { timer.close(); }
     }
   }
-  async function lookup(word, withBody = false) {
-    const rows = await read('wiki_pages', { 'search[other_names_match]': word, only: withBody ? 'title,body,other_names,tag[category]' : 'title,other_names,tag[category]' });
-    if (!Array.isArray(rows)) throw new Error('Invalid Wiki response');
-    if (rows.length >= 20) return [{ pending: true }];
-    const exact = rows.filter(r => token(r.title) && [0, 3, 4].includes(r.tag?.category) &&
-      r.other_names?.some(n => key(n) === key(word)));
-    if (exact.length > 8) return [{ pending: true }];
-    return Promise.all(exact.map(async row => {
-      const aliases = await read('tag_aliases', { 'search[antecedent_name]': row.title });
-      const targets = aliases.filter(a => a.status === 'active' && a.antecedent_name === row.title);
-      const title = targets.length ? targets[0].consequent_name : row.title;
-      if (targets.length > 1 || !token(title)) throw new Error('Invalid tag alias');
-      if (title !== row.title) {
-        const tags = await read('tags', { 'search[name]': title, only: 'name,category' });
-        const target = tags.find(t => t.name === title && [0, 3, 4].includes(t.category));
-        if (!target) throw new Error('Unverified alias target');
-        const page = withBody && target.category === 4 && await read('wiki_pages/' + encodeURIComponent(title), { only: 'title,body' });
-        return { title, category: target.category, body: page?.title === title ? page.body : '' };
-      }
-      return { title, category: row.tag.category, body: row.body };
-    }));
+  return (url, options = {}) => {
+    const id = url + (options.body || '');
+    if (!requests.has(id)) requests.set(id, fetchJson(url, options));
+    return requests.get(id);
+  };
+}
+
+function booruIndex(read) {
+  const api = (path, params) => read('https://danbooru.donmai.us/' + path + '.json?' + new URLSearchParams(params));
+  async function typed(title) {
+    if (!token(title)) return null;
+    const rows = await api('tags', { 'search[name]': title, only: 'name,category' });
+    const r = rows.find(t => t.name === title && [0, 3, 4].includes(t.category));
+    return r && { title, category: r.category };
   }
-  let value = null, ttl = 15000;
-  try {
-    const subject = cleanSearchSubject(prompt);
-    const explicit = explicitCharacter(subject);
-    const title = standaloneWork(subject);
-    const parts = explicit ? [explicit.name, explicit.series] : subjectAndWork(subject, hint);
-    let qualified = Boolean(explicit) || /中的角色|里的角色|的角色/u.test(subject) || hint?.aliases?.length > 1;
-    let rows = title ? (await lookup(title)).filter(r => r.category === 3 || r.pending) :
-      subject && !qualified ? await lookup(parts.length === 1 ? parts[0] : subject) : [];
-    let work;
-    if (!title && !rows.length && parts.length === 2) {
-      const [a, b] = await Promise.all(parts.map(word => lookup(word, true)));
-      const works = (explicit ? b : [...a, ...b]).filter(r => r.category === 3);
-      if (works.length && [...a, ...b].some(r => r.category === 4)) qualified = true;
-      if (new Set(works.map(r => r.title)).size === 1) {
-        work = works[0].title;
-        const chars = (explicit || b.includes(works[0]) ? a : b).filter(r => r.category === 4);
-        const verified = await Promise.all(chars.map(async r => {
-          if (r.title.includes('_(')) return r.title.endsWith('_(' + work + ')');
-          const relations = await read('tag_implications', {
-            'search[antecedent_name]': r.title, 'search[consequent_name]': work
-          });
-          if (relations.some(link => link.status === 'active' && link.antecedent_name === r.title &&
-            link.consequent_name === work)) return true;
-          // Danbooru's introductory attribution uses a DText wiki link. Later
-          // costume lists, crossover appearances and related links are incidental.
-          const origin = r.body?.trimStart().match(/^(?:an? |the )?(?:(?:main|playable|supporting) )?character (?:from|in|of) \[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]/iu);
-          return Boolean(origin && key(origin[1]).replace(/ /g, '_') === key(work));
-        }));
-        rows = chars.filter((_, i) => verified[i]);
+  async function canonical(row, body) {
+    const aliases = await api('tag_aliases', { 'search[antecedent_name]': row.title });
+    if (!Array.isArray(aliases) || aliases.length >= 20) throw Error('Incomplete tag alias list');
+    const active = aliases.filter(a => a.status === 'active' && a.antecedent_name === row.title);
+    const target = !active.length ? row : active.length === 1 && await typed(active[0].consequent_name);
+    if (!target) throw Error('Unverified alias target');
+    if (body && target.category === 4 && !suffix(target.title) && !Object.hasOwn(target, 'body')) {
+      try {
+        const page = await api('wiki_pages/' + encodeURIComponent(target.title), { only: 'title,body' });
+        if (page?.title === target.title) return { ...target, body: page.body };
+      } catch (error) { if (error.code !== 'HTTP_404') throw error; }
+    }
+    return target;
+  }
+  async function lookup(word, category, work) {
+    const body = category === 4;
+    const list = await api('wiki_pages', { 'search[other_names_match]': word, limit: 20,
+      only: body ? 'title,body,other_names,tag[category]' : 'title,other_names,tag[category]' });
+    if (!Array.isArray(list)) throw Error('Invalid Danbooru Wiki page');
+    if (list.length >= 20 || list.some(r => !r || !token(r.title) || !Array.isArray(r.other_names) ||
+        !Object.hasOwn(r, 'tag') || r.tag && !Number.isInteger(r.tag.category))) return { rows: [], complete: false };
+    const relevant = r => (category === undefined || r.category === category) &&
+      (!work || !suffix(r.title) || suffix(r.title) === work);
+    let rows = list.filter(r => r.other_names.some(n => key(n) === key(word)) && [0, 3, 4].includes(r.tag?.category))
+      .map(r => ({ title: r.title, category: r.tag.category, body: r.body })).filter(relevant);
+    if (/^[\x21-\x7e ]+$/u.test(word) && !rows.some(row => row.title === slug(word))) {
+      const direct = await typed(slug(word));
+      if (direct && relevant(direct)) rows.push(direct);
+    }
+    if (rows.length > 8) return { rows: [], complete: false };
+    rows = distinct(await Promise.all(rows.map(row => canonical(row, body)))).filter(relevant);
+    return { rows, complete: true };
+  }
+  function origin(body) {
+    const intro = body?.trimStart() || '';
+    return intro.match(/^(?:an? |the )?(?:(?:main|playable|supporting) )?character (?:from|in|of) \[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]/iu)?.[1] ||
+      intro.match(/^\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]\s+(?:playable\s+)?character\s*\./iu)?.[1];
+  }
+  async function owns(row, work) {
+    if (suffix(row.title)) return suffix(row.title) === work;
+    if (slug(origin(row.body) || '') === work) return true;
+    const links = await api('tag_implications', { 'search[antecedent_name]': row.title, 'search[consequent_name]': work });
+    return links.some(link => link.status === 'active' && link.antecedent_name === row.title && link.consequent_name === work);
+  }
+  async function candidate(row, work, label) {
+    if (!work) {
+      const inferred = suffix(row.title) || slug(origin(row.body) || '');
+      const copyright = inferred && await typed(inferred);
+      if (copyright?.category !== 3) return null;
+      const target = await canonical(copyright);
+      if (target.category !== 3) return null;
+      work = target.title;
+    }
+    return await owns(row, work) ? { tag: row.title, workTag: work, name: label || titlePart(row.title), workName: titlePart(work) } : null;
+  }
+  return { api, typed, canonical, lookup, candidate };
+}
+
+function resolved(prompt, row, fields = {}) {
+  return { name: prompt, id: 'danbooru:' + row.title, dynamic: true, tag: row.title, category: row.category,
+    status: row.category === 4 ? 'exact_character' : row.category === 3 ? 'exact_work' : 'exact_tag',
+    scope: row.category === 4 ? 'character' : row.category === 3 ? 'work' : 'tag',
+    ...fields, safebooru: [row.title, fields.workTag].filter((v, i) => v && (!i || v !== row.title)) };
+}
+
+async function resolveTag(prompt, hint, fetchFn, parent, store = cache) {
+  parent?.throwIfAborted();
+  const cached = store.get(prompt);
+  if (cached?.until > Date.now()) return cached.value;
+  const budget = deadline(9500, parent);
+  const read = reader(fetchFn, budget.signal);
+  const { lookup, candidate } = booruIndex(read);
+  const subject = cleanSearchSubject(prompt), title = standaloneWork(subject);
+  let pair = hint?.series ? hint : characterQuery(subject, 'anime');
+  let name = pair?.series ? pair.name : subject;
+  let work, workName, incomplete = false;
+  let candidates = [], sources = [], directoryIssues = [];
+  const waiting = status => ({ status, name: prompt, characterName: name, pending: true, candidates, sources, incomplete });
+  function fallback() {
+    return resolved(prompt, work, { status: 'work_fallback', scope: 'work', characterName: name,
+      workTag: work.title, workName, candidates, sources, incomplete });
+  }
+  function exact(c) {
+    return resolved(prompt, { title: c.tag, category: 4 }, { characterName: name, scope: 'character',
+      workTag: c.workTag, workName: workName || c.workName, sources });
+  }
+  async function workFor(words) {
+    for (const word of unique(words).slice(0, 6)) {
+      const page = await lookup(word, 3);
+      if (!page.complete || page.rows.length > 1) { incomplete = true; return; }
+      if (page.rows.length) return page.rows[0];
+    }
+  }
+  async function choices(rows, label) {
+    return (await Promise.all(rows.filter(r => r.category === 4).map(r => candidate(r, work?.title, label)))).filter(Boolean);
+  }
+  const records = async (word, type) => {
+    const results = await Promise.allSettled([bangumi(word, type, read, workName), wikidata(word, type, read, workName)]);
+    results.forEach((r, i) => {
+      if (r.status === 'rejected') directoryIssues.push({ channel: ['Bangumi', 'Wikidata'][i],
+        code: r.reason.name === 'TimeoutError' ? 'TIMEOUT' : r.reason.code || 'FAILED', retryAt: r.reason.retryAt });
+    });
+    return results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+  };
+  async function mappedWork(words) {
+    const found = [];
+    for (const word of unique(words).slice(0, 2)) {
+      for (const r of (await records(word, 'subjects')).filter(r => r.exact && r.complete)) {
+        for (const alias of r.names.filter(n => key(n) !== key(word)).slice(0, 4)) {
+          const page = await lookup(alias, 3);
+          if (!page.complete) incomplete = true;
+          for (const row of page.rows) { found.push(row); sources.push(r.source + ':' + r.id); }
+        }
+      }
+      if (found.length) break;
+    }
+    if (distinct(found).length > 1) incomplete = true;
+    return !incomplete && distinct(found)[0];
+  }
+  async function mappedCharacters() {
+    const hits = [], suggested = [];
+    for (const r of await records(name, 'characters')) {
+      if (!r.exact && !work) continue;
+      const aliases = unique([r.label, ...r.names]).slice(0, 6);
+      const batch = r.exact ? 3 : 1;
+      for (let i = 0; i < aliases.length; i += batch) {
+        const pages = await Promise.all(aliases.slice(i, i + batch).map(alias => lookup(alias, 4, work?.title)));
+        if (pages.some(p => !p.complete)) incomplete = true;
+        const verified = await choices(distinct(pages.flatMap(p => p.rows)), r.label);
+        for (const c of verified) {
+          sources.push(r.source + ':' + r.id);
+          if (r.exact && r.complete) hits.push(c);
+          else if (work) suggested.push(c);
+        }
+        if (!r.exact && verified.length === 1) break;
       }
     }
-    if (rows.some(r => r.pending) || new Set(rows.map(r => r.title)).size > 1 || (qualified && !rows.length)) {
-      value = { name: prompt, pending: true };
-    } else if (rows.length) {
-      const r = rows[0];
-      value = { id: 'danbooru:' + r.title, dynamic: true, name: prompt, tag: r.title,
-        category: r.category, safebooru: [r.title, work].filter(Boolean) };
-      ttl = 600000;
+    const dedup = rows => [...new Map(rows.map(c => [c.tag, c])).values()];
+    candidates = dedup([...hits, ...suggested]);
+    const matches = dedup(hits);
+    if (!incomplete && matches.length === 1 && candidates.length === 1) return exact(matches[0]);
+    if (!work && candidates.length) {
+      return waiting(new Set(matches.map(c => c.workTag)).size > 1 ? 'ambiguous_character' : 'unconfirmed');
     }
-  } catch (error) {
+  }
+  async function run() {
+    if (title) {
+      const labels = workHints(title).aliases;
+      work = await workFor(labels);
+      if (!work && !incomplete) work = await mappedWork(labels);
+      return work ? resolved(prompt, work, { sources }) : waiting('unconfirmed');
+    }
+    if (!pair?.series) {
+      const page = await lookup(subject);
+      if (!page.complete) { incomplete = true; return waiting('unconfirmed'); }
+      if (page.rows.length === 1) {
+        const row = page.rows[0];
+        const c = row.category === 4 && await candidate(row);
+        return resolved(prompt, row, c ? { characterName: subject, workTag: c.workTag, workName: c.workName } : {});
+      }
+      if (page.rows.length > 1) {
+        candidates = await choices(page.rows);
+        return waiting(new Set(candidates.map(c => c.workTag)).size > 1 ? 'ambiguous_character' : 'unconfirmed');
+      }
+      // An unmarked title can contain spaces. Try whole prefixes and suffixes
+      // only after a miss on the entire subject, keeping the other side intact.
+      const words = subject.split(/\s+/u);
+      if (words.length >= 2 && words.length <= 6) {
+        const splits = [];
+        for (let i = 1; i < words.length; i++) {
+          const a = words.slice(0, i).join(' '), b = words.slice(i).join(' ');
+          splits.push([a, b], [b, a]);
+        }
+        const hits = (await Promise.all(splits.map(async ([name, series]) => ({ name, series, work: await workFor([series]) })))).filter(h => h.work);
+        if (hits.length > 1 || incomplete) return waiting('unconfirmed');
+        if (hits.length) { pair = hits[0]; name = pair.name; work = pair.work; }
+      }
+      if (!pair?.series) {
+        const character = await mappedCharacters();
+        if (character) return character;
+        const mapped = await mappedWork([subject]);
+        return mapped ? resolved(prompt, mapped, { sources }) : hint?.pending || incomplete ? waiting('unconfirmed') : null;
+      }
+    }
+    workName = pair.series;
+    let works = unique([...(pair.aliases || []), workName]);
+    if (!work) work = await workFor(works);
+    if (pair.reversible) {
+      const reversed = await workFor([name]);
+      if (reversed && work) return waiting('unconfirmed');
+      if (reversed) { work = reversed; [name, workName] = [workName, name]; works = [workName]; }
+    }
+    if (!work && !incomplete) {
+      work = await mappedWork(works);
+      if (pair.reversible && !incomplete) {
+        const reversed = await mappedWork([name]);
+        if (reversed && work) return waiting('unconfirmed');
+        if (reversed) { work = reversed; [name, workName] = [workName, name]; works = [workName]; }
+      }
+    }
+    if (!work) return waiting('unconfirmed');
+    const bare = await lookup(name, 4, work.title);
+    if (!bare.complete) incomplete = true;
+    candidates = await choices(bare.rows);
+    if (candidates.length === 1 && !incomplete) return exact(candidates[0]);
+    const labels = unique([workName, ...works, work.title]).slice(0, 5);
+    const qualified = await Promise.all(labels.map(label => lookup(name + '(' + label + ')', 4, work.title)));
+    if (qualified.some(page => !page.complete)) incomplete = true;
+    candidates = await choices(distinct([...bare.rows, ...qualified.flatMap(page => page.rows)]));
+    if (candidates.length === 1 && !incomplete) return exact(candidates[0]);
+    if (candidates.length || incomplete) return fallback();
+    return await mappedCharacters() || fallback();
+  }
+  let value;
+  try { value = await run(); }
+  catch (error) {
     if (parent?.aborted && parent.reason?.name !== 'TimeoutError') parent.throwIfAborted();
-    value = { name: prompt, unavailable: true, code: error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'FAILED',
-      retryAt: error.retryAt };
-    ttl = Math.max(ttl, (error.retryAt || 0) - Date.now());
+    incomplete = true;
+    value = work ? fallback() : { ...waiting('source_unavailable'), unavailable: true };
+    value.code = error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'FAILED';
+    value.retryAt = error.retryAt;
   } finally { budget.close(); }
+  if (value) {
+    value.sources = unique(['Danbooru', ...sources]);
+    if (directoryIssues.length) value.directoryIssues = directoryIssues;
+  }
+  const ttl = value?.id && value.status !== 'work_fallback' ? 600000 : 15000;
   if (store.size >= 256) store.delete(store.keys().next().value);
-  store.set(prompt, { value, until: Date.now() + ttl });
+  store.set(prompt, { value, until: Math.max(Date.now() + ttl, value?.retryAt || 0) });
   return value;
 }
-module.exports = { resolveTag };
+
+// The planner can point to a specific page missing from the reverse index.
+// Verify both tokens, the original labels on those pages and copyright ownership.
+async function verifyProposal(prompt, hint, prior, proposal, fetchFn, parent) {
+  if (!proposal?.every(token) || proposal.length !== 2 ||
+      prior?.status === 'ambiguous_character' || prior?.candidates?.length || prior?.incomplete) return null;
+  const name = prior?.characterName || hint?.name || cleanSearchSubject(prompt);
+  const series = prior?.workName || hint?.series;
+  const timer = deadline(3200, parent);
+  const index = booruIndex(reader(fetchFn, timer.signal));
+  async function verify(title, category, labels) {
+    const row = await index.typed(title);
+    if (row?.category !== category) return;
+    const target = await index.canonical(row);
+    if (target.category !== category) return;
+    const page = await index.api('wiki_pages/' + encodeURIComponent(target.title), { only: 'title,body,other_names' });
+    const names = [target.title, ...(category === 4 ? [titlePart(target.title)] : []),
+      ...(page?.title === target.title && Array.isArray(page.other_names) ? page.other_names : [])];
+    if (labels.length && !labels.some(s => names.some(n => key(n) === key(s)))) return;
+    return { ...target, body: page?.title === target.title && page.body };
+  }
+  try {
+    const [char, work] = await Promise.all([verify(proposal[0], 4, unique([name, series && name + '(' + series + ')'])),
+      verify(proposal[1], 3, unique([series, ...(hint?.aliases || [])]))]);
+    if (!work || !char || prior?.workTag && work.title !== prior.workTag || !await index.candidate(char, work.title)) return null;
+    return resolved(prompt, char, { scope: 'character', characterName: name, workTag: work.title,
+      workName: series || titlePart(work.title), sources: ['Model', 'Danbooru'] });
+  } catch { if (parent?.reason?.name !== 'TimeoutError') parent?.throwIfAborted(); return null; }
+  finally { timer.close(); }
+}
+
+// Safebooru can independently verify a literal, explicitly qualified name
+// even when Danbooru has no translation. Never use fuzzy autocomplete values.
+async function literalSafePair(prompt, pair, fetchFn, parent) {
+  if (!pair?.series || ![pair.name, pair.series].every(s => /^[A-Za-z][A-Za-z0-9 _:'!-]{0,79}$/u.test(s))) return null;
+  const name = slug(pair.name), work = slug(pair.series), title = name + '_(' + work + ')';
+  const timer = deadline(1800, parent);
+  async function body(path) {
+    return within((async () => {
+      const r = await fetchFn('https://safebooru.org/' + path, { signal: timer.signal, redirect: 'error' });
+      if (!r.ok) throw Error('Safebooru tag index unavailable');
+      return r.text();
+    })(), timer.signal);
+  }
+  async function typed(tag, category) {
+    const xml = await body('index.php?page=dapi&s=tag&q=index&name=' + encodeURIComponent(tag));
+    return [...xml.matchAll(/<tag\s+([^>]+)>/gu)].some(([, attrs]) =>
+      attrs.match(/\bname="([^"]+)"/u)?.[1] === tag && attrs.match(/\btype="(\d+)"/u)?.[1] === category);
+  }
+  try {
+    const suggestions = JSON.parse(await body('autocomplete.php?q=' + encodeURIComponent(name)));
+    if (!Array.isArray(suggestions) || !suggestions.some(row => row.value === title)) return null;
+    if (!(await Promise.all([typed(title, '4'), typed(work, '3')])).every(Boolean)) return null;
+    return { id: 'safebooru:' + title, tag: title, category: 4, name: prompt, scope: 'character', status: 'exact_character',
+      characterName: pair.name, workName: pair.series, workTag: work, sources: ['Safebooru'], safebooru: [title, work] };
+  } catch { if (parent?.reason?.name !== 'TimeoutError') parent?.throwIfAborted(); return null; }
+  finally { timer.close(); }
+}
+
+module.exports = { resolveTag, verifyProposal, literalSafePair };

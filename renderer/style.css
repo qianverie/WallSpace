@@ -169,6 +169,9 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
 }
 #ai-banner[hidden] { display: none; }
 #ai-banner-text { opacity: .88; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ai-banner-text[data-choices] { white-space: normal; line-height: 1.7; letter-spacing: .02em; }
+.identity-choice { margin-inline-start: 1em; text-decoration: underline; text-underline-offset: .22em; cursor: pointer; }
+.identity-choice:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
 :is(#btn-ai-exit, #btn-ai-cancel) {
   flex: none; cursor: pointer; font-weight: 800; opacity: .72; white-space: nowrap;
   border-bottom: 1px solid currentColor; padding-bottom: 1px;
@@ -321,12 +324,11 @@ body.lang-zh .win-action, body.lang-ja .win-action { letter-spacing: .04em; }
 #empty-state {
   position: fixed; inset: 0; z-index: 11; display: none; align-items: center; justify-content: center;
   pointer-events: none; mix-blend-mode: difference; color: #fff;
-  font-size: calc(72px * var(--s)); font-weight: 800; letter-spacing: -.05em;
+  font-size: clamp(16px, 1.5vw, 24px); font-weight: 600; letter-spacing: -.015em;
 }
 #empty-state a { pointer-events: auto; }
-#empty-state:has(a) { font-size: clamp(18px, 2.4vw, 36px); }
+#empty-state:has(a) { font-size: clamp(16px, 1.5vw, 24px); }
 #empty-state.is-on { display: flex; flex-direction: column; gap: 1rem; text-align: center; }
-#empty-state:has(#btn-character-style:not([hidden])) { font-size: clamp(20px, 3.2vw, 52px); }
 #btn-character-style { pointer-events: auto; cursor: pointer; border-bottom: 1px solid; font-size: clamp(16px, 1.6vw, 26px); }
 #fatal {
   position: fixed; inset: 0; z-index: 90; display: none; flex-direction: column;

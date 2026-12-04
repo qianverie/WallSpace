@@ -16,7 +16,7 @@ const { createBackup } = require('./core/backup');
 const { exportImage } = require('./core/image-export');
 const { createMotion } = require('./core/motion');
 const aiSearch = require('./core/ai-search');
-const { favoriteNameMatches, terms, normalizeGenre, characterQuery } = require('./renderer/search');
+const { favoriteNameMatches, terms, normalizeGenre, discoverIdentity } = require('./renderer/search');
 const { download, searchStatus, within } = require('./core/fetch');
 
 const ROOT = __dirname;
@@ -810,8 +810,8 @@ ipcMain.handle('sources:search', async ({ sender }, { query, genre, filters } = 
     if (local) return local;
     const signal = controller.signal;
     const access = currentWallhavenAccess();
-    if (/\p{Script=Han}/u.test(query) || characterQuery(query, filters?.animeOnly ? 'anime' : genre)) {
-      return await aiSearch.search({ prompt: query, context: { ...filters, genre }, access, signal, timeoutMs: 12000,
+    if (discoverIdentity(query, filters?.animeOnly ? 'anime' : genre)) {
+      return await aiSearch.search({ prompt: query, credentials: store.state.credentials, context: { ...filters, genre }, access, signal, timeoutMs: 12000,
         fallbackSearch: shared => providers.searchOnline(store.state.credentials, query, 'all', genre, { ...filters, access, signal, budgetSignal: shared }),
         fetchFn: (url, options) => sender.session.fetch(url, options) });
     }

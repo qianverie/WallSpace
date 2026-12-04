@@ -68,7 +68,8 @@ const I18N = {
     framingControls: 'Ctrl＋滚轮缩放 · 拖动移动 · 滚轮翻阅',
     undoWallpaper: '撤销上次应用', wallpaperUndone: '已恢复上次桌面壁纸',
     desktopProfileNote: '保存每块屏幕当前的壁纸。相同的屏幕布局重新连接时会恢复。',
-    characterActive: '本次搜索使用角色插画', characterSwitch: '切换到角色插画', characterPhoto: '这是角色名称，当前筛选为摄影', characterPending: '角色待确认，请补充作品和完整角色名', characterEmpty: '暂无安全匹配', characterUnavailable: '角色图源暂不可达',
+    characterActive: '本次搜索使用角色插画', characterSwitch: '切换到角色插画', characterPhoto: '这是角色名称，当前筛选为摄影', characterPending: '角色待确认，请补充作品和完整角色名', characterEmpty: '已识别角色，当前条件下暂无匹配', characterUnavailable: '搜索来源暂不可用，请稍后重试',
+    workFallback: '未精确识别「{name}」，当前展示《{work}》', characterAmbiguous: '同名角色，请按作品选择', chooseCharacter: '切换到', workEmpty: '当前条件下暂无匹配',
     librarySync: '收藏与历史', exportBackup: '导出备份', importBackup: '从备份合并', importLegacy: '导入旧版目录', confirmMerge: '确认合并', cancelMerge: '取消', added: '新增', duplicate: '重复', conflict: '冲突', missing: '缺图', overLimit: '超限', unidentified: '构图归属不明', historyCount: '条历史', backupExported: '已导出备份', backupImported: '已导入备份', backupFramings: '项构图', backupProfiles: '套方案', backupFavorites: '张收藏', backupUnmatched: '部分方案需匹配的屏幕布局', backupInvalid: '备份格式无效或文件已损坏', backupTooLarge: '备份超过大小上限', backupImageMissing: '部分原图找不到，请恢复原文件后再导出', backupImageUnsupported: '部分原图格式不受支持', backupStorageFailed: '无法保存全部构图，本机存储空间不足或不可用', backupError: '无法读写备份文件', backupNote: '包含收藏、使用历史、构图和显示器方案。合并前可预览差异。',
     saveDesktopProfile: '保存显示器方案', restoreDesktopProfile: '恢复显示器方案',
     desktopProfileSaved: '已保存当前屏幕方案', desktopProfileRestored: '已恢复屏幕方案',
@@ -163,7 +164,8 @@ const I18N = {
     framingControls: 'Ctrl + wheel to zoom · Drag to pan · Wheel to browse',
     undoWallpaper: 'UNDO LAST APPLY', wallpaperUndone: 'PREVIOUS DESKTOP WALLPAPER RESTORED',
     desktopProfileNote: 'Save the wallpaper on each display. Reconnecting the same layout restores it.',
-    characterActive: 'Character art for this search', characterSwitch: 'Switch to character art', characterPhoto: 'Character name detected in photography mode', characterPending: 'Confirm the full character name and series', characterEmpty: 'No verified general-rated matches', characterUnavailable: 'Character sources temporarily unavailable',
+    characterActive: 'Character art for this search', characterSwitch: 'Switch to character art', characterPhoto: 'Character name detected in photography mode', characterPending: 'Confirm the full character name and series', characterEmpty: 'Character identified. No matches with these filters.', characterUnavailable: 'Search sources are temporarily unavailable. Try again later.',
+    workFallback: 'Couldn’t identify “{name}”. Showing {work}.', characterAmbiguous: 'Several characters share this name. Choose a series.', chooseCharacter: 'Switch to', workEmpty: 'No matches with these filters.',
     librarySync: 'Favorites and history', exportBackup: 'Export backup', importBackup: 'Merge backup', importLegacy: 'Import older installation', confirmMerge: 'Confirm merge', cancelMerge: 'Cancel', added: 'new', duplicate: 'duplicates', conflict: 'conflicts', missing: 'missing images', overLimit: 'over limit', unidentified: 'framings with unknown ownership', historyCount: 'history entries', backupExported: 'Backup exported', backupImported: 'Backup imported', backupFramings: 'framings', backupProfiles: 'display profiles', backupFavorites: 'favorites', backupUnmatched: 'Some profiles require a matching display layout', backupInvalid: 'Invalid or damaged backup file', backupTooLarge: 'Backup exceeds the size limit', backupImageMissing: 'An original image is missing. Restore the file before exporting.', backupImageUnsupported: 'An original image uses an unsupported format.', backupStorageFailed: 'Some framings could not be saved in local storage', backupError: 'Could not read or write the backup file', backupNote: 'Includes favorites, history, framings and display profiles. Review changes before merging.',
     saveDesktopProfile: 'SAVE DISPLAY PROFILE', restoreDesktopProfile: 'RESTORE DISPLAY PROFILE',
     desktopProfileSaved: 'DISPLAY PROFILE SAVED', desktopProfileRestored: 'DISPLAY PROFILE RESTORED',
@@ -258,7 +260,8 @@ const I18N = {
     framingControls: 'Ctrl＋ホイールで拡大縮小 · ドラッグで移動 · ホイールで画像切替',
     undoWallpaper: '最後の適用を取り消す', wallpaperUndone: '以前の壁紙に戻しました',
     desktopProfileNote: '各画面の壁紙を保存します。同じ画面構成を再接続すると復元されます。',
-    characterActive: '今回の検索はキャラクターイラスト', characterSwitch: 'キャラクターイラストに切り替え', characterPhoto: '写真モードでキャラクター名が指定されています', characterPending: '作品名と正式なキャラクター名を確認してください', characterEmpty: '安全な一致結果はありません', characterUnavailable: '画像ソースに接続できません',
+    characterActive: '今回の検索はキャラクターイラスト', characterSwitch: 'キャラクターイラストに切り替え', characterPhoto: '写真モードでキャラクター名が指定されています', characterPending: '作品名と正式なキャラクター名を確認してください', characterEmpty: 'キャラクターを特定しました。現在の条件に合う画像はありません', characterUnavailable: '検索先に接続できません。しばらくしてからお試しください',
+    workFallback: '「{name}」を特定できないため、『{work}』を表示しています', characterAmbiguous: '同名のキャラクターがいます。作品を選んでください', chooseCharacter: '切り替え', workEmpty: '現在の条件に合う画像はありません',
     librarySync: 'お気に入りと履歴', exportBackup: 'バックアップを書き出す', importBackup: 'バックアップを統合', importLegacy: '旧版フォルダーを読み込む', confirmMerge: '統合する', cancelMerge: 'キャンセル', added: '新規', duplicate: '重複', conflict: '競合', missing: '画像不足', overLimit: '上限超過', unidentified: '帰属不明の構図', historyCount: '件の履歴', backupExported: 'バックアップを保存しました', backupImported: 'バックアップを読み込みました', backupFramings: '件の構図', backupProfiles: '件の画面設定', backupFavorites: '件のお気に入り', backupUnmatched: '一部の画面設定は一致する画面構成が必要です', backupInvalid: '無効または破損したバックアップです', backupTooLarge: 'バックアップがサイズ制限を超えています', backupImageMissing: '元画像がありません。ファイルを復元してから書き出してください。', backupImageUnsupported: '未対応の形式の元画像が含まれています。', backupStorageFailed: '一部の構図をローカルに保存できませんでした', backupError: 'バックアップを読み書きできませんでした', backupNote: 'お気に入り、履歴、構図、画面設定を含みます。統合前に変更を確認できます。',
     saveDesktopProfile: '画面設定を保存', restoreDesktopProfile: '画面設定を復元',
     desktopProfileSaved: '画面設定を保存しました', desktopProfileRestored: '画面設定を復元しました',
@@ -913,8 +916,42 @@ function paintAiBanner() {
   const banner = $('#ai-banner');
   const text = $('#ai-banner-text');
   if (!banner || !text) return;
+  const identity = (S.aiResults ? S.aiMeta : onlineMeta)?.identity;
+  const work = identity?.status === 'work_fallback';
+  const ambiguous = identity?.status === 'ambiguous_character';
   $('#btn-ai-cancel').hidden = !S.aiBusy;
-  $('#btn-ai-exit').hidden = S.aiBusy;
+  $('#btn-ai-exit').hidden = !S.aiResults || S.aiBusy;
+  if (work || ambiguous) {
+    const choices = identity.candidates || [];
+    const message = work ? t('workFallback').replace('{name}', () => identity.characterName).replace('{work}', () => identity.workName) : t(choices.length ? 'characterAmbiguous' : 'characterPending');
+    const signature = JSON.stringify([message, choices, lang]);
+    if (text.dataset.choices !== signature) {
+      text.dataset.choices = signature;
+      text.textContent = message;
+      for (const choice of choices) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'identity-choice';
+        button.textContent = work ? t('chooseCharacter') + ' ' + choice.name : choice.name + ' · ' + choice.workName;
+        button.addEventListener('click', () => {
+          const query = '《' + (work ? identity.workName : choice.workName) + '》' + choice.name;
+          const art = characterStyle();
+          $('#search').value = query;
+          syncSearchInput();
+          selectedSuggestion = { query, canonical: '《' + choice.workTag + '》' + choice.tag };
+          if (art && !S.animeOnly) illustrationQuery = query;
+          if (S.aiMode) submitAiSearch();
+          else submitSearch();
+        });
+        text.append(button);
+      }
+    }
+    banner.hidden = false;
+    text.title = message;
+    layout();
+    return;
+  }
+  delete text.dataset.choices;
   if (!S.aiResults && !S.aiBusy) {
     banner.hidden = true;
     text.textContent = '';
@@ -1019,7 +1056,7 @@ async function submitAiSearch() {
     const primary = previewMonitors()[0];
     const displayRatio = primary ? formatAspectLabel(primary.width, primary.height) : formatAspectLabel(stageW, stageH);
     const displayRatioBucket = primary ? ratioOf(primary.width, primary.height) : ratioOf(stageW, stageH);
-    result = await api.aiSearch(id, prompt, {
+    result = await api.aiSearch(id, selectedSuggestion?.query === prompt ? selectedSuggestion.canonical : prompt, {
       genre: S.genre, animeOnly: characterStyle(), tone: S.tone, ratio: S.ratio, resolution: S.resolution, displayRatio, displayRatioBucket
     });
   } catch {
@@ -1110,6 +1147,7 @@ function scopedItems(ignoreSize) {
 }
 
 let illustrationQuery = null;
+let selectedSuggestion = null;
 function characterStyle() { return S.animeOnly || (illustrationQuery !== null && illustrationQuery === S.query); }
 function favoriteQuery() {
   const words = wallpaperSearch.terms(S.query);
@@ -1126,7 +1164,9 @@ function selectedCharacterIntent() {
 function characterNotice() {
   const intent = selectedCharacterIntent();
   if (!intent) return '';
-  if (intent.pending) return 'characterPending';
+  if (intent.status === 'source_unavailable') return 'characterUnavailable';
+  if (intent.status === 'ambiguous_character') return intent.candidates?.length ? 'characterAmbiguous' : 'characterPending';
+  if (intent.pending && intent.status !== 'work_fallback') return 'characterPending';
   if (!characterStyle()) return 'characterPhoto';
   return '';
 }
@@ -1134,7 +1174,8 @@ function characterNotice() {
 function collectFiltered(ignoreSize = false) {
   if (!S.aiResults && onlineMeta?.characterStatus === 'characterUnavailable' && !onlineMeta.identity) return [];
   const intent = selectedCharacterIntent();
-  if (intent && (intent.pending || !characterStyle())) return [];
+  if (intent && (intent.pending && intent.status !== 'work_fallback' || !characterStyle())) return [];
+  if (intent?.series && !intent.id && !(S.aiResults ? S.aiMeta : onlineMeta)?.identity) return [];
   if (S.aiResults) {
     const inScope = item => S.scope === 'all' || (S.scope === 'saved' ? isFav(item.id) : S.history.some(i => i.id === item.id));
     const filtered = S.aiResults.filter(item => inScope(item) && matchesFilters(item, undefined, false, ignoreSize) && (!intent || wallpaperSearch.matchesCharacter(item, intent)));
@@ -1216,19 +1257,23 @@ function renderSearch(append = false, preservePosition = append) {
 
 function paintSearchCount() {
   $('#btn-character-style').hidden = characterNotice() !== 'characterPhoto';
+  const meta = S.aiResults ? S.aiMeta : onlineMeta;
+  const choosing = meta?.identity?.status === 'ambiguous_character' && meta.identity.candidates?.length;
   if (S.aiResults) {
-    $('#search-result').textContent = `${pad(S.filtered.length)} / ${pad(S.aiResults.length)}`;
+    $('#search-result').textContent = S.aiResults.length ? `${pad(S.filtered.length)} / ${pad(S.aiResults.length)}` : '';
     $('#search-result').title = '';
     $('#btn-wallhaven-more').hidden = true;
     $('#btn-wallhaven-auto').hidden = true;
-    $('#empty-state span').textContent = t(aiStatus() || 'searchEmpty');
+    $('#empty-state span').textContent = choosing ? '' : t(aiStatus() || 'searchEmpty');
     paintSizeHint();
     paintBackToTop();
     return;
   }
   const additional = [...onlineItems.keys()].filter(id => !indexedItems.has(id)).length;
-  const count = `${pad(S.filtered.length)} / ${pad(Math.max(S.items.length + additional, S.filtered.length))}`;
-  $('#search-result').textContent = [illustrationQuery === S.query && t('characterActive'), onlineStatus && t(onlineStatus), searchReason(onlineMeta), count].filter(Boolean).join(' · ');
+  const total = onlineMeta?.identity ? onlineItems.size : S.items.length + additional;
+  const count = total || S.filtered.length ? `${pad(S.filtered.length)} / ${pad(Math.max(total, S.filtered.length))}` : '';
+  if (onlineMeta?.identity || $('#ai-banner-text').dataset.choices) paintAiBanner();
+  $('#search-result').textContent = [illustrationQuery === S.query && t('characterActive'), !choosing && onlineStatus && t(onlineStatus), searchReason(onlineMeta), count].filter(Boolean).join(' · ');
   $('#search-result').title = issueDetails(onlineMeta);
   paintWallhavenMore();
   paintBackToTop();
@@ -1469,7 +1514,7 @@ function loadCardImage(card) {
       if (!current.ratio) current.ratio = ratioOf(current.thumbWidth, current.thumbHeight);
       if (cardAspect(current) !== previousAspect) queueGridLayout();
     }
-    if (current) sampleTone(current, img);
+    if (current && !(selectedCharacterIntent()?.id && current.tone)) sampleTone(current, img);
   };
   img.onerror = () => {
     if (!img.dataset.retried && item.fullUrl && item.fullUrl !== first) {
@@ -2814,7 +2859,8 @@ function paintWallhavenMore() {
   if (onlineStatus) message = onlineStatus;
   if (S.aiResults) message = aiStatus() || 'searchEmpty';
   if (message === 'searchEmpty' && selectedCharacterIntent()?.series) message = 'noCharacterMatch';
-  empty.textContent = t(characterNotice() || onlineMeta?.characterStatus || message);
+  const choosing = onlineMeta?.identity?.status === 'ambiguous_character' && onlineMeta.identity.candidates?.length;
+  empty.textContent = choosing ? '' : t(characterNotice() || onlineMeta?.characterStatus || message);
   paintSizeHint();
 }
 
@@ -2905,6 +2951,7 @@ function paintAiProviderWords() {
 function syncSearchInput() {
   const value = $('#search').value;
   if (value !== S.query) {
+    selectedSuggestion = null;
     illustrationQuery = null;
     S.query = value;
     if (S.aiResults) exitAiResults();
@@ -2928,7 +2975,7 @@ async function submitSearch(userSubmitted = true, force = false) {
   rememberSearch(query);
   const words = wallpaperSearch.terms(query);
   if (favoriteQuery()) return;
-  const discover = /\p{Script=Han}/u.test(query) && !(selectedCharacterIntent()?.id && !selectedCharacterIntent()?.pending);
+  const discover = characterStyle() && wallpaperSearch.discoverIdentity(query, 'anime');
   if (!words.length || characterNotice() && !discover || S.scope !== 'all' ||
       (!discover && !selectedCharacterIntent() && !S.sources.some(entry => entry.configured && entry.searchable))) {
     toast(`${pad(S.filtered.length)} ${t('images')}`);
@@ -2943,7 +2990,7 @@ async function submitSearch(userSubmitted = true, force = false) {
   onlineMeta = null;
   paintSearchCount();
   let result;
-  try { result = await api.searchSources(query, genre, onlineFilters()); }
+  try { result = await api.searchSources(selectedSuggestion?.query === query ? selectedSuggestion.canonical : query, genre, onlineFilters()); }
   catch { result = { ok: false, items: [], failed: ['online'] }; }
   if (request !== onlineRequest) return;
   onlineMeta = result;

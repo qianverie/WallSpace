@@ -12,6 +12,7 @@ const { harness, monitors } = require('../test-support/renderer');
 const context = { animeOnly: true, genre: 'all', ratio: '16:9', resolution: 'uhd' };
 const wiki = (title, name, category) => ({ title, other_names: [name], tag: { category } });
 const signal = new AbortController().signal;
+const { identityIndex } = require('../test-support/identity-index');
 const json = Response.json.bind(Response);
 
 test('literal wiki evidence resolves arbitrary characters, series and subjects, merging active aliases', async () => {
@@ -194,7 +195,7 @@ test('stored mixed size selections survive reopening and invalid selections are 
   assert.equal(new Store(root).state.settings.ratio, 'any');
 });
 
-test('explicit works require character ownership before any post request, including with natural modifiers', async () => {
+test('explicit works use only the verified copyright after a foreign character is excluded', async () => {
   for (const [work, title, accepted] of [['原神', 'asuka', false], ['原神', 'asuka_(eva)', false], ['福音战士', 'asuka_(eva)', true]]) {
     const prompt = '《' + work + '》中的角色明日香的高清壁纸';
     const queries = [], posts = [];
@@ -211,11 +212,15 @@ test('explicit works require character ownership before any post request, includ
       }
       return json(u.hostname === 'wallhaven.cc' ? { data: [] } : []);
     }, fallbackSearch: assert.fail });
-    assert.deepEqual(queries.sort(), ['明日香', work].sort());
+    assert.ok(queries.includes('明日香') && queries.includes(work));
     assert.equal(result.identity.name, prompt);
-    assert.equal(Boolean(posts.length), accepted);
-    assert.deepEqual(result.items.map(i => i.id), accepted ? ['safebooru:5'] : []);
-    if (!accepted) assert.equal(result.characterStatus, 'characterPending');
+    assert.ok(posts.length);
+    assert.deepEqual(result.items.map(i => i.id), ['safebooru:5']);
+    if (!accepted) {
+      assert.ok(queries.includes('明日香(' + work + ')'));
+      assert.equal(result.identity.status, 'work_fallback');
+      assert.ok(posts.every(url => new URL(url).searchParams.get('tags').startsWith('genshin ')));
+    }
   }
   for (const prompt of ['明日香的壁纸', '明日香高清壁纸']) {
     const identity = await resolveTag(prompt, null, async url => {
@@ -660,3 +665,260 @@ for (const delivery of ['progress', 'final']) {
     assert.equal(h.state.aiResults.length, 0);
   });
 }
+
+test('qualified Wiki search narrows eleven exact aliases by verified copyright before the detail budget', async () => {
+  const name = '汐', work = 'The Moon Archive', lookup = name + '(M.A.)', tag = 'tide_(moon_archive)';
+  const page = Array.from({ length: 10 }, (_, i) => wiki('tide_(foreign_' + i + ')', lookup, 4));
+  const old = 'old_(moon_archive)';
+  const { fetchFn, calls } = identityIndex({ pages: { [name]: [wiki('tide_(foreign)', name, 4)],
+    [work]: [wiki('moon_archive', work, 3)], [lookup]: [...page, wiki(old, lookup, 4)] },
+    types: { [tag]: 4 }, aliases: { [old]: [{ status: 'active', antecedent_name: old, consequent_name: tag }] } });
+  const result = await resolveTag('《The Moon Archive》（M.A.）中的角色汐', null, fetchFn, signal, new Map());
+  assert.equal(result.status, 'exact_character');
+  assert.deepEqual(result.safebooru, [tag, 'moon_archive']);
+  const words = calls.map(c => c.u.searchParams.get('search[other_names_match]')).filter(Boolean);
+  assert.ok(words.indexOf('M.A.') < words.indexOf(work));
+  assert.ok(words.includes(lookup));
+  assert.ok(calls.filter(c => c.u.pathname === '/tag_aliases.json').length <= 3);
+});
+
+test('both orders retain multiword names and original single-character names after compatibility normalization', async () => {
+  const work = 'The Moon Archive', name = 'Silver Tide';
+  const { fetchFn } = identityIndex({ pages: { [work]: [wiki('moon_archive', work, 3)],
+    [name]: [wiki('silver_tide_(moon_archive)', name, 4)], 汐: [wiki('tide_(moon_archive)', '汐', 4)] } });
+  for (const prompt of ['Silver Tide（The Moon Archive）', 'The Moon Archive（Silver Tide）',
+    'Silver Tide from The Moon Archive', 'The Moon Archive Silver Tide', 'Silver Tide The Moon Archive', '汐《The Moon Archive》']) {
+    const result = await resolveTag(prompt, null, fetchFn, signal, new Map());
+    assert.equal(result.status, 'exact_character', prompt);
+    assert.equal(result.characterName, prompt.startsWith('汐') ? '汐' : name);
+    assert.equal(result.workTag, 'moon_archive');
+  }
+});
+
+test('incomplete, full and same-work ambiguous alias pages preserve work scope without claiming a character', async () => {
+  const word = '小星', work = '镜之都', tag = 'mirror_city';
+  const good = wiki('star_(mirror_city)', word, 4), other = wiki('nova_(mirror_city)', word, 4);
+  for (const [page, count] of [[[good, { title: 'truncated' }], 0], [Array(20).fill(good), 0], [[good, other], 2]]) {
+    const { fetchFn } = identityIndex({ pages: { [word]: page, [work]: [wiki(tag, work, 3)] } });
+    const id = await resolveTag(word + '《' + work + '》', null, fetchFn, signal, new Map());
+    assert.equal(id.status, 'work_fallback');
+    assert.equal(id.characterName, word);
+    assert.deepEqual(id.safebooru, [tag]);
+    assert.equal(id.candidates.length, count);
+    assert.ok(id.candidates.every(c => c.workTag === tag));
+  }
+  const { fetchFn, calls } = identityIndex({ pages: { [word]: [good, wiki('star_(other)', word, 4)] },
+    types: { mirror_city: 3, other: 3 } });
+  const result = await search({ prompt: word, context, fetchFn, identityCache: new Map() });
+  assert.equal(result.identity.status, 'ambiguous_character');
+  assert.deepEqual(result.identity.candidates.map(c => c.workTag), [tag, 'other']);
+  assert.deepEqual(result.items, []);
+  assert.ok(calls.every(c => c.u.host === 'danbooru.donmai.us'));
+});
+
+for (const source of ['Bangumi', 'Wikidata']) {
+  test(source + ' maps multilingual work and character labels, with independent copyright, type and ownership checks', async () => {
+    const prompt = '《雾灯列车》绛月', work = 'Fog Train', name = 'Red Luna', title = 'red_luna_(fog_train)';
+    const words = ['雾灯列车', '绛月'], alt = [work, name];
+    const bangumi = {}, entities = {};
+    words.forEach((word, i) => {
+      if (source === 'Bangumi') bangumi['/v0/search/' + (i ? 'characters' : 'subjects') + '/' + word] =
+        [{ id: 20 + i, name: alt[i], infobox: [{ key: i ? '简体中文名' : '别名', value: i ? word : [{ v: word }] }] }];
+      else entities['Q' + (20 + i)] = { id: 'Q' + (20 + i), labels: { zh: { value: word } }, aliases: { en: [{ value: alt[i] }] } };
+    });
+    for (const [workType, charType, charTag, expected] of [[3, 4, title, 'exact_character'], [4, 4, title, 'unconfirmed'],
+      [3, 0, title, 'work_fallback'], [3, 4, 'red_luna_(foreign)', 'work_fallback']]) {
+      const { fetchFn } = identityIndex({ bangumi, entities, relations: { 21: [{ name_cn: '雾灯列车' }] }, pages: { [work]: [wiki('fog_train', work, workType)],
+        [name]: [wiki(charTag, name, charType)] } });
+      const identity = await resolveTag(prompt, null, fetchFn, signal, new Map());
+      assert.equal(identity.status, expected);
+      if (expected === 'exact_character') {
+        assert.deepEqual(identity.safebooru, [title, 'fog_train']);
+        assert.ok(identity.sources.some(s => s.startsWith(source + ':')));
+      }
+    }
+  });
+}
+
+test('a near spelling stays a suggestion only in its verified work and cancellation cannot cache a late identity', async () => {
+  const word = '月之海', typo = '月子海', work = '镜中城';
+  const { fetchFn } = identityIndex({ relations: { 42: [{ name: work }] }, bangumi: { ['/v0/search/characters/' + typo]: [{ id: 42, name: word }] },
+    pages: { [work]: [wiki('mirror_city', work, 3)], [word]: [wiki('luna_(mirror_city)', word, 4)] } });
+  const result = await resolveTag('《镜中城》月子海', null, fetchFn, signal, new Map());
+  assert.equal(result.status, 'work_fallback');
+  assert.deepEqual(result.candidates.map(c => [c.name, c.workTag]), [[word, 'mirror_city']]);
+  assert.equal(await resolveTag(typo, null, fetchFn, signal, new Map()), null);
+  const cache = new Map(), controller = new AbortController(), late = Promise.withResolvers();
+  const job = resolveTag(word, null, () => late.promise, controller.signal, cache);
+  controller.abort();
+  late.resolve(json([wiki('luna_(mirror_city)', word, 4)]));
+  await assert.rejects(job, { name: 'AbortError' });
+  assert.equal(cache.size, 0);
+});
+
+const { headlessRendererTest } = require('../test-support/headless-renderer');
+
+headlessRendererTest('production status bar, keyboard switch and loaded grid preserve the selected image filters',
+  async ({ send, evaluate, renderer, waitFor }) => {
+    const fs = require('node:fs/promises'), path = require('node:path');
+    const review = process.env.WALLSPACE_IDENTITY_REVIEW;
+    const name = '月之海', work = '镜中城', tag = 'luna_(mirror_city)';
+    const { fetchFn } = identityIndex({ pages: {
+      [work]: [wiki('mirror_city', work, 3)], [name]: [wiki(tag, name, 4)],
+      凛: [wiki('rin_(mirror_city)', '凛', 4), wiki('rin_(other_city)', '凛', 4)] },
+      types: { mirror_city: 3, other_city: 3 },
+      relations: { 22: [{ name: work }] }, bangumi: { '/v0/search/characters/月子海': [{ id: 22, name }] },
+      serve: u => u.host === 'safebooru.org' && json(Array.from({ length: 8 }, (_, i) => ({
+        id: i + 1, width: 3840, height: 2160, rating: 'general', tags: tag + ' mirror_city sunset',
+        file_url: 'https://safebooru.org/' + i + '.jpg' }))) || undefined });
+    const filters = { genre: 'all', animeOnly: true, resolution: 'uhd', ratio: '16:9', tone: 'warm' };
+    const states = review ? JSON.parse(await fs.readFile(path.join(review, 'review-data.json'), 'utf8')) : {};
+    if (review) {
+      for (const state of Object.values(states)) for (const [i, item] of state.result.items.entries()) {
+        const file = state.provenance[i].local;
+        const bytes = await fs.readFile(path.join(review, 'art', file));
+        item.thumbUrl = 'data:image/' + (file.endsWith('.png') ? 'png' : 'jpeg') + ';base64,' + bytes.toString('base64');
+      }
+    } else {
+      for (const [state, prompt] of Object.entries({ fallback: '《镜中城》月子海', ambiguous: '凛', exact: '《镜中城》月之海' })) {
+        const result = await search({ prompt, context: filters, fetchFn, identityCache: new Map() });
+        for (const item of result.items) item.thumbUrl = '../assets/motion/cedar-lantern.jpg';
+        states[state] = { prompt, result };
+      }
+    }
+    const answers = Object.fromEntries(Object.values(states).map(s => [s.prompt, s.result]));
+    const selected = states.fallback.result.identity.candidates[0];
+    answers['《' + selected.workTag + '》' + selected.tag] = states.exact.result;
+    const crossWork = states.ambiguous.result.identity.candidates[1];
+    const crossQuery = '《' + crossWork.workTag + '》' + crossWork.tag;
+    answers[crossQuery] = { ok: true, items: [], failed: [], characterStatus: 'characterEmpty', identity: {
+      id: 'danbooru:' + crossWork.tag, status: 'exact_character', tag: crossWork.tag, workTag: crossWork.workTag,
+      safebooru: [crossWork.tag, crossWork.workTag] } };
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source:
+      'const answers = ' + JSON.stringify(answers) + '; window.receipts=[]; window.wsp={' +
+      'on(){},startSources(){},setSettings(){}, readStatus:async()=>({}),readStartupPaper:async()=>"", ' +
+      'bootstrap:async()=>({settings:' + JSON.stringify({ ...filters, language: 'zh' }) + ',items:[],sources:[]}), ' +
+      'searchSources:async(q,genre,f)=>{receipts.push({q,f});return answers[q]}};' });
+    await send('Page.navigate', { url: renderer });
+    await waitFor(() => evaluate("document.querySelector('#boot-curtain')?.classList.contains('is-done')"), 'gallery startup');
+    async function submit(prompt) {
+      await evaluate('(()=>{const input=document.querySelector("#search");input.focus();input.value=' + JSON.stringify(prompt) +
+        ';input.dispatchEvent(new Event("input",{bubbles:true}));})()');
+      await enter();
+    }
+    async function enter() {
+      for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter',
+        text: type === 'keyDown' ? '\r' : '', windowsVirtualKeyCode: 13 });
+    }
+    async function inspect(state) {
+      const data = states[state].result;
+      const empty = state === 'ambiguous';
+      await waitFor(() => evaluate('onlineMeta?.identity?.status === ' + JSON.stringify(data.identity.status)), state + ' response');
+      if (!empty) await waitFor(() => evaluate('Array.from(document.querySelectorAll("#grid .card img"),i=>i.complete && i.naturalWidth>0 && i.classList.contains("is-loaded")).filter(Boolean).length >= ' + Math.min(6, data.items.length)), 'loaded images');
+      await waitFor(() => evaluate("!document.querySelector('#toast').classList.contains('is-on') && Number(getComputedStyle(document.querySelector('#toast')).opacity) === 0"), 'toast to clear');
+      const layout = await evaluate("(()=>{const box=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.right,r.bottom]};" +
+        "const text=document.querySelector('#ai-banner-text'), first=text.firstChild, range=new Range();if(first)range.selectNodeContents(first);" +
+        "return {buttons:[...text.querySelectorAll('button')].map(b=>({box:box(b),tab:b.tabIndex,label:b.textContent})), " +
+        "line:first?range.getClientRects()[0]?.top:null, lineBottom:first?range.getClientRects()[0]?.bottom:null, " +
+        "status:text.textContent, count:document.querySelector('#search-result').textContent, " +
+        "font:parseFloat(getComputedStyle(document.querySelector('#empty-state')).fontSize), " +
+        "cards:[...document.querySelectorAll('#grid .card img')].filter(i=>{const r=i.getBoundingClientRect();return r.bottom>0 && r.top<innerHeight}).map(i=>[i.complete,i.naturalWidth]), " +
+        "width:document.documentElement.scrollWidth, fatal:document.querySelector('#fatal').classList.contains('is-on')};})()");
+      assert.equal(layout.fatal, false);
+      assert.ok(layout.width <= 1440 && layout.font <= 24);
+      assert.doesNotMatch(layout.count, /000\s*\/\s*000/);
+      assert.equal(layout.buttons.length, data.identity.candidates?.length || 0);
+      if (state === 'fallback') {
+        assert.ok(layout.status.includes(data.identity.characterName) && layout.status.includes(data.identity.workName));
+        const b = layout.buttons[0].box;
+        assert.ok(b[1] <= layout.lineBottom && b[3] > layout.line, 'suggestion shares the message line');
+      }
+      if (empty) assert.ok(layout.buttons.every((b, i) => b.label.includes(data.identity.candidates[i].workName)));
+      for (const [i, b] of layout.buttons.entries()) {
+        assert.equal(b.tab, 0);
+        assert.ok(b.box[0] >= 0 && b.box[2] <= 1440 && b.box[1] >= 0 && b.box[3] < 900);
+        if (i) { const prev = layout.buttons[i - 1].box; assert.ok(b.box[0] >= prev[2] || b.box[1] >= prev[3]); }
+      }
+      if (empty) assert.deepEqual(layout.cards, []);
+      else assert.ok(layout.cards.length >= Math.min(4, data.items.length) && layout.cards.every(([done, w]) => done && w > 0));
+      if (review) {
+        const { data } = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+        const bytes = Buffer.from(data, 'base64');
+        assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [1440, 900]);
+        await fs.writeFile(path.join(review, state + '.png'), bytes);
+      }
+    }
+    await submit(states.fallback.prompt);
+    await inspect('fallback');
+    await evaluate("document.querySelector('.identity-choice').focus()");
+    assert.ok(await evaluate("document.activeElement.matches('.identity-choice')"));
+    await enter();
+    assert.equal(await evaluate('receipts.at(-1).q'), '《' + selected.workTag + '》' + selected.tag);
+    await inspect('exact');
+    const receipts = await evaluate('receipts');
+    assert.equal(receipts.length, 2);
+    assert.equal(receipts[1].q, '《' + selected.workTag + '》' + selected.tag);
+    assert.deepEqual(receipts[0].f, receipts[1].f);
+    for (const key of Object.keys(filters)) assert.equal(receipts[1].f[key], filters[key]);
+    await submit(states.ambiguous.prompt);
+    await inspect('ambiguous');
+    await evaluate("document.querySelectorAll('.identity-choice')[1].focus()");
+    await enter();
+    await waitFor(() => evaluate('onlineMeta?.identity?.tag === ' + JSON.stringify(crossWork.tag)), 'selected homonym');
+    assert.equal(await evaluate('receipts.at(-1).q'), crossQuery);
+    assert.deepEqual(await evaluate('receipts.at(-1).f'), receipts[1].f);
+    assert.match(await evaluate("document.querySelector('#empty-state span').textContent"), /已识别角色/);
+  });
+
+test('Wallhaven spends at most three image pages across all size phases when it is the only matching site', async () => {
+  const id = 32, pages = [], title = 'silver_tide', tag = { id, name: 'Silver Tide', category: 'Characters' };
+  const { fetchFn } = identityIndex({ pages: { 银汐: [wiki(title, '银汐', 4)] }, serve: u => {
+    if (u.host !== 'wallhaven.cc') return;
+    if (u.pathname === '/tag/search') return directoryResponse(u, [id]);
+    if (u.pathname.startsWith('/api/v1/tag/')) return tagResponse(tag);
+    pages.push([u.searchParams.get('page'), u.searchParams.get('ratios')]);
+    const post = { ...wall('p' + pages.length, id, 3840, 2159), tags: [tag] };
+    return json({ data: [post], meta: { last_page: 2 } });
+  } });
+  const result = await search({ prompt: '银汐', context, fetchFn, identityCache: new Map() });
+  assert.deepEqual(pages, [['1', '16x9'], ['2', '16x9'], ['1', null]]);
+  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.excludedBySize.map(i => i.id), ['wallhaven:p1', 'wallhaven:p2', 'wallhaven:p3']);
+});
+
+test('an unsuffixed canonical selection rechecks the typed title and its introductory work link', async () => {
+  const { fetchFn } = identityIndex({ types: { moon_archive: 3, red_luna: 4 }, serve: u => {
+    if (u.pathname === '/wiki_pages/red_luna.json') return json({ title: 'red_luna', body: '[[Moon Archive]] character. Later seen in [[Blue Sea]].' });
+  } });
+  const id = await resolveTag('《moon_archive》red_luna', null, fetchFn, signal, new Map());
+  assert.equal(id.status, 'exact_character');
+  assert.deepEqual(id.safebooru, ['red_luna', 'moon_archive']);
+});
+
+test('foreign directory relationships do not link an input name to an identically translated character', async () => {
+  const { fetchFn } = identityIndex({ pages: { 霜原: [wiki('frost', '霜原', 3)], Ria: [wiki('ria_(frost)', 'Ria', 4)] },
+    bangumi: { '/v0/search/characters/里亚': [{ id: 1, name: 'Ria', name_cn: '里亚' }] }, relations: { 1: [{ name: 'Other title' }] },
+    entities: { Q1: { id: 'Q1', labels: { zh: { value: '里亚' }, en: { value: 'Ria' } },
+      claims: { P1441: [{ mainsnak: { datavalue: { value: { id: 'Q2' } } } }] } },
+      Q2: { id: 'Q2', labels: { en: { value: 'Other title' } } } } });
+  const id = await resolveTag('《霜原》里亚', null, fetchFn, signal, new Map());
+  assert.equal(id.status, 'work_fallback');
+  assert.deepEqual(id.candidates, []);
+});
+
+test('one timed-out Bangumi cast leaves a verified same-work choice without auto-selecting it', async () => {
+  const input = '银月华', work = '霜原';
+  const { fetchFn } = identityIndex({ pages: { [work]: [wiki('frost', work, 3)], Luna: [wiki('luna_(frost)', 'Luna', 4)] },
+    serve: (u, opts) => {
+      if (u.host !== 'api.bgm.tv') return;
+      if (u.pathname === '/v0/search/characters') return json({ total: 12, data: [{ id: 27, name: 'Luna', name_cn: JSON.parse(opts.body).keyword }] });
+      if (u.pathname === '/v0/search/subjects') return json({ total: 2, data: [1, 2].map(id => ({ id, name: work })) });
+      if (u.pathname === '/v0/subjects/1/characters') return json([{ id: 27, name: 'Luna' }]);
+      throw new DOMException('Timed out', 'TimeoutError');
+    } });
+  const id = await resolveTag(input + '《' + work + '》', null, fetchFn, signal, new Map());
+  assert.equal(id.status, 'work_fallback');
+  assert.deepEqual(id.candidates.map(c => c.tag), ['luna_(frost)']);
+});

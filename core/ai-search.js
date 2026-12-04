@@ -7,8 +7,8 @@
 
 const crypto = require('node:crypto');
 const { get, json, sourceCooldown, deadline, within, searchStatus } = require('./fetch');
-const { matchesTone, matchesBucket, resolutionTier, characterQuery, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
-const { resolveTag } = require('./tag-identity');
+const { matchesTone, matchesBucket, resolutionTier, characterQuery, discoverIdentity, matchesCharacter, matchesAnimeStyle, matchesGenre, genreIds, isNonPeopleGenre, normalizeGenre, normalize } = require('../renderer/search');
+const { resolveTag, verifyProposal, literalSafePair } = require('./tag-identity');
 const { searchCharacter } = require('./character-sources');
 const { wallhavenAccess } = require('./providers');
 
@@ -777,23 +777,30 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
   parent?.throwIfAborted();
   const limit = deadline(timeoutMs, parent, clock);
   try {
-    let intent = characterQuery(cleanPrompt, context.animeOnly ? 'anime' : context.genre);
+    const genre = context.animeOnly ? 'anime' : context.genre;
+    const hint = characterQuery(cleanPrompt, genre);
     const photo = context.animeOnly === false;
-    if (photo && (!intent?.id || intent.pending)) intent = null;
-    const trustedLocal = intent?.id;
-    const discover = !photo && /\p{Script=Han}/u.test(cleanPrompt) && !trustedLocal;
-    if (discover) {
-      const identity = await resolveTag(cleanPrompt, intent, scopedFetch(fetchFn, limit.signal, cooldown), limit.signal, identityCache);
-      if (identity?.unavailable) {
-        const issues = [{ channel: 'Danbooru', code: identity.code, retryAt: identity.retryAt }];
-        return { ok: true, items: [], failed: ['Danbooru'], total: 1, issues, status: searchStatus([], issues, 1),
-          characterStatus: 'characterUnavailable' };
-      }
-      intent = identity ? { ...identity } : intent?.pending ? intent : null;
+    let intent = photo && (!hint?.id || hint.pending) ? null : hint;
+    if (photo && !intent && hint?.series) intent = { name: cleanPrompt, status: 'unconfirmed', pending: true };
+    const scoped = scopedFetch(fetchFn, limit.signal, cooldown);
+    const trusted = intent?.id && !intent.pending;
+    const discover = !photo && !trusted && discoverIdentity(cleanPrompt, genre);
+    if (discover) intent = await resolveTag(cleanPrompt, hint, scoped, limit.signal, identityCache);
+    if (hint?.series && intent?.status === 'unconfirmed' && !intent.incomplete) {
+      intent = await literalSafePair(cleanPrompt, hint, scoped, limit.signal) || intent;
     }
-    if (!intent && fallbackSearch) return { ...await fallbackSearch(limit.signal), genericQuery: true };
-    if (intent && (intent.id || intent.pending || !credentials.aiApiKey || context.animeOnly === false || isNonPeopleGenre(context.genre))) return await searchCharacter({ intent, context, access, ratioOf, parent, onProgress,
-      fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal });
+    if (trusted) intent = { ...intent, status: 'exact_character', scope: 'character', workTag: intent.safebooru?.[1] };
+    const execute = (identity, planned) => searchCharacter({ intent: { ...identity }, context, access, ratioOf,
+      fetchFn: scoped, signal: limit.signal, parent, onProgress, planned });
+    const needsPlanning = credentials.aiApiKey && !photo && !isNonPeopleGenre(context.genre) &&
+      (!intent || ['work_fallback', 'unconfirmed'].includes(intent.status));
+    if (intent?.unavailable) {
+      const issues = [{ channel: 'Danbooru', code: intent.code, retryAt: intent.retryAt }];
+      return { ok: true, identity: intent, items: [], failed: ['Danbooru'], total: 1, issues,
+        status: searchStatus([], issues, 1), characterStatus: 'characterUnavailable' };
+    }
+    if (intent && !needsPlanning) return await execute(intent);
+    if (!intent && fallbackSearch && (!credentials.aiApiKey || !discover)) return { ...await fallbackSearch(limit.signal), genericQuery: true };
     // Reserve time for channels when a configured planner hangs.
     const planning = deadline(Math.min(8000, Math.max(1, Math.floor(timeoutMs / 2))), limit.signal, clock);
     let planned;
@@ -805,8 +812,13 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
       planned = { plan: fallbackPlan(cleanPrompt, context), aiUsed: false, aiError: error.message,
         planningIssue: { code: 'TIMEOUT' } };
     } finally { planning.close(); }
-    if (intent) return await searchCharacter({ intent, context, access, ratioOf, parent, onProgress, planned,
-      fetchFn: scopedFetch(fetchFn, limit.signal, cooldown), signal: limit.signal });
+    if (!photo && (intent || planned.plan.characterIntent || planned.plan.candidateTags)) {
+      const pair = hint?.series ? hint : planned.plan.characterIntent;
+      const verified = await verifyProposal(cleanPrompt, pair, intent, planned.plan.candidateTags, scoped, limit.signal);
+      if (verified || intent) return await execute(verified || intent, planned);
+      if (planned.plan.characterIntent) return await execute({ name: cleanPrompt, pending: true, status: 'unconfirmed' }, planned);
+    }
+    if (fallbackSearch) return { ...await fallbackSearch(limit.signal), genericQuery: true };
     if (photo) delete planned.plan.characterIntent;
     if (discover && !planned.plan.characterIntent) planned.genericQuery = true;
     return await searchChannels({ planned, cleanPrompt, credentials, context, providers, access, parent,
@@ -816,8 +828,6 @@ async function search({ prompt, credentials = {}, context = {}, providers = null
 
 async function searchChannels({ planned, cleanPrompt, credentials, context, providers, access, fetchFn, signal, parent, onProgress }) {
   const { plan } = planned;
-  if (plan.characterIntent) return searchCharacter({ intent: plan.characterIntent, context, access, ratioOf,
-    fetchFn, signal, parent, onProgress, planned });
   const literal = normalize(searchQuery(cleanPrompt, context.animeOnly, context.genre).replace(/(?:高清)?壁[纸紙]$/u, ''));
   const requireLiteral = !planned.aiUsed && hasCjk(literal) &&
     /^[\p{L}\p{M}]{2,16}$/u.test(literal) && translateZhToEn(literal) === literal;

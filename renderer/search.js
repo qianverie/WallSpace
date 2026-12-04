@@ -37,6 +37,15 @@ const wallpaperSearch = (() => {
     ['崩坏星穹铁道', '崩坏 星穹铁道', '崩壞 星穹鐵道', '星穹铁道', '星穹鐵道', 'Honkai Star Rail'],
     ['碧蓝档案', '蔚蓝档案', '蔚藍檔案', 'Blue Archive']
   ];
+  const workFamilies = [...seriesNames, ...catalog.characters.map(c => c.works)];
+  // Preserve offsets in the original query while accepting separators in a title.
+  const workMatchers = workFamilies.flatMap(names => names.map(series => {
+    const pieces = series.match(/[\p{Script=Han}]|[\p{L}\p{N}]+/gu);
+    const text = pieces.join('[\\s:・·_-]*');
+    const pattern = /[a-z]/iu.test(series) ? '(?<![a-z0-9])' + text + '(?![a-z0-9])' : text;
+    return { series, names, pattern: new RegExp(pattern, 'iu') };
+  })).sort((a, b) => b.series.length - a.series.length);
+
   function hasName(text, name) {
     if (/^[\p{Script=Katakana}ー]+$/u.test(name)) {
       return new RegExp('(?<![\\p{Script=Katakana}ー])' + name + '(?![\\p{Script=Katakana}ー])', 'u').test(text);
@@ -62,55 +71,83 @@ const wallpaperSearch = (() => {
     return words.length > 0 && [item.title, item.customName].some(name => matches({ text: normalize(name) }, words));
   }
 
+  function workHints(title) {
+    const alternate = title.trim().match(/^(.+?)\s*\(([^()]+)\)$/u);
+    const series = (alternate?.[1] || title).trim();
+    const labels = alternate ? [alternate[2].trim(), series] : [series];
+    // Reuse existing title hints, including for a new character or a quoted
+    // abbreviation. Every proposed spelling still needs a typed lookup.
+    const family = workFamilies.find(names => labels.some(label => names.some(w => normalize(w) === normalize(label)))) || [];
+    const aliases = [...new Set([...labels, family[0], family.find(w => /[A-Za-z]/u.test(w)), ...family].filter(Boolean))];
+    return { series, aliases };
+  }
+  function workPair(name, title, reversible = false) {
+    return { name: name.trim(), ...workHints(title), reversible };
+  }
+
   function explicitCharacter(value) {
     const subject = cleanSearchSubject(value);
-    const titled = subject.match(/《([^《》]+)》/u);
+    const titled = subject.match(/《([^《》]+)》(?:\s*\(([^()]+)\))?/u);
     if (titled) {
       const name = subject.replace(titled[0], '').trim().replace(/^(?:中的|里的|的)?(?:角色)?\s*/u, '').trim();
-      if (name) return { name, series: titled[1].trim() };
+      if (name) return workPair(name, titled[1] + (titled[2] ? '(' + titled[2] + ')' : ''));
     }
-    const pair = subject.match(/^(.+?)(?:中的角色|里的角色|的角色)\s*(.+)$/u);
-    return pair ? { name: pair[2].trim(), series: pair[1].trim() } : null;
+    const pair = subject.match(/^(.+?)(?:中的角色|里的角色|的角色|中的|里的)\s*(.+)$/u);
+    if (pair) return workPair(pair[2], pair[1]);
+    const from = subject.match(/^(.+?)\s+from\s+(.+)$/iu);
+    if (from) return workPair(from[1], from[2]);
+    const quoted = subject.match(/["“「]([^"”」]+)["”」]/u);
+    if (quoted && subject !== quoted[0]) return workPair(quoted[1], subject.replace(quoted[0], ''));
+    const prefix = subject.match(/^(.+?)\s*\(([^()]+)\)\s+(.+)$/u);
+    if (prefix) return workPair(prefix[3], prefix[1] + '(' + prefix[2] + ')');
+    const bracket = subject.match(/^(.+?)\s*\(([^()]+(?:\([^()]+\))?)\)$/u);
+    return bracket ? workPair(bracket[1], bracket[2], true) : null;
   }
 
   function standaloneWork(subject) {
     return subject.match(/^《([^《》]+)》$/u)?.[1].trim();
   }
 
+  function genericSubject(value) {
+    return Object.values(genres).some(pattern => pattern.test(normalize(value)));
+  }
+
   function characterQuery(value, genre = 'all') {
     const subject = cleanSearchSubject(value);
     if (standaloneWork(subject)) return null;
-    const pairIntent = explicitCharacter(value);
-    if (pairIntent) {
-      const known = catalog.identify(pairIntent.name);
-      if (known?.names?.some(n => normalize(n) === normalize(pairIntent.name)) &&
-          known.works.some(w => normalize(w) === normalize(pairIntent.series))) return { ...known, pending: false };
-      return { ...pairIntent, aliases: [pairIntent.series] };
+    const pair = explicitCharacter(subject);
+    if (pair) {
+      const known = catalog.identify(pair.name);
+      if (known?.names?.some(n => normalize(n) === normalize(pair.name)) &&
+          known.works.some(w => normalize(w) === normalize(pair.series))) return { ...known, pending: false };
+      return pair;
     }
-    const query = normalize(subject);
-    const known = catalog.identify(value);
-    if (known) return known;
-    for (const names of seriesNames) {
-      const aliases = names.map(normalize);
-      const series = aliases.find(alias => hasName(query, alias));
-      if (!series) continue;
-      const name = query.replace(series, ' ').trim().replace(/^(?:的\s*角色|角色|的)\s*|(?:的|角色)$/gu, '').trim();
-      if (name) return { name, series, aliases };
+    const known = catalog.identify(subject);
+    for (const { series, names, pattern } of workMatchers) {
+      const match = subject.match(pattern);
+      if (!match) continue;
+      const i = match.index;
+      const name = (subject.slice(0, i) + ' ' + subject.slice(i + match[0].length)).trim()
+        .replace(/^(?:的\s*角色|角色|的)\s*|(?:的|角色)$/gu, '').trim();
+      if (!name) break;
+      if (known?.names?.some(n => normalize(n) === normalize(name)) && known.works.includes(series) && !known.pending) return known;
+      return { name, series: match[0], aliases: [...new Set([match[0], series, ...names])] };
     }
-    // Quoted names also work for titles outside the built-in series list.
-    const quoted = String(value).match(/["“「]([^"”」]+)["”」]/u);
-    if (quoted) {
-      const name = normalize(quoted[1]);
-      const series = query.replace(name, '').trim();
-      if (name) return { name, series, aliases: series ? [series] : [], pending: !series };
-    }
-    const pair = query.split(/\s+/u);
-    if (genre === 'anime' && pair.length === 2 && pair.every(part => /^[\p{Script=Han}]{2,8}$/u.test(part))) {
-      return { name: pair[0], series: pair[1], aliases: [pair[1]] };
-    }
-    if (/(?:动漫|動畫|アニメ|游戏|遊戲)?角色|キャラクター|\b(?:anime|game) character\b/iu.test(query) &&
-        !/^(?:动漫|動畫|游戏|遊戲)?角色$|^(?:anime|game) character$/iu.test(query)) return { pending: true };
+    if (known?.names?.some(n => normalize(n) === normalize(subject)) || known?.pending) return known;
+    const words = subject.split(/\s+/u);
+    if (genre === 'anime' && words.length === 2 && !genericSubject(subject) &&
+        words.every(part => /^[\p{Script=Han}]{1,16}$/u.test(part))) return workPair(words[0], words[1], true);
+    if (/(?:动漫|動畫|アニメ|游戏|遊戲)?角色|キャラクター|\b(?:anime|game) character\b/iu.test(subject) &&
+        !/^(?:动漫|動畫|游戏|遊戲)?角色$|^(?:anime|game) character$/iu.test(subject)) return { pending: true };
     return null;
+  }
+
+  function discoverIdentity(value, genre) {
+    const subject = cleanSearchSubject(value);
+    return Boolean(characterQuery(subject, genre) || standaloneWork(subject) ||
+      !genericSubject(subject) && (/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(subject) ||
+        genre === 'anime' && (/^(?:[A-Z][\p{L}'-]*)(?:\s+[A-Z][\p{L}'-]*){0,5}$/u.test(subject) ||
+          /^[A-Za-z][\p{L}'-]*(?:\s+[\p{L}'-]+){2,5}$/u.test(subject))));
   }
 
   function verifiedCharacter(item, intent) {
@@ -125,7 +162,7 @@ const wallpaperSearch = (() => {
   }
 
   function matchesCharacter(item, intent, customName = '') {
-    if (intent.pending) return false;
+    if (intent.pending && intent.status !== 'work_fallback') return false;
     if (intent.id) return verifiedCharacter(item, intent);
     if (intent.series) {
       if (item.source !== 'safebooru' || item.purity !== 'sfw' || !Array.isArray(item.tags)) return false;
@@ -336,7 +373,7 @@ const wallpaperSearch = (() => {
     return 'sd';
   }
 
-  return { matchesTone, cleanSearchSubject, explicitCharacter, standaloneWork, favoriteNameMatches, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
+  return { matchesTone, cleanSearchSubject, explicitCharacter, standaloneWork, workHints, discoverIdentity, favoriteNameMatches, favoriteMatches, selectedBuckets, matchesBucket, resolutionFloors, resolutionTier, genreIds, normalizeGenre, isNonPeopleGenre, normalize, terms, matches, characterQuery, matchesCharacter, index, indexWithName, suggest, matchesGenre, matchesAnimeStyle, compareGenre, compareDate, comparePopularity };
 })();
 
 if (typeof module === 'object') module.exports = wallpaperSearch;
